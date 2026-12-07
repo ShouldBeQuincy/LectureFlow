@@ -22,7 +22,11 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { isMainThread, Worker, workerData, parentPort } from 'node:worker_threads';
 
-const LIMIT_MS = 4000;
+// The limit is for a renderer whose time is quadratic or worse in the
+// input (minutes for these probes), with room for a slow, shared CI
+// runner: the largest probe takes about 1 s in all on a developer's
+// computer and about four times that on a Windows runner.
+const LIMIT_MS = 12000;
 // Probes whose slow version stays under LIMIT_MS: a bound on the rendering
 // time measured in the worker (without its start), with a wide margin.
 const RENDER_MS = { 'blank-lines-after-deep-list': 1000 };

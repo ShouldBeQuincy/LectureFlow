@@ -305,6 +305,15 @@ func TestClaudeCLIAPIWiring(t *testing.T) {
 	}
 }
 
+// samePath: a and b name the same file. The app shows the CLI by its
+// resolved path, and the test's own executable may be named through a link
+// (macOS's temporary directory is under /var, a link to /private/var).
 func samePath(a, b string) bool {
-	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+	real := func(p string) string {
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return r
+		}
+		return filepath.Clean(p)
+	}
+	return strings.EqualFold(real(a), real(b))
 }

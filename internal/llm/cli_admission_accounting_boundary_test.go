@@ -101,6 +101,11 @@ func testCLIAdmission(t *testing.T, ledger bool) {
 			if err := os.WriteFile(path, nil, 0o700); err != nil {
 				t.Fatal(err)
 			}
+			// The wire keeps its observation under the path claudecli.Locate
+			// answers, links resolved (macOS names its temporary directory
+			// through one); under another spelling the observation below
+			// would be forgotten before the slot.
+			path = realPath(path)
 			key := cliStatusKey(path, true)
 			factoryCalls := 0
 			stopAtCreator := &claudecli.Error{Kind: claudecli.KindStartFailed, Detail: "local count only"}

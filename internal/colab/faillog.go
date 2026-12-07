@@ -16,6 +16,7 @@ package colab
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // failFields describes the request behind err for a log line: endpoint (a
@@ -46,6 +47,18 @@ func failFields(err error) []any {
 		return []any{"kind", "net", "net", "timeout", "timeout", true}
 	}
 	return []any{"kind", "other", "timeout", false}
+}
+
+// requestTook is how long a request that began at start took, for
+// httpError.took and netError.took: never 0, which they read as "not
+// measured". Windows' clock moves in steps, so a request that was answered
+// at once can measure 0 there; it is still a measured request, and its
+// line says req_ms=0.
+func requestTook(start time.Time) time.Duration {
+	if d := time.Since(start); d > 0 {
+		return d
+	}
+	return time.Nanosecond
 }
 
 func netFields(ne netError) []any {

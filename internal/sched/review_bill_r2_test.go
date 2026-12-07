@@ -113,7 +113,10 @@ func TestReviewBillR2ConcurrentResponseKinds(t *testing.T) {
 				final, st.Requests, st.SubscriptionRequests, st.UnpricedRequests, priced, st)
 		}
 	}
-	deadline := time.Now().Add(20 * time.Second)
+	// A bound against a run that hangs, not on its speed: every answer is
+	// a write to the database, about a second in all on a developer's
+	// computer and more than 20 s on a loaded Windows CI runner.
+	deadline := time.Now().Add(3 * time.Minute)
 	for {
 		j := e.lj(l.ID, model.StageSummary)
 		check(j.Stats, false)
@@ -121,7 +124,7 @@ func TestReviewBillR2ConcurrentResponseKinds(t *testing.T) {
 			break
 		}
 		if j.Status == model.StatusFailed || time.Now().After(deadline) {
-			t.Fatalf("the run did not finish: %s %v", j.Status, j.Error)
+			t.Fatalf("the run did not finish: %s %v (requests stored so far: %d)", j.Status, j.Error, j.Stats.Requests)
 		}
 		time.Sleep(2 * time.Millisecond)
 	}

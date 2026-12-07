@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -236,9 +237,21 @@ func TestStageImportResealsCredentials(t *testing.T) {
 			}
 			cred := fmt.Sprintf(`{"refresh_token":%q}`, "1//test-refresh-reseal-77")
 			stored, storedCred := relocKeyA, cred
+			// kept: the source's sealed values are retained. Only a key the
+			// system protects for this account is authority for that
+			// (secrets.PeekTrustedImportKey): Windows' DPAPI. Where the key
+			// is a plain file, as on macOS and Linux without the desktop
+			// shell, the same account's values need re-entry like another
+			// computer's.
+			kept := false
 			if tc.srcKey {
-				if _, err := secrets.Setup(e.src, nil); err != nil {
+				srcKey, err := secrets.Setup(e.src, nil)
+				if err != nil {
 					t.Fatal(err)
+				}
+				kept = tc.keepKey && srcKey.Protection != secrets.ProtectionFile
+				if runtime.GOOS == "windows" && srcKey.Protection != secrets.ProtectionDPAPI {
+					t.Fatalf("the source's key is not protected by DPAPI: %+v", srcKey)
 				}
 				if tc.bound {
 					stored, _ = secrets.SealFor(db.SealPurposeProviderKey, db.ProviderKeyBinding("p1", base), []byte(relocKeyA))
@@ -266,7 +279,7 @@ func TestStageImportResealsCredentials(t *testing.T) {
 			}
 			staged := filepath.Join(e.cur, StagingDir, DBName)
 			got := providerKey(t, staged, "p1")
-			if tc.srcKey && tc.keepKey {
+			if kept {
 				if b, cur, err := secrets.OpenAnyFor(db.SealPurposeProviderKey, db.ProviderKeyBinding("p1", base), got); err != nil || !cur || string(b) != relocKeyA {
 					t.Fatalf("staged key not sealed (bound) with this installation's key: %v %v", cur, err)
 				}
@@ -291,7 +304,7 @@ func TestStageImportResealsCredentials(t *testing.T) {
 				t.Fatal(err)
 			}
 			v, ok, _ := st.GetKV(ctx, colab.KVCredential)
-			if tc.srcKey && tc.keepKey {
+			if kept {
 				if p.APIKey != relocKeyA || !ok || v != cred {
 					t.Fatalf("imported credentials: %q %v %q", p.APIKey, ok, v)
 				}

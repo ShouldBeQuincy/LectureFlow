@@ -146,13 +146,13 @@ func (r *runtimeClient) requestLimit(hc *http.Client, ctx context.Context, metho
 			return 0, nil, apiChanged(endpointName(path), rr.Error())
 		}
 		return 0, nil, netError{text: fmt.Sprintf("%s %s: %s", method, endpointName(path), netErrText(err)), kind: netErrKind(err),
-			endpoint: endpointName(path), method: method, took: time.Since(start)}
+			endpoint: endpointName(path), method: method, took: requestTook(start)}
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return 0, nil, netError{text: fmt.Sprintf("%s %s: reading the answer: %s", method, endpointName(path), netErrText(err)),
-			kind: netErrKind(err), endpoint: endpointName(path), method: method, took: time.Since(start)}
+			kind: netErrKind(err), endpoint: endpointName(path), method: method, took: requestTook(start)}
 	}
 	if int64(len(b)) > limit {
 		// the default limit too: a truncated answer is never passed on
@@ -180,7 +180,7 @@ func endpointName(path string) string {
 func runtimeStatusErr(ep, method string, status int, start time.Time) error {
 	switch {
 	case status == 401 || status == 403, status == 404 || status == 410, status == 429 || status >= 500:
-		return &httpError{endpoint: ep, status: status, method: method, took: time.Since(start)}
+		return &httpError{endpoint: ep, status: status, method: method, took: requestTook(start)}
 	}
 	return apiChanged(ep, "HTTP "+strconv.Itoa(status))
 }

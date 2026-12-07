@@ -113,8 +113,25 @@ func extraCodes(info model.ErrorInfo) []string {
 	return out
 }
 
+// realPath is p with its symbolic links resolved, as far as p exists (the
+// rest is kept as written). The wire runs the CLI it located by its
+// resolved path, and a child reports its working directory resolved, while
+// a test's temporary directory may be named through a link: on macOS it is
+// under /var, a link to /private/var.
+func realPath(p string) string {
+	p = filepath.Clean(p)
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	dir, base := filepath.Split(p)
+	if dir = filepath.Clean(dir); dir == p || base == "" {
+		return p
+	}
+	return filepath.Join(realPath(dir), base)
+}
+
 func within(path, dir string) bool {
-	p, d := filepath.Clean(path), filepath.Clean(dir)
+	p, d := realPath(path), realPath(dir)
 	if runtime.GOOS == "windows" {
 		p, d = strings.ToLower(p), strings.ToLower(d)
 	}
@@ -1775,11 +1792,13 @@ func TestCLIAuth(t *testing.T) {
 	}
 }
 
+// samePathFold: a and b name the same file (links resolved, see realPath).
 func samePathFold(a, b string) bool {
+	a, b = realPath(a), realPath(b)
 	if runtime.GOOS == "windows" {
-		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+		return strings.EqualFold(a, b)
 	}
-	return filepath.Clean(a) == filepath.Clean(b)
+	return a == b
 }
 
 // What a crash left in the working and temporary directories (per-run

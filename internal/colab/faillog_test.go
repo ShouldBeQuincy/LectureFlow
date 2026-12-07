@@ -154,3 +154,28 @@ func TestFailFieldsCarryNoText(t *testing.T) {
 		}
 	}
 }
+
+// A request that was answered within one step of the clock (Windows' clock
+// moves in steps) is a measured one: its line says req_ms=0, not nothing.
+// (Red before, on such a clock: the two tests above found no req_ms.)
+func TestRequestAnsweredAtOnceIsMeasured(t *testing.T) {
+	for _, start := range []time.Time{time.Now(), time.Now().Add(time.Hour)} {
+		if d := requestTook(start); d <= 0 {
+			t.Fatalf("requestTook = %v, want more than 0", d)
+		}
+	}
+	atOnce := requestTook(time.Now().Add(time.Hour)) // the clock did not move
+	for _, err := range []error{
+		&httpError{endpoint: "api/kernels", status: 503, method: "POST", took: atOnce},
+		netError{kind: "eof", endpoint: "api/kernels", method: "POST", took: atOnce},
+	} {
+		got := fmt.Sprintln(failFields(err)...)
+		if !strings.Contains(got, " req_ms 0 ") {
+			t.Errorf("failFields(%T) = %s, without req_ms 0", err, got)
+		}
+	}
+	// not measured (an error made without a request's start): no req_ms
+	if got := fmt.Sprintln(failFields(&httpError{endpoint: "api/kernels", status: 503})...); strings.Contains(got, "req_ms") {
+		t.Errorf("failFields = %s: req_ms of a request that was not measured", got)
+	}
+}

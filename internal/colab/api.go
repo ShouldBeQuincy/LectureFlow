@@ -277,18 +277,18 @@ func (t *tunnel) once(ctx context.Context, method, path, endpoint string, q url.
 			return obj{}, false, apiChanged(endpoint, rr.Error())
 		}
 		return obj{}, false, netError{text: fmt.Sprintf("%s %s: %s", method, endpoint, netErrText(err)), kind: netErrKind(err),
-			endpoint: endpoint, method: method, took: time.Since(start)}
+			endpoint: endpoint, method: method, took: requestTook(start)}
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
 	if err != nil {
 		return obj{}, false, netError{text: fmt.Sprintf("%s %s: reading the answer: %s", method, endpoint, netErrText(err)),
-			kind: netErrKind(err), endpoint: endpoint, method: method, took: time.Since(start)}
+			kind: netErrKind(err), endpoint: endpoint, method: method, took: requestTook(start)}
 	}
 	switch s := resp.StatusCode; {
 	case s >= 200 && s < 300:
 	case s == 400, s == 401, s == 403, s == 412, s == 429, s >= 500:
-		return obj{}, false, &httpError{endpoint: endpoint, status: s, method: method, took: time.Since(start)}
+		return obj{}, false, &httpError{endpoint: endpoint, status: s, method: method, took: requestTook(start)}
 	default:
 		return obj{}, false, apiChanged(endpoint, "HTTP "+strconv.Itoa(s))
 	}
