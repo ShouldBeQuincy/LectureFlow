@@ -43,6 +43,10 @@ func TestWorkerUses(t *testing.T) {
 			model.DeviceCUDA0: {st: DeviceTestState{State: "done"}, dev: cuda},
 		},
 	}
+	for _, r := range s.running {
+		r.workerUse = admittedWorkerUse(r)
+		r.job = model.Job{} // a later refresh cannot change the admission snapshot
+	}
 	got := s.WorkerUses()
 	want := []WorkerUse{
 		{What: UseASR, ID: "j1", Backend: model.BackendFasterWhisper, Model: "large-v3", Precision: "float16"},

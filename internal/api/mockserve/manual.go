@@ -109,11 +109,26 @@ func (s *store) manualModel(stage string, m api.ManualModel, old *api.StageModel
 		return nil, codedErr(http.StatusBadRequest, settings.CodeRoleProviderMissing, map[string]any{"role": role},
 			fmt.Sprintf("请为「%s」选择一个已存在的提供商", settings.RoleLabel(role)))
 	}
-	if p.KeyHint == "" && !settings.IsLocal(p.BaseURL) { // a local server needs no key (as settings.ManualSnapshot, r4 T5)
+	if !s.oaiSt().acked(p.Type) { // oai-step5 (oai.go)
+		return nil, experimentalNotAcked()
+	}
+	if !s.credentialReady(p) { // settings.CredentialReady: a local server needs no key (as settings.ManualSnapshot, r4 T5)
+		if model.CapsFor(p.Type).Auth != model.AuthAPIKey {
+			return nil, codedErr(http.StatusBadRequest, settings.CodeSnapshotNotSignedIn, map[string]any{"provider": p.Name},
+				fmt.Sprintf("提供商「%s」尚未登录或现在无法使用，请先在设置中检查它的登录状态", p.Name))
+		}
 		return nil, codedErr(http.StatusBadRequest, settings.CodeSnapshotNoAPIKey, map[string]any{"provider": p.Name},
 			fmt.Sprintf("提供商「%s」没有设置 API key", p.Name))
 	}
-	params := model.RoleParams{Temperature: m.Temperature, Thinking: m.Thinking, MaxTokens: m.MaxTokens}
+	params := model.RoleParams{Temperature: m.Temperature, Thinking: m.Thinking, MaxTokens: m.MaxTokens, FastResponse: m.FastResponse}
+	if m.Effort != nil {
+		params.Effort = *m.Effort
+	}
+	effort, err := s.checkRoleSub(p, strings.TrimSpace(m.Model), params) // oai-step5: the provider's capabilities
+	if err != nil {
+		return nil, err
+	}
+	params.Effort = effort
 	if t := params.Temperature; t != nil && !(*t >= 0 && *t <= 2) {
 		return nil, codedErr(http.StatusBadRequest, settings.CodeTemperatureInvalid, map[string]any{"min": 0, "max": 2}, "温度必须在 0 到 2 之间")
 	}
@@ -143,6 +158,6 @@ func (s *store) manualModel(stage string, m api.ManualModel, old *api.StageModel
 	}
 	res := settings.ResolveParams(role, params)
 	name := strings.TrimSpace(m.Model)
-	return &api.StageModel{Label: mockLLMLabel(p.Name, name, res), ProviderID: p.ID, ProviderName: p.Name, Model: name,
+	return &api.StageModel{Label: mockLLMLabel(p.Name, name, labelParams(p, res)), ProviderID: p.ID, ProviderName: p.Name, Model: name,
 		Params: &res, Source: model.SnapshotSourceManual}, nil
 }

@@ -23,6 +23,29 @@ type stallingKV struct {
 	release chan struct{}
 }
 
+// A13: no settings read is needed when the path fits every component.
+func TestBlockedComponentsShortPathSkipsKV(t *testing.T) {
+	e := newEnv(t)
+	e.srv.diag.waitStartup()
+	e.srv.comps = componentsWith(t, false)
+	oldLimited := dataDirPathLimited
+	dataDirPathLimited = true
+	t.Cleanup(func() { dataDirPathLimited = oldLimited })
+	stall := &stallingKV{Store: e.srv.st, release: make(chan struct{})}
+	t.Cleanup(func() { close(stall.release) })
+	e.srv.st = stall
+	minLimit := 1 << 30
+	for _, id := range []string{components.IDPython, components.IDGcloud, hwdetect.ComponentASRCUDA, hwdetect.ComponentASROpenVINO} {
+		if limit, ok := e.srv.comps.DataDirLimit(id); ok && limit < minLimit {
+			minLimit = limit
+		}
+	}
+	ids, limit, partial := e.srv.blockedComponents(minLimit)
+	if len(ids) != 0 || limit != 0 || partial {
+		t.Fatalf("short path: ids %v, limit %d, partial %v", ids, limit, partial)
+	}
+}
+
 func (s *stallingKV) GetKV(ctx context.Context, key string) (string, bool, error) {
 	select {
 	case <-ctx.Done():

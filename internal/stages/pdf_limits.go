@@ -45,7 +45,7 @@ const (
 	CodePDFTimeout      = "pdf.timeout"       // minutes
 )
 
-// PDFMemoryLimit is the memory cap of one extraction process: the CSC3631
+// PDFMemoryLimit is the memory cap of one extraction process: the CSC1003
 // decks (65-104 pages) peak at 40-45 MB committed, a page-by-page bomb at
 // ~50 MB since the worker releases each page, so 1 GiB is 20x what a real
 // PDF needs; with several extractions running at once (the CPU pool) they
@@ -57,7 +57,7 @@ const PDFMemoryLimit = 1 << 30
 const PDFTimeoutMax = 20 * time.Minute
 
 // The time-limit formula (PDFTimeout); variables so that tests can shorten
-// them. Measured: the CSC3631 decks take 5-7 ms per page plus ~0.3 s to
+// them. Measured: the CSC1003 decks take 5-7 ms per page plus ~0.3 s to
 // start Python and import pypdf, so 0.5 s per page is ~70x that; the base
 // covers a cold start (an antivirus scanning the interpreter); the size
 // term covers parsing a large file before the page count is known.

@@ -104,8 +104,8 @@ type FileInfo struct {
 	// LiveBytes: the pages in use × the page size, about the size of a
 	// VACUUM INTO copy.
 	LiveBytes int64
-	// HasSecrets: a provider API key or a credential kv row is stored (plain
-	// or sealed).
+	// HasSecrets: a provider API key, a credential kv row or an OAuth
+	// credential is stored (plain or sealed).
 	HasSecrets bool
 	// UpgradeBackup is kv KVUpgradeBackup ("" when none).
 	UpgradeBackup string
@@ -251,9 +251,19 @@ func hasTable(ctx context.Context, q queryer, table string) (bool, error) {
 }
 
 // countSecretRows counts what scrubSecretRows removes: providers with an
-// API key, the kv rows kvKeys and every kv row holding a sealed value.
+// API key, the kv rows kvKeys, every kv row holding a sealed value and every
+// oauth_credential row.
 func countSecretRows(ctx context.Context, q queryer, kvKeys []string) (int, error) {
 	total := 0
+	if ok, err := hasTable(ctx, q, "oauth_credential"); err != nil {
+		return 0, err
+	} else if ok {
+		var n int
+		if err := q.QueryRowContext(ctx, `SELECT count(*) FROM oauth_credential`).Scan(&n); err != nil {
+			return 0, err
+		}
+		total += n
+	}
 	if ok, err := hasTable(ctx, q, "provider"); err != nil {
 		return 0, err
 	} else if ok {
@@ -282,10 +292,18 @@ func countSecretRows(ctx context.Context, q queryer, kvKeys []string) (int, erro
 	return total, nil
 }
 
-// scrubSecretRows deletes the kv rows kvKeys and every kv row holding a
-// sealed value, and empties provider.api_key. Missing tables are skipped.
+// scrubSecretRows deletes the kv rows kvKeys, every kv row holding a
+// sealed value and every oauth_credential row (signed in again after a
+// restore), and empties provider.api_key. Missing tables are skipped.
 // (ScrubSecrets runs it on the secure path.)
 func scrubSecretRows(ctx context.Context, q queryer, kvKeys []string) error {
+	if ok, err := hasTable(ctx, q, "oauth_credential"); err != nil {
+		return err
+	} else if ok {
+		if _, err := q.ExecContext(ctx, `DELETE FROM oauth_credential`); err != nil {
+			return err
+		}
+	}
 	if ok, err := hasTable(ctx, q, "kv"); err != nil {
 		return err
 	} else if ok {
@@ -333,10 +351,11 @@ func RemoveDBFiles(path string) error {
 
 // SnapshotWithoutSecrets writes to dst a consistent copy of the database at
 // src (read-only: src is not changed, its WAL included) that holds no
-// credential: the providers' API keys are emptied, the Colab credential
-// and every sealed kv row are deleted (as ScrubSecrets does). The copy is
-// built from the live rows only (VACUUM INTO): no free page of src comes
-// along. With credentials in src, they are removed from a first copy with
+// credential: the providers' API keys are emptied, the Colab credential,
+// every sealed kv row and every OAuth credential are deleted (as
+// ScrubSecrets does). The copy is built from the live rows only (VACUUM
+// INTO): no free page of src comes along. With credentials in src, they are
+// removed from a first copy with
 // secure_delete on and the result is copied again (VACUUM INTO), so dst is
 // rebuilt from rows that never held them; the first copy is deleted. dst
 // appears only once complete (renamed from dst+PartialSuffix).

@@ -218,6 +218,9 @@ type materialSeen struct {
 // material set as last seen by the materials invalidation.
 type materialBaseline struct {
 	Lectures map[string][]materialSeen `json:"lectures"`
+	// Origins records the material set when each current job first became
+	// stale. Later binding changes are compared with that recorded input.
+	Origins map[string][]materialSeen `json:"origins,omitempty"`
 }
 
 // courseLocks serialises the materials invalidation per course (its
@@ -307,7 +310,7 @@ func invalidateMaterialSets(ctx context.Context, st db.Store, hashers map[string
 	if err != nil {
 		return nil, err
 	}
-	next := materialBaseline{Lectures: map[string][]materialSeen{}}
+	next := materialBaseline{Lectures: map[string][]materialSeen{}, Origins: map[string][]materialSeen{}}
 	var changed []model.Job
 	for _, l := range ls {
 		now := seenOf(sets[l.ID])
@@ -316,16 +319,79 @@ func invalidateMaterialSets(ctx context.Context, st db.Store, hashers map[string
 		var added, removed []string
 		if known {
 			added, removed = seenDiff(before, now)
-			if added == nil && removed == nil {
-				next.Lectures[l.ID] = now
-				continue
-			}
 		}
-		reason := reasonFunc(func(j model.Job) string { return materialsReason(j, added, removed) })
-		c, hashFailed, err := checkScope(ctx, st, hashers, model.ScopeLecture, l.ID, reason, nil)
-		changed = append(changed, c...)
+		unchanged := known && added == nil && removed == nil
+		hashFailed := false
+		if !unchanged {
+			reason := reasonFunc(func(j model.Job) string { return materialsReason(j, added, removed) })
+			c, failed, err := checkScope(ctx, st, hashers, model.ScopeLecture, l.ID, reason, nil)
+			hashFailed = failed
+			changed = append(changed, c...)
+			if err != nil {
+				return changed, err
+			}
+			if known {
+				for _, j := range c {
+					if j.Status == model.StatusStale && j.StaleReason != nil &&
+						parseReason(*j.StaleReason).Code == model.StaleCodeMaterials {
+						next.Origins[j.ID] = before
+					}
+				}
+			}
+		} else if len(base.Origins) == 0 {
+			next.Lectures[l.ID] = now
+			continue
+		}
+		// A job may already be stale from an earlier binding change. Compare
+		// later changes with the material set recorded when it became stale.
+		jobs, err := st.ListCurrentJobs(ctx, model.ScopeLecture, l.ID)
 		if err != nil {
 			return changed, err
+		}
+		for _, j := range jobs {
+			if j.Status != model.StatusStale || j.StaleReason == nil ||
+				parseReason(*j.StaleReason).Code != model.StaleCodeMaterials ||
+				!causeCovers(StaleMaterials, j.Stage) {
+				continue
+			}
+			if origin, ok := base.Origins[j.ID]; ok {
+				next.Origins[j.ID] = origin
+			}
+			if unchanged {
+				continue
+			}
+			origin, tracked := next.Origins[j.ID]
+			if !known || !tracked || j.InputHash == nil || *j.InputHash == "" || hashers[j.Stage] == nil {
+				continue
+			}
+			cur, err := hashers[j.Stage].InputHash(ctx, j.ScopeID)
+			if err != nil {
+				if ctx.Err() != nil {
+					return changed, ctx.Err()
+				}
+				slog.Warn("invalidation: input hash failed", "scope", model.ScopeLecture, "id", l.ID, "stage", j.Stage, "err", err)
+				hashFailed = true
+				continue
+			}
+			if cur == "" {
+				continue
+			}
+			var netAdded, netRemoved []string
+			if cur != *j.InputHash {
+				netAdded, netRemoved = seenDiff(origin, now)
+			}
+			r := materialsReason(j, netAdded, netRemoved)
+			if r == *j.StaleReason {
+				continue
+			}
+			updated, err := st.SetStaleReason(ctx, j.ID, r)
+			if err != nil {
+				return changed, err
+			}
+			if updated {
+				j.StaleReason = &r
+				changed = append(changed, j)
+			}
 		}
 		switch {
 		case !hashFailed:

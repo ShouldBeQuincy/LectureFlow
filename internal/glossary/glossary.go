@@ -22,6 +22,7 @@ import (
 
 	"lectureflow/internal/db"
 	"lectureflow/internal/model"
+	"lectureflow/internal/state"
 )
 
 // IsCommonWord is the G2 pre-screen: true iff en is a single word, not all
@@ -135,7 +136,7 @@ func RunFallbackNote(ctx context.Context, st db.Store, courseID string, now time
 		}
 		changed = len(items) > 0
 		if changed {
-			if rep.Version, err = tx.BumpGlossaryVersion(ctx, courseID); err != nil {
+			if rep.Version, err = state.BumpGlossaryForCheck(ctx, tx, courseID, state.StaleJanitor); err != nil {
 				return err
 			}
 		}
@@ -316,7 +317,7 @@ func Undo(ctx context.Context, st db.Store, courseID string, version int, termID
 			u.Undone = true
 			u.UndoneAt = Timestamp(now)
 		}
-		if _, err := tx.BumpGlossaryVersion(ctx, courseID); err != nil {
+		if _, err := state.BumpGlossaryForCheck(ctx, tx, courseID, state.StaleJanitor); err != nil {
 			return err
 		}
 		raw, err := json.Marshal(rep)

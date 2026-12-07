@@ -98,17 +98,17 @@ LectureFlow 是一个运行在你自己电脑上的讲座工具。把课程录�
 **方便和其他工具一起用**
 
 - 导出中英对照讲稿、双语字幕（VTT），以及带时间戳引用的 JSON，可以交给其他 AI 整理笔记。
-- 浏览器扩展“发送至 LectureFlow”，支持 Chrome 和 Firefox（Edge 从 Chrome 网上应用店安装；见 [docs/install.md](docs/install.md#浏览器扩展)）：在 Panopto 等录播平台上看课时，点一下、确认一次，就把这节录播送进 LectureFlow。在 Panopto 上还可以直接在页面里发送，一节，或者课程列表的一整页。它只读媒体轨道，从不读你的课程信息。
+- 浏览器扩展“发送至 LectureFlow”，支持 Chrome 和 Firefox（Edge 从 Chrome 网上应用店安装；见 [docs/install.md](docs/install.md#浏览器扩展)）：在 Panopto 等录播平台上看课时，点一下、确认一次，就把这节录播送进 LectureFlow。在 Panopto 上还可以直接在页面里发送，一节，或者课程列表的一整页。
 
 ## 隐私
 
-- **录音和转写都在你自己的电脑上完成**，不会上传到任何地方。
+- **使用本机转写时，录音留在你的电脑上，转写也在本机完成。** 如果选择 Google Colab 或自己配置的远程服务器转写，录音会上传到 Google 的服务器或你配置的服务器。
 - 只有当你配置了模型服务之后，转写出的文字才会发送给**你自己选择**的服务商，用于修复、摘要和翻译；整理讲座标题时，还会连同摘要发送讲座的原始文件名（由浏览器扩展送来的讲座，就是页面或平台上的标题）。也可以选择“只转写”，完全不用任何在线服务。
 - 使用 Google Colab 后端时，录音会上传到 Google 的服务器，选择时会明确提示。LectureFlow 还会用你自己的授权向 Google 查询 Colab 账户的计算单元余额和可以借用的显卡；只在运行时使用期间，读取它的内存与 GPU 读数，显示在资源栏里。
 - 保存的 API key 与 Colab 授权用系统账户的凭据保护（Windows 的 DPAPI、macOS 的钥匙串）加密存放。把数据目录搬到另一台电脑或另一个系统账户后，需要重新输入。
 - LectureFlow 不收集任何使用数据，没有遥测，没有账户。
 - 网页模式（不经桌面版，直接运行服务程序再用浏览器打开）没有访问令牌，这台电脑上的其他账户或程序都能访问它（它只监听本机地址，局域网里的其他电脑访问不到）；多人共用的电脑上请使用桌面版。
-- 浏览器扩展只和你电脑上的 LectureFlow 通信，只在你送入讲座时读取录播网站的 Cookie，详见[扩展隐私声明](docs/extension/privacy.md)。
+- 浏览器扩展用会话 ID 向本机 LectureFlow 查询哪些录播已导入。发送讲座时，它把这节讲座的信息交给本机 LectureFlow，包括选中的媒体轨道地址、页面地址以及页面或平台上的标题等。只有这时，它才会读取并一并交付刮削所需的录播站点 Cookie。探测媒体时，它会向录播平台或其 CDN 请求播放列表或查询文件大小。详见[扩展隐私声明](docs/extension/privacy.md)。
 
 ## 转写后端
 
@@ -135,6 +135,12 @@ LectureFlow 是一个运行在你自己电脑上的讲座工具。把课程录�
 | DeepL / 混元 | 路线图，仅翻译 | 逐句翻译、看不到上下文，口误和指代会明显变差。 |
 | 其他 OpenAI / Anthropic 兼容接口 | 未测试 | 理论上都能接，接上了能不能用，看缘分。 |
 
+**用订阅代替 API key（可选）**
+
+使用 ChatGPT 套餐时，通过 OpenAI 官方的“Sign in with ChatGPT”登录。“Codex 兼容”是默认关闭的实验模式，启用前须阅读并主动确认应用内的风险告知。使用 Claude 订阅时，需要自行安装官方 Claude Code CLI 并登录。LectureFlow 只启动 CLI，安装包不附带 CLI，也不会读取或保存你的 Claude 凭据。
+
+这三种方式相互独立，LectureFlow 在任何情况下都不会自行切换服务商或计费方式。用量限制和可能产生的费用取决于你与服务商之间的套餐条款。这里的每节课估价只适用于按量计费的 API。LectureFlow 与 OpenAI、Anthropic 均无关联，也未获任何一方批准或认可。
+
 ## 要花多少钱
 
 - **转写永远免费**：它在你的电脑上运行（借 Colab 时按你自己的额度计）。
@@ -145,7 +151,7 @@ LectureFlow 是一个运行在你自己电脑上的讲座工具。把课程录�
 
 ## 开始使用
 
-1. 从 [Releases](https://github.com/ShouldBeQuincy/LectureFlow/releases) 下载对应系统的安装包：Windows 用 `LectureFlow-Setup-3.3.1-x64.exe`（或便携版），Apple Silicon Mac 用 `LectureFlow-3.3.1-arm64.dmg`。新版本的变化见[发布说明](docs/release-notes/3.3.1.md)。
+1. 从 [Releases](https://github.com/ShouldBeQuincy/LectureFlow/releases) 下载对应系统的安装包：Windows 用 `LectureFlow-Setup-3.4.0-x64.exe`（或便携版），Apple Silicon Mac 用 `LectureFlow-3.4.0-arm64.dmg`。新版本的变化见[发布说明](docs/release-notes/3.4.0.md)。
 2. 安装包目前没有代码签名，系统会弹出安全提示，放行方法见 [docs/install.md](docs/install.md)。
 3. 打开 LectureFlow，跟着引导走几步：选择语言、检测电脑、选择费用档位、下载组件。每一步都可以跳过，之后再回来。
 4. 添加一门课程：填写课程名称和开课日期，可以顺便粘贴课程大纲、上传课件（不是必须的，但能明显提高专业术语的准确度）。
@@ -202,7 +208,7 @@ English · 简体中文 · 繁體中文（台灣） · 粵語（香港） · Р�
 ## 路线图
 
 - 更多讲座语言：日语、韩语、德语、法语
-- 远端主机（SSH）后端、AMD ROCm 支持
+- AMD ROCm 支持
 - 按静音边界切块的转写检查点
 - 在播放器中围绕整门课提问，回答附带精确到时间点的引用
 - 为大学无障碍服务提供人工校对与字幕编辑界面：AI 打草稿，人来把关

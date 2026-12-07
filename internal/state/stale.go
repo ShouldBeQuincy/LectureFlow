@@ -165,6 +165,11 @@ func checkScope(ctx context.Context, st db.Store, hashers map[string]Hasher, sco
 		if model.IsAuxStage(j.Stage) {
 			continue // auxiliary tasks never take part in the invalidation (P13.5)
 		}
+		if ctx.Value(pendingGlossaryCheck{}) == true && hashers[j.Stage] == nil &&
+			j.InputHash != nil && *j.InputHash != "" && (j.Status == model.StatusDone || rf.wants(j)) {
+			hashFailed = true // the stage has not registered its hasher yet
+			continue
+		}
 		if rf.wants(j) {
 			r, ok, err := refreshStaleReason(ctx, st, hashers[j.Stage], j, rf)
 			if err != nil {
@@ -240,14 +245,19 @@ func causeReason(ctx context.Context, st db.Store, courseID string, cause StaleC
 // invalidateCourse is the body of InvalidateCourseWith.
 func invalidateCourse(ctx context.Context, st db.Store, hashers map[string]Hasher, courseID string, reason reasonFunc, rf *refresher) ([]model.Job, error) {
 	var changed []model.Job
+	var incomplete bool
+	check := func(scope, id string) error {
+		c, failed, err := checkScope(ctx, st, hashers, scope, id, reason, rf)
+		changed = append(changed, c...)
+		incomplete = incomplete || failed
+		return err
+	}
 	lecs, err := st.ListLectures(ctx, courseID)
 	if err != nil {
 		return nil, err
 	}
 	for _, l := range lecs {
-		c, err := checkStaleScope(ctx, st, hashers, model.ScopeLecture, l.ID, reason, rf)
-		changed = append(changed, c...)
-		if err != nil {
+		if err := check(model.ScopeLecture, l.ID); err != nil {
 			return changed, err
 		}
 	}
@@ -256,12 +266,13 @@ func invalidateCourse(ctx context.Context, st db.Store, hashers map[string]Hashe
 		return changed, err
 	}
 	for _, m := range mats {
-		c, err := checkStaleScope(ctx, st, hashers, model.ScopeMaterial, m.ID, reason, rf)
-		changed = append(changed, c...)
-		if err != nil {
+		if err := check(model.ScopeMaterial, m.ID); err != nil {
 			return changed, err
 		}
 	}
-	c, err := checkStaleScope(ctx, st, hashers, model.ScopeCourse, courseID, reason, rf)
-	return append(changed, c...), err
+	err = check(model.ScopeCourse, courseID)
+	if err == nil && incomplete && ctx.Value(pendingGlossaryCheck{}) == true {
+		err = errors.New("glossary invalidation: one or more stage input hashes unavailable")
+	}
+	return changed, err
 }

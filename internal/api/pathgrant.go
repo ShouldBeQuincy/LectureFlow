@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -101,6 +102,8 @@ const (
 	// folderGrantTTL is how long a folder grant stays valid after its
 	// registration; nothing renews it (see "Folder grants" above).
 	folderGrantTTL = 10 * time.Minute
+	// An executable pick is bound to one use and its own original deadline.
+	executableGrantTTL = 10 * time.Minute
 	// pathGrantMax bounds the paths with grants (all grants of one path
 	// count once); pathGrantPerPost one registration; pathGrantPerKey the
 	// unused grants of one path.
@@ -175,12 +178,13 @@ type grantBatch struct {
 	dropped  bool // evicted for room: a failed request does not bring it back
 }
 
-// grantEntry is the unused grants of one path: n of them (1 to
-// pathGrantPerKey), valid until the batch of its latest registration
-// expires.
+// grantEntry holds at most pathGrantPerKey unused grants for one purpose and
+// path. File/folder uses share the latest batch; executable picks retain
+// their individual fixed deadlines.
 type grantEntry struct {
-	batch *grantBatch
-	n     int
+	batch *grantBatch   // newest registration (eviction order)
+	n     int           // file/folder uses, sharing the newest deadline
+	picks []*grantBatch // executable uses: one fixed deadline per pick
 }
 
 // pathGrants is the in-memory grant store.
@@ -207,22 +211,27 @@ func newPathGrants() *pathGrants {
 // apart from every file key: a path with NUL is never accepted.
 func folderGrantKey(p string) string { return "\x00folder\x00" + pathGrantKey(p) }
 
+func executableGrantKey(p string) string { return "\x00executable\x00" + pathGrantKey(p) }
+
 // add registers a file grant for each path as one batch.
-func (g *pathGrants) add(paths []string) { g.addKeys(paths, pathGrantKey, false) }
+func (g *pathGrants) add(paths []string) { g.addKeys(paths, pathGrantKey, g.ttl, false, false) }
 
 // addFolders registers a folder grant for each path as one batch (the same
 // counting as files: picking the same folder again before it is used is as
 // legitimate as dropping the same file twice, and one rule is less to get
 // wrong). The batch expires after g.dirTTL and is never renewed.
-func (g *pathGrants) addFolders(paths []string) { g.addKeys(paths, folderGrantKey, true) }
+func (g *pathGrants) addFolders(paths []string) {
+	g.addKeys(paths, folderGrantKey, g.dirTTL, true, false)
+}
 
-// addKeys registers a grant for each path (keyOf; a path named twice in one
-// registration counts once) as one batch: of folder grants (folder: valid
-// for g.dirTTL, fixed) or of file grants (g.ttl, renewed). A path that
-// already has unused grants gets one more, up to g.perKey, and moves to
-// this batch (dropped last); with no room for the new paths, the oldest
-// batches are dropped first.
-func (g *pathGrants) addKeys(paths []string, keyOf func(string) string, folder bool) {
+func (g *pathGrants) addExecutables(paths []string) {
+	g.addKeys(paths, executableGrantKey, executableGrantTTL, true, true)
+}
+
+// addKeys registers a grant for each distinct path in the batch. Fixed
+// grants take no part in upload renewals. Independent picks, unlike file
+// and folder grants, never borrow a later registration's deadline.
+func (g *pathGrants) addKeys(paths []string, keyOf func(string) string, ttl time.Duration, fixed, independent bool) {
 	if len(paths) == 0 {
 		return
 	}
@@ -251,21 +260,23 @@ func (g *pathGrants) addKeys(paths []string, keyOf func(string) string, folder b
 		g.dropOldestLocked()
 	}
 	g.seq++
-	b := &grantBatch{seq: g.seq, deadline: now.Add(g.ttl)}
-	if folder {
-		b.deadline, b.fixed = now.Add(g.dirTTL), true
-	}
+	b := &grantBatch{seq: g.seq, deadline: now.Add(ttl), fixed: fixed}
 	for _, k := range keys {
 		e := g.m[k]
 		if e == nil {
 			if len(g.m) >= g.max {
 				break // one registration larger than the limit
 			}
-			g.m[k] = &grantEntry{batch: b, n: 1}
-			continue
+			e = &grantEntry{}
+			g.m[k] = e
 		}
 		e.batch = b
-		if e.n < g.perKey {
+		if independent {
+			if len(e.picks) == g.perKey {
+				e.picks = e.picks[1:]
+			}
+			e.picks = append(e.picks, b)
+		} else if e.n < g.perKey {
 			e.n++
 		}
 	}
@@ -309,7 +320,18 @@ func (g *pathGrants) takeLocked(key string, now time.Time) (restore func(), ok b
 		return nil, false
 	}
 	b := e.batch
-	if e.n--; e.n <= 0 {
+	independent := len(e.picks) != 0
+	if independent {
+		e.picks = slices.DeleteFunc(e.picks, func(p *grantBatch) bool { return !now.Before(p.deadline) })
+		if len(e.picks) == 0 {
+			delete(g.m, key)
+			return nil, false
+		}
+		b, e.picks = e.picks[0], e.picks[1:]
+	} else {
+		e.n--
+	}
+	if e.n == 0 && len(e.picks) == 0 {
 		delete(g.m, key)
 	}
 	return func() {
@@ -318,16 +340,24 @@ func (g *pathGrants) takeLocked(key string, now time.Time) (restore func(), ok b
 		if b.dropped || !g.now().Before(b.deadline) {
 			return
 		}
-		if cur := g.m[key]; cur != nil {
-			if cur.n < g.perKey {
-				cur.n++
+		cur := g.m[key]
+		if cur == nil {
+			if len(g.m) >= g.max {
+				return
 			}
-			return
+			cur = &grantEntry{batch: b}
+			g.m[key] = cur
 		}
-		if len(g.m) >= g.max {
-			return
+		if independent {
+			if len(cur.picks) < g.perKey {
+				cur.picks = append(cur.picks, b) // restores only its original deadline
+				if cur.batch.seq < b.seq {
+					cur.batch = b
+				}
+			}
+		} else if cur.n < g.perKey {
+			cur.n++
 		}
-		g.m[key] = &grantEntry{batch: b, n: 1}
 	}, true
 }
 
@@ -505,12 +535,11 @@ func (s *Server) grantScope(next http.Handler) http.Handler {
 	})
 }
 
-// POST /api/app/path-grants {"paths": [...], "kind": "file" | "folder"}
+// POST /api/app/path-grants {"paths": [...], "kind": "file" | "folder" | "executable"}
 // (desktop main process only: PathGrantHeader) → 204. kind defaults to
-// file: a path the page may copy by path (the file dialog, a drop);
-// folder: the folder dialog's pick, which the data directory endpoints
-// need for every path they take (handlers_datadir.go folderRefused); it
-// lasts folderGrantTTL and is not renewed.
+// file: a path the page may copy by path (the file dialog, a drop). A
+// folder pick is for the data directory; an executable pick is for the CLI
+// setting only. Neither kind renews or is renewed by uploads.
 func (s *Server) postPathGrants(w http.ResponseWriter, r *http.Request) {
 	d := s.desktop
 	if d == nil {
@@ -529,7 +558,7 @@ func (s *Server) postPathGrants(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if len(in.Paths) == 0 || len(in.Paths) > pathGrantPerPost || (in.Kind != "" && in.Kind != "file" && in.Kind != "folder") {
+	if len(in.Paths) == 0 || len(in.Paths) > pathGrantPerPost {
 		writeError(w, http.StatusBadRequest, "request.invalid", nil)
 		return
 	}
@@ -539,10 +568,16 @@ func (s *Server) postPathGrants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if in.Kind == "folder" {
+	switch in.Kind {
+	case "folder":
 		s.grants.addFolders(in.Paths)
-	} else {
+	case "executable":
+		s.grants.addExecutables(in.Paths)
+	case "", "file":
 		s.grants.add(in.Paths)
+	default:
+		writeError(w, http.StatusBadRequest, "request.invalid", nil)
+		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

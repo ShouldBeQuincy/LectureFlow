@@ -1,0 +1,3065 @@
+{
+ "providers": {
+  "auth_wait": {
+   "id": "chatgpt-auth-wait",
+   "name": "ChatGPT · 等待登录",
+   "type": "chatgpt_plan",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 4,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 1,
+   "family": "openai",
+   "capabilities": {
+    "auth": "oauth_siwc",
+    "wire": "responses",
+    "model_catalog": "server",
+    "effort": "unverified",
+    "fast_response": true,
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "none",
+    "detects_paid_overage": false,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": false,
+    "experimental": false
+   },
+   "wait": {
+    "waiting_for": "provider_auth",
+    "reason": "provider_auth",
+    "since": "2026-10-23T13:53:00Z"
+   },
+   "manage_usage_url": "https://chatgpt.com/settings/usage",
+   "auth": {
+    "state": "expired",
+    "error": {
+     "code": "subauth.reauth",
+     "params": {
+      "provider": "chatgpt-auth-wait",
+      "reason": "invalid_grant"
+     }
+    }
+   }
+  },
+  "claude_cli": {
+   "id": "claude-cli",
+   "name": "Claude CLI",
+   "type": "claude_cli",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 2,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 10,
+   "family": "anthropic",
+   "capabilities": {
+    "auth": "cli_login",
+    "wire": "cli_stream",
+    "model_catalog": "static",
+    "effort": "per_model",
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "plan_windows",
+    "detects_paid_overage": true,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": true,
+    "experimental": false
+   },
+   "allow_paid_overage": false,
+   "manage_usage_url": "https://claude.ai/settings/usage",
+   "auth": {
+    "state": "signed_in",
+    "account_label": "team",
+    "cli_version": "2.1.330",
+    "cli_path": "C:\\Users\\you\\.local\\bin\\claude.exe"
+   }
+  },
+  "codex": {
+   "id": "codex",
+   "name": "Codex",
+   "type": "codex_compat",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 4,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [
+    "chapters"
+   ],
+   "snapshot_refs": 0,
+   "models": [
+    "gpt-6.1-terra",
+    "gpt-6.2-sol"
+   ],
+   "models_probed_at": "2026-10-21T15:00:00Z",
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 1,
+   "family": "openai",
+   "capabilities": {
+    "auth": "oauth_codex",
+    "wire": "responses",
+    "model_catalog": "server",
+    "effort": "per_model",
+    "fast_response": true,
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "plan_windows",
+    "detects_paid_overage": false,
+    "reset_credits": true,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": true,
+    "experimental": true
+   },
+   "manage_usage_url": "https://chatgpt.com/settings/usage",
+   "catalog": [
+    {
+     "id": "gpt-6.2-sol",
+     "display_name": "GPT-6.2 Sol",
+     "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ],
+     "default_effort": "medium",
+     "context_window": 272000,
+     "service_tiers": [
+      {
+       "id": "priority",
+       "name": "Fast",
+       "description": "2x speed, increased usage"
+      }
+     ]
+    },
+    {
+     "id": "gpt-6.1-terra",
+     "display_name": "GPT-6.1 Terra",
+     "effort_levels": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "default_effort": "low",
+     "context_window": 128000,
+     "service_tiers": [
+      {
+       "id": "priority",
+       "name": "Fast",
+       "description": "1.5x speed, increased usage"
+      }
+     ]
+    }
+   ],
+   "experimental_acked": true,
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan": "plus",
+    "since": "2026-10-22T08:00:00Z",
+    "login_binding": "example-only-login-16"
+   }
+  },
+  "exchanging": {
+   "id": "chatgpt-exchanging",
+   "name": "ChatGPT · 正在完成登录",
+   "type": "chatgpt_plan",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 4,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 1,
+   "family": "openai",
+   "capabilities": {
+    "auth": "oauth_siwc",
+    "wire": "responses",
+    "model_catalog": "server",
+    "effort": "unverified",
+    "fast_response": true,
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "none",
+    "detects_paid_overage": false,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": false,
+    "experimental": false
+   },
+   "login": {
+    "state": "exchanging",
+    "started_at": "2026-10-23T13:59:20Z"
+   },
+   "manage_usage_url": "https://chatgpt.com/settings/usage",
+   "auth": {
+    "state": "none"
+   }
+  },
+  "expired": {
+   "id": "chatgpt-expired",
+   "name": "ChatGPT · 需要重新登录",
+   "type": "chatgpt_plan",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 4,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 1,
+   "family": "openai",
+   "capabilities": {
+    "auth": "oauth_siwc",
+    "wire": "responses",
+    "model_catalog": "server",
+    "effort": "unverified",
+    "fast_response": true,
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "none",
+    "detects_paid_overage": false,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": false,
+    "experimental": false
+   },
+   "manage_usage_url": "https://chatgpt.com/settings/usage",
+   "auth": {
+    "state": "expired",
+    "error": {
+     "code": "subauth.reauth",
+     "params": {
+      "provider": "chatgpt-expired",
+      "reason": "invalid_grant"
+     }
+    }
+   }
+  },
+  "login_failed": {
+   "id": "chatgpt-login-failed",
+   "name": "ChatGPT · 登录失败",
+   "type": "chatgpt_plan",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 4,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 1,
+   "family": "openai",
+   "capabilities": {
+    "auth": "oauth_siwc",
+    "wire": "responses",
+    "model_catalog": "server",
+    "effort": "unverified",
+    "fast_response": true,
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "none",
+    "detects_paid_overage": false,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": false,
+    "experimental": false
+   },
+   "login": {
+    "state": "failed",
+    "started_at": "2026-10-23T13:57:00Z",
+    "error": {
+     "code": "subauth.config",
+     "params": {
+      "provider": "chatgpt-login-failed",
+      "reason": "invalid_client"
+     }
+    },
+    "reset_suggested": true
+   },
+   "manage_usage_url": "https://chatgpt.com/settings/usage",
+   "auth": {
+    "state": "none"
+   }
+  },
+  "no_plan": {
+   "id": "chatgpt-no-plan",
+   "name": "ChatGPT · 缺套餐权限",
+   "type": "chatgpt_plan",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 4,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 1,
+   "family": "openai",
+   "capabilities": {
+    "auth": "oauth_siwc",
+    "wire": "responses",
+    "model_catalog": "server",
+    "effort": "unverified",
+    "fast_response": true,
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "none",
+    "detects_paid_overage": false,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": false,
+    "experimental": false
+   },
+   "manage_usage_url": "https://chatgpt.com/settings/usage",
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan_usage": false,
+    "since": "2026-10-22T12:00:00Z",
+    "login_binding": "example-only-login-08"
+   }
+  },
+  "none": {
+   "id": "chatgpt-none",
+   "name": "ChatGPT · 未登录",
+   "type": "chatgpt_plan",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 4,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 1,
+   "family": "openai",
+   "capabilities": {
+    "auth": "oauth_siwc",
+    "wire": "responses",
+    "model_catalog": "server",
+    "effort": "unverified",
+    "fast_response": true,
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "none",
+    "detects_paid_overage": false,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": false,
+    "experimental": false
+   },
+   "manage_usage_url": "https://chatgpt.com/settings/usage",
+   "auth": {
+    "state": "none"
+   }
+  },
+  "plan_limit": {
+   "id": "chatgpt-plan-limit",
+   "name": "ChatGPT · 用量上限",
+   "type": "chatgpt_plan",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 4,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 1,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 1,
+   "family": "openai",
+   "capabilities": {
+    "auth": "oauth_siwc",
+    "wire": "responses",
+    "model_catalog": "server",
+    "effort": "unverified",
+    "fast_response": true,
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "none",
+    "detects_paid_overage": false,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": false,
+    "experimental": false
+   },
+   "wait": {
+    "waiting_for": "plan_limit",
+    "reason": "plan_limit",
+    "since": "2026-10-23T13:48:00Z"
+   },
+   "manage_usage_url": "https://chatgpt.com/settings/usage",
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan_usage": true,
+    "since": "2026-10-22T12:00:00Z",
+    "login_binding": "example-only-login-14"
+   }
+  },
+  "signed_in": {
+   "id": "chatgpt-signed-in",
+   "name": "ChatGPT · 已登录",
+   "type": "chatgpt_plan",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 4,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [
+    "summary"
+   ],
+   "snapshot_refs": 0,
+   "models": [
+    "gpt-6.1-terra",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol"
+   ],
+   "models_probed_at": "2026-10-22T13:00:00Z",
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 1,
+   "family": "openai",
+   "capabilities": {
+    "auth": "oauth_siwc",
+    "wire": "responses",
+    "model_catalog": "server",
+    "effort": "unverified",
+    "fast_response": true,
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "none",
+    "detects_paid_overage": false,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": false,
+    "experimental": false
+   },
+   "manage_usage_url": "https://chatgpt.com/settings/usage",
+   "catalog": [
+    {
+     "id": "gpt-6.2-sol",
+     "display_name": "GPT-6.2 Sol",
+     "service_tiers": [
+      {
+       "id": "priority",
+       "name": "Fast",
+       "description": "2x speed, increased usage"
+      }
+     ]
+    },
+    {
+     "id": "gpt-6.2-astra",
+     "display_name": "GPT-6.2 Astra",
+     "service_tiers": [
+      {
+       "id": "priority",
+       "name": "Fast",
+       "description": "1.5x speed, increased usage"
+      }
+     ]
+    },
+    {
+     "id": "gpt-6.1-terra",
+     "display_name": "GPT-6.1 Terra",
+     "service_tiers": [
+      {
+       "id": "priority",
+       "name": "Fast",
+       "description": "1.5x speed, increased usage"
+      }
+     ]
+    }
+   ],
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan_usage": true,
+    "since": "2026-10-22T12:00:00Z",
+    "login_binding": "example-only-login-07"
+   }
+  },
+  "undecryptable": {
+   "id": "chatgpt-undecryptable",
+   "name": "ChatGPT · 无法解密",
+   "type": "chatgpt_plan",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 4,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 1,
+   "family": "openai",
+   "capabilities": {
+    "auth": "oauth_siwc",
+    "wire": "responses",
+    "model_catalog": "server",
+    "effort": "unverified",
+    "fast_response": true,
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "none",
+    "detects_paid_overage": false,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": false,
+    "experimental": false
+   },
+   "manage_usage_url": "https://chatgpt.com/settings/usage",
+   "auth": {
+    "state": "expired",
+    "error": {
+     "code": "subauth.undecryptable",
+     "params": {
+      "provider": "chatgpt-undecryptable"
+     }
+    }
+   }
+  },
+  "unreadable": {
+   "id": "chatgpt-unreadable",
+   "name": "ChatGPT · 暂时读不出",
+   "type": "chatgpt_plan",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 4,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 1,
+   "family": "openai",
+   "capabilities": {
+    "auth": "oauth_siwc",
+    "wire": "responses",
+    "model_catalog": "server",
+    "effort": "unverified",
+    "fast_response": true,
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "none",
+    "detects_paid_overage": false,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": false,
+    "experimental": false
+   },
+   "manage_usage_url": "https://chatgpt.com/settings/usage",
+   "auth": {
+    "state": "error",
+    "error": {
+     "code": "subauth.data_key_unavailable",
+     "params": {
+      "provider": "chatgpt-unreadable"
+     }
+    }
+   }
+  },
+  "waiting": {
+   "id": "chatgpt-waiting",
+   "name": "ChatGPT · 登录等待中",
+   "type": "chatgpt_plan",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 4,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 1,
+   "family": "openai",
+   "capabilities": {
+    "auth": "oauth_siwc",
+    "wire": "responses",
+    "model_catalog": "server",
+    "effort": "unverified",
+    "fast_response": true,
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "none",
+    "detects_paid_overage": false,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": false,
+    "experimental": false
+   },
+   "login": {
+    "state": "waiting",
+    "auth_url": "http://127.0.0.1:8421/mock-oauth/authorize?mock=oai&provider=chatgpt-waiting",
+    "started_at": "2026-10-23T13:59:20Z"
+   },
+   "manage_usage_url": "https://chatgpt.com/settings/usage",
+   "auth": {
+    "state": "none"
+   }
+  },
+  "warning": {
+   "id": "chatgpt-warning",
+   "name": "ChatGPT · 带警告",
+   "type": "chatgpt_plan",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 4,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 1,
+   "family": "openai",
+   "capabilities": {
+    "auth": "oauth_siwc",
+    "wire": "responses",
+    "model_catalog": "server",
+    "effort": "unverified",
+    "fast_response": true,
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "none",
+    "detects_paid_overage": false,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": false,
+    "experimental": false
+   },
+   "manage_usage_url": "https://chatgpt.com/settings/usage",
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan_usage": true,
+    "since": "2026-10-22T12:00:00Z",
+    "warning": {
+     "code": "subauth.rotated_unsaved",
+     "params": {
+      "provider": "chatgpt-warning"
+     }
+    },
+    "login_binding": "example-only-login-09"
+   }
+  }
+ },
+ "logins": {
+  "auth_wait": {
+   "state": "idle"
+  },
+  "exchanging": {
+   "state": "exchanging",
+   "started_at": "2026-10-23T13:59:20Z"
+  },
+  "expired": {
+   "state": "idle"
+  },
+  "login_failed": {
+   "state": "failed",
+   "started_at": "2026-10-23T13:57:00Z",
+   "error": {
+    "code": "subauth.config",
+    "params": {
+     "provider": "chatgpt-login-failed",
+     "reason": "invalid_client"
+    }
+   },
+   "reset_suggested": true
+  },
+  "no_plan": {
+   "state": "idle"
+  },
+  "none": {
+   "state": "idle"
+  },
+  "plan_limit": {
+   "state": "idle"
+  },
+  "signed_in": {
+   "state": "idle"
+  },
+  "undecryptable": {
+   "state": "idle"
+  },
+  "unreadable": {
+   "state": "idle"
+  },
+  "waiting": {
+   "state": "waiting",
+   "auth_url": "http://127.0.0.1:8421/mock-oauth/authorize?mock=oai&provider=chatgpt-waiting",
+   "started_at": "2026-10-23T13:59:20Z"
+  },
+  "warning": {
+   "state": "idle"
+  }
+ },
+ "accounts": {
+  "auth_wait": {
+   "auth": {
+    "state": "expired",
+    "error": {
+     "code": "subauth.reauth",
+     "params": {
+      "provider": "chatgpt-auth-wait",
+      "reason": "invalid_grant"
+     }
+    }
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   },
+   "wait": {
+    "waiting_for": "provider_auth",
+    "reason": "provider_auth",
+    "since": "2026-10-23T13:53:00Z"
+   }
+  },
+  "claude_cli": {
+   "auth": {
+    "state": "signed_in",
+    "account_label": "team",
+    "cli_version": "2.1.330",
+    "cli_path": "C:\\Users\\you\\.local\\bin\\claude.exe"
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://claude.ai/settings/usage"
+   }
+  },
+  "codex": {
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan": "plus",
+    "since": "2026-10-22T08:00:00Z",
+    "login_binding": "example-only-login-16"
+   },
+   "plan_usage": {
+    "available": true,
+    "plan": "plus",
+    "windows": [
+     {
+      "id": "primary",
+      "used_percent": 37.5,
+      "window_seconds": 18000,
+      "resets_at": "2026-10-23T16:12:00Z"
+     },
+     {
+      "id": "secondary",
+      "used_percent": 12,
+      "window_seconds": 604800,
+      "resets_at": "2026-10-27T16:58:00Z"
+     },
+     {
+      "id": "codex_bengalfox",
+      "label": "GPT-6.2 Sol",
+      "used_percent": 80,
+      "window_seconds": 18000
+     }
+    ],
+    "credits": {
+     "has_credits": true,
+     "balance": "12.50"
+    },
+    "manage_url": "https://chatgpt.com/settings/usage",
+    "fetched_at": "2026-10-23T13:58:30Z"
+   }
+  },
+  "exchanging": {
+   "auth": {
+    "state": "none"
+   },
+   "login": {
+    "state": "exchanging",
+    "started_at": "2026-10-23T13:59:20Z"
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   }
+  },
+  "expired": {
+   "auth": {
+    "state": "expired",
+    "error": {
+     "code": "subauth.reauth",
+     "params": {
+      "provider": "chatgpt-expired",
+      "reason": "invalid_grant"
+     }
+    }
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   }
+  },
+  "login_failed": {
+   "auth": {
+    "state": "none"
+   },
+   "login": {
+    "state": "failed",
+    "started_at": "2026-10-23T13:57:00Z",
+    "error": {
+     "code": "subauth.config",
+     "params": {
+      "provider": "chatgpt-login-failed",
+      "reason": "invalid_client"
+     }
+    },
+    "reset_suggested": true
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   }
+  },
+  "no_plan": {
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan_usage": false,
+    "since": "2026-10-22T12:00:00Z",
+    "login_binding": "example-only-login-08"
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   }
+  },
+  "none": {
+   "auth": {
+    "state": "none"
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   }
+  },
+  "plan_limit": {
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan_usage": true,
+    "since": "2026-10-22T12:00:00Z",
+    "login_binding": "example-only-login-14"
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   },
+   "wait": {
+    "waiting_for": "plan_limit",
+    "reason": "plan_limit",
+    "since": "2026-10-23T13:48:00Z"
+   }
+  },
+  "signed_in": {
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan_usage": true,
+    "since": "2026-10-22T12:00:00Z",
+    "login_binding": "example-only-login-07"
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   }
+  },
+  "undecryptable": {
+   "auth": {
+    "state": "expired",
+    "error": {
+     "code": "subauth.undecryptable",
+     "params": {
+      "provider": "chatgpt-undecryptable"
+     }
+    }
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   }
+  },
+  "unreadable": {
+   "auth": {
+    "state": "error",
+    "error": {
+     "code": "subauth.data_key_unavailable",
+     "params": {
+      "provider": "chatgpt-unreadable"
+     }
+    }
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   }
+  },
+  "waiting": {
+   "auth": {
+    "state": "none"
+   },
+   "login": {
+    "state": "waiting",
+    "auth_url": "http://127.0.0.1:8421/mock-oauth/authorize?mock=oai&provider=chatgpt-waiting",
+    "started_at": "2026-10-23T13:59:20Z"
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   }
+  },
+  "warning": {
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan_usage": true,
+    "since": "2026-10-22T12:00:00Z",
+    "warning": {
+     "code": "subauth.rotated_unsaved",
+     "params": {
+      "provider": "chatgpt-warning"
+     }
+    },
+    "login_binding": "example-only-login-09"
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   }
+  }
+ },
+ "logout": {
+  "cleared_unreadable": {
+   "had_credential": true,
+   "revoked": false,
+   "revoke_error": {
+    "code": "subauth.undecryptable",
+    "params": {
+     "provider": "chatgpt-undecryptable"
+    }
+   }
+  },
+  "not_confirmed": {
+   "had_credential": true,
+   "revoked": false,
+   "revoke_error": {
+    "code": "subauth.temporary",
+    "params": {
+     "provider": "chatgpt-signed-in",
+     "reason": "network"
+    }
+   }
+  },
+  "nothing": {
+   "had_credential": false,
+   "revoked": false
+  },
+  "revoked": {
+   "had_credential": true,
+   "revoked": true
+  }
+ },
+ "delete": {
+  "api_key": {
+   "snapshot_refs": 0
+  },
+  "none": {
+   "snapshot_refs": 0,
+   "sign_out": {
+    "had_credential": false,
+    "revoked": false
+   }
+  },
+  "not_confirmed": {
+   "snapshot_refs": 0,
+   "sign_out": {
+    "had_credential": true,
+    "revoked": false,
+    "revoke_error": {
+     "code": "subauth.temporary",
+     "params": {
+      "provider": "chatgpt-signed-in",
+      "reason": "network"
+     }
+    }
+   }
+  },
+  "signed_in": {
+   "snapshot_refs": 0,
+   "sign_out": {
+    "had_credential": true,
+    "revoked": true
+   }
+  },
+  "undecryptable": {
+   "snapshot_refs": 0,
+   "sign_out": {
+    "had_credential": true,
+    "revoked": false,
+    "revoke_error": {
+     "code": "subauth.undecryptable",
+     "params": {
+      "provider": "chatgpt-undecryptable"
+     }
+    }
+   }
+  },
+  "unreadable": {
+   "snapshot_refs": 0,
+   "sign_out": {
+    "had_credential": true,
+    "revoked": false,
+    "revoke_error": {
+     "code": "subauth.data_key_unavailable",
+     "params": {
+      "provider": "chatgpt-unreadable"
+     }
+    }
+   }
+  }
+ },
+ "experimental_revoke": {
+  "codex": {
+   "sign_outs": [
+    {
+     "provider": "Codex",
+     "had_credential": true,
+     "revoked": true
+    }
+   ]
+  },
+  "no_provider": {}
+ },
+ "roles": [
+  {
+   "role": "summary",
+   "label": "摘要",
+   "provider_id": "chatgpt-signed-in",
+   "model": "gpt-6.2-sol",
+   "temperature": 0.2,
+   "configured": true,
+   "thinking": "off"
+  },
+  {
+   "role": "chapters",
+   "label": "章节",
+   "provider_id": "codex",
+   "model": "gpt-6.2-sol",
+   "temperature": 0.2,
+   "configured": true,
+   "thinking": "off",
+   "effort": "high",
+   "effort_levels": [
+    "low",
+    "medium",
+    "high",
+    "xhigh"
+   ]
+  }
+ ],
+ "experimental": {
+  "codex_compat": {
+   "acked": true,
+   "text_version": 2,
+   "acked_version": 2,
+   "at": "2026-10-21T14:00:00Z"
+  }
+ },
+ "public_prices": {
+  "anthropic": {
+   "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+   "as_of": "2026-11-23"
+  },
+  "openai": {
+   "source": "https://developers.openai.com/api/docs/pricing",
+   "as_of": "2026-11-23"
+  }
+ },
+ "provider_types": {
+  "anthropic": {
+   "family": "anthropic",
+   "capabilities": {
+    "auth": "api_key",
+    "wire": "anthropic_messages",
+    "model_catalog": "probe",
+    "effort": "tiers4",
+    "max_output_tokens": true,
+    "temperature": true,
+    "batch": true,
+    "account_usage": "none",
+    "detects_paid_overage": false,
+    "reset_credits": false,
+    "equiv_cost": false,
+    "daily_budget": true,
+    "startup_ping": true,
+    "limit_reset_known": false,
+    "experimental": false
+   }
+  },
+  "chatgpt_plan": {
+   "family": "openai",
+   "capabilities": {
+    "auth": "oauth_siwc",
+    "wire": "responses",
+    "model_catalog": "server",
+    "effort": "unverified",
+    "fast_response": true,
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "none",
+    "detects_paid_overage": false,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": false,
+    "experimental": false
+   }
+  },
+  "claude_cli": {
+   "family": "anthropic",
+   "capabilities": {
+    "auth": "cli_login",
+    "wire": "cli_stream",
+    "model_catalog": "static",
+    "effort": "per_model",
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "plan_windows",
+    "detects_paid_overage": true,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": true,
+    "experimental": false
+   }
+  },
+  "codex_compat": {
+   "family": "openai",
+   "capabilities": {
+    "auth": "oauth_codex",
+    "wire": "responses",
+    "model_catalog": "server",
+    "effort": "per_model",
+    "fast_response": true,
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "plan_windows",
+    "detects_paid_overage": false,
+    "reset_credits": true,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": true,
+    "experimental": true
+   }
+  },
+  "openai": {
+   "family": "openai",
+   "capabilities": {
+    "auth": "api_key",
+    "wire": "chat_completions",
+    "model_catalog": "probe",
+    "effort": "tiers4",
+    "max_output_tokens": true,
+    "temperature": true,
+    "batch": true,
+    "account_usage": "balance",
+    "detects_paid_overage": false,
+    "reset_credits": false,
+    "equiv_cost": false,
+    "daily_budget": true,
+    "startup_ping": true,
+    "limit_reset_known": false,
+    "experimental": false
+   }
+  }
+ },
+ "usage_today": [
+  {
+   "provider_id": "chatgpt-signed-in",
+   "name": "ChatGPT · 已登录",
+   "requests": 48,
+   "prompt_tokens": 182400,
+   "cache_hit_tokens": 61200,
+   "completion_tokens": 24800,
+   "cache_hit_rate": 0.3355263157894737,
+   "cost": null,
+   "currency": null,
+   "equiv_cost_today": 0.8412,
+   "equiv_currency": "USD",
+   "equiv_partial": false,
+   "usage_missing_requests": 0,
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   }
+  },
+  {
+   "provider_id": "chatgpt-warning",
+   "name": "ChatGPT · 带警告",
+   "requests": 14,
+   "prompt_tokens": 51000,
+   "cache_hit_tokens": 9000,
+   "completion_tokens": 7200,
+   "cache_hit_rate": 0.17647058823529413,
+   "cost": null,
+   "currency": null,
+   "equiv_cost_today": 0.2133,
+   "equiv_currency": "USD",
+   "equiv_partial": true,
+   "usage_missing_requests": 2,
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   }
+  },
+  {
+   "provider_id": "chatgpt-plan-limit",
+   "name": "ChatGPT · 用量上限",
+   "requests": 48,
+   "prompt_tokens": 182400,
+   "cache_hit_tokens": 61200,
+   "completion_tokens": 24800,
+   "cache_hit_rate": 0.3355263157894737,
+   "cost": null,
+   "currency": null,
+   "equiv_cost_today": 0.8412,
+   "equiv_currency": "USD",
+   "equiv_partial": false,
+   "usage_missing_requests": 0,
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   }
+  }
+ ],
+ "resources": [
+  {
+   "id": "chatgpt-signed-in",
+   "name": "ChatGPT · 已登录",
+   "balance": null,
+   "balance_currency": null,
+   "today": {
+    "requests": 48,
+    "prompt_tokens": 182400,
+    "cache_hit_tokens": 61200,
+    "completion_tokens": 24800
+   },
+   "total": {
+    "requests": 288,
+    "prompt_tokens": 1094400,
+    "cache_hit_tokens": 367200,
+    "completion_tokens": 148800
+   },
+   "cache_hit_rate_today": 0.3355263157894737,
+   "cache_hit_rate_total": 0.3355263157894737,
+   "cost_today": null,
+   "currency": null,
+   "inflight": 0,
+   "max": 4,
+   "equiv_cost_today": 0.8412,
+   "equiv_currency": "USD",
+   "equiv_partial": false,
+   "usage_missing_requests": 0,
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   }
+  },
+  {
+   "id": "chatgpt-warning",
+   "name": "ChatGPT · 带警告",
+   "balance": null,
+   "balance_currency": null,
+   "today": {
+    "requests": 14,
+    "prompt_tokens": 51000,
+    "cache_hit_tokens": 9000,
+    "completion_tokens": 7200
+   },
+   "total": {
+    "requests": 84,
+    "prompt_tokens": 306000,
+    "cache_hit_tokens": 54000,
+    "completion_tokens": 43200
+   },
+   "cache_hit_rate_today": 0.17647058823529413,
+   "cache_hit_rate_total": 0.17647058823529413,
+   "cost_today": null,
+   "currency": null,
+   "inflight": 0,
+   "max": 4,
+   "equiv_cost_today": 0.2133,
+   "equiv_currency": "USD",
+   "equiv_partial": true,
+   "usage_missing_requests": 2,
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   }
+  },
+  {
+   "id": "chatgpt-plan-limit",
+   "name": "ChatGPT · 用量上限",
+   "balance": null,
+   "balance_currency": null,
+   "today": {
+    "requests": 48,
+    "prompt_tokens": 182400,
+    "cache_hit_tokens": 61200,
+    "completion_tokens": 24800
+   },
+   "total": {
+    "requests": 288,
+    "prompt_tokens": 1094400,
+    "cache_hit_tokens": 367200,
+    "completion_tokens": 148800
+   },
+   "cache_hit_rate_today": 0.3355263157894737,
+   "cache_hit_rate_total": 0.3355263157894737,
+   "cost_today": null,
+   "currency": null,
+   "inflight": 0,
+   "max": 4,
+   "equiv_cost_today": 0.8412,
+   "equiv_currency": "USD",
+   "equiv_partial": false,
+   "usage_missing_requests": 0,
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   }
+  }
+ ],
+ "errors": {
+  "account_usage_unavailable": {
+   "error": {
+    "code": "provider.capability_unavailable",
+    "params": {
+     "capability": "account_usage",
+     "provider": "ChatGPT"
+    },
+    "detail": "提供商「ChatGPT」不支持这项操作（account_usage）"
+   }
+  },
+  "ack_version_invalid": {
+   "error": {
+    "code": "settings.ack_version_invalid",
+    "params": {
+     "version": 2
+    },
+    "detail": "风险告知的文案已更新到第 2 版，请刷新页面，重新阅读后再确认"
+   }
+  },
+  "capability_unavailable": {
+   "error": {
+    "code": "provider.capability_unavailable",
+    "params": {
+     "capability": "auth",
+     "provider": "DeepSeek"
+    },
+    "detail": "提供商「DeepSeek」不支持这项操作（auth）"
+   }
+  },
+  "codex_no_registration": {
+   "error": {
+    "code": "subauth.not_supported",
+    "params": {
+     "provider": "codex",
+     "type": "codex_compat"
+    }
+   }
+  },
+  "consume_unknown": {
+   "error": {
+    "code": "codexusage.consume_unknown"
+   }
+  },
+  "data_key_unavailable": {
+   "error": {
+    "code": "subauth.data_key_unavailable",
+    "params": {
+     "provider": "chatgpt-unreadable"
+    }
+   }
+  },
+  "experimental_not_acked": {
+   "error": {
+    "code": "settings.experimental_not_acked",
+    "detail": "使用这种实验性接入之前，请先阅读并确认风险告知"
+   }
+  },
+  "login_running": {
+   "error": {
+    "code": "subauth.login_running",
+    "params": {
+     "provider": "chatgpt-none",
+     "running": "ChatGPT · 登录等待中"
+    }
+   }
+  },
+  "port_unavailable": {
+   "error": {
+    "code": "subauth.port_unavailable",
+    "params": {
+     "provider": "chatgpt-none"
+    }
+   }
+  },
+  "redeem_request_id_invalid": {
+   "error": {
+    "code": "request.bad_param",
+    "params": {
+     "name": "redeem_request_id"
+    },
+    "detail": "参数 redeem_request_id 无效"
+   }
+  },
+  "reset_credits_blocked": {
+   "error": {
+    "code": "codexusage.blocked"
+   }
+  },
+  "sign_in_required": {
+   "error": {
+    "code": "provider.sign_in_required",
+    "params": {
+     "provider": "Codex"
+    },
+    "detail": "提供商「Codex」尚未登录：请先在设置页的“提供商”中登录"
+   }
+  }
+ },
+ "codex_providers": {
+  "codex": {
+   "id": "codex",
+   "name": "Codex",
+   "type": "codex_compat",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 4,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [
+    "chapters"
+   ],
+   "snapshot_refs": 0,
+   "models": [
+    "gpt-6.1-terra",
+    "gpt-6.2-sol"
+   ],
+   "models_probed_at": "2026-10-21T15:00:00Z",
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 1,
+   "family": "openai",
+   "capabilities": {
+    "auth": "oauth_codex",
+    "wire": "responses",
+    "model_catalog": "server",
+    "effort": "per_model",
+    "fast_response": true,
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "plan_windows",
+    "detects_paid_overage": false,
+    "reset_credits": true,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": true,
+    "experimental": true
+   },
+   "manage_usage_url": "https://chatgpt.com/settings/usage",
+   "catalog": [
+    {
+     "id": "gpt-6.2-sol",
+     "display_name": "GPT-6.2 Sol",
+     "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ],
+     "default_effort": "medium",
+     "context_window": 272000,
+     "service_tiers": [
+      {
+       "id": "priority",
+       "name": "Fast",
+       "description": "2x speed, increased usage"
+      }
+     ]
+    },
+    {
+     "id": "gpt-6.1-terra",
+     "display_name": "GPT-6.1 Terra",
+     "effort_levels": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "default_effort": "low",
+     "context_window": 128000,
+     "service_tiers": [
+      {
+       "id": "priority",
+       "name": "Fast",
+       "description": "1.5x speed, increased usage"
+      }
+     ]
+    }
+   ],
+   "experimental_acked": true,
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan": "plus",
+    "since": "2026-10-22T08:00:00Z",
+    "login_binding": "example-only-login-16"
+   }
+  },
+  "codex-failed": {
+   "id": "codex-failed",
+   "name": "Codex · 查询失败",
+   "type": "codex_compat",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 4,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 1,
+   "family": "openai",
+   "capabilities": {
+    "auth": "oauth_codex",
+    "wire": "responses",
+    "model_catalog": "server",
+    "effort": "per_model",
+    "fast_response": true,
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "plan_windows",
+    "detects_paid_overage": false,
+    "reset_credits": true,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": true,
+    "experimental": true
+   },
+   "manage_usage_url": "https://chatgpt.com/settings/usage",
+   "experimental_acked": true,
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan": "plus",
+    "since": "2026-10-22T08:00:00Z",
+    "login_binding": "example-only-login-21"
+   }
+  },
+  "codex-never": {
+   "id": "codex-never",
+   "name": "Codex · 未查询",
+   "type": "codex_compat",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 4,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 1,
+   "family": "openai",
+   "capabilities": {
+    "auth": "oauth_codex",
+    "wire": "responses",
+    "model_catalog": "server",
+    "effort": "per_model",
+    "fast_response": true,
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "plan_windows",
+    "detects_paid_overage": false,
+    "reset_credits": true,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": true,
+    "experimental": true
+   },
+   "manage_usage_url": "https://chatgpt.com/settings/usage",
+   "experimental_acked": true,
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan": "plus",
+    "since": "2026-10-22T08:00:00Z",
+    "login_binding": "example-only-login-22"
+   }
+  },
+  "codex-no-balance": {
+   "id": "codex-no-balance",
+   "name": "Codex · 无余额",
+   "type": "codex_compat",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 4,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 1,
+   "family": "openai",
+   "capabilities": {
+    "auth": "oauth_codex",
+    "wire": "responses",
+    "model_catalog": "server",
+    "effort": "per_model",
+    "fast_response": true,
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "plan_windows",
+    "detects_paid_overage": false,
+    "reset_credits": true,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": true,
+    "experimental": true
+   },
+   "manage_usage_url": "https://chatgpt.com/settings/usage",
+   "experimental_acked": true,
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan": "plus",
+    "since": "2026-10-22T08:00:00Z",
+    "login_binding": "example-only-login-19"
+   }
+  },
+  "codex-passive": {
+   "id": "codex-passive",
+   "name": "Codex · 被动",
+   "type": "codex_compat",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 4,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 1,
+   "family": "openai",
+   "capabilities": {
+    "auth": "oauth_codex",
+    "wire": "responses",
+    "model_catalog": "server",
+    "effort": "per_model",
+    "fast_response": true,
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "plan_windows",
+    "detects_paid_overage": false,
+    "reset_credits": true,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": true,
+    "experimental": true
+   },
+   "manage_usage_url": "https://chatgpt.com/settings/usage",
+   "experimental_acked": true,
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan": "plus",
+    "since": "2026-10-22T08:00:00Z",
+    "login_binding": "example-only-login-20"
+   }
+  },
+  "codex-unlimited": {
+   "id": "codex-unlimited",
+   "name": "Codex · 无限",
+   "type": "codex_compat",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 4,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 1,
+   "family": "openai",
+   "capabilities": {
+    "auth": "oauth_codex",
+    "wire": "responses",
+    "model_catalog": "server",
+    "effort": "per_model",
+    "fast_response": true,
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "plan_windows",
+    "detects_paid_overage": false,
+    "reset_credits": true,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": true,
+    "experimental": true
+   },
+   "manage_usage_url": "https://chatgpt.com/settings/usage",
+   "experimental_acked": true,
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan": "plus",
+    "since": "2026-10-22T08:00:00Z",
+    "login_binding": "example-only-login-18"
+   }
+  },
+  "reack": {
+   "id": "codex",
+   "name": "Codex",
+   "type": "codex_compat",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 4,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [
+    "chapters"
+   ],
+   "snapshot_refs": 0,
+   "models": [
+    "gpt-6.1-terra",
+    "gpt-6.2-sol"
+   ],
+   "models_probed_at": "2026-10-21T15:00:00Z",
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 1,
+   "family": "openai",
+   "capabilities": {
+    "auth": "oauth_codex",
+    "wire": "responses",
+    "model_catalog": "server",
+    "effort": "per_model",
+    "fast_response": true,
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "plan_windows",
+    "detects_paid_overage": false,
+    "reset_credits": true,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": true,
+    "experimental": true
+   },
+   "manage_usage_url": "https://chatgpt.com/settings/usage",
+   "catalog": [
+    {
+     "id": "gpt-6.2-sol",
+     "display_name": "GPT-6.2 Sol",
+     "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ],
+     "default_effort": "medium",
+     "context_window": 272000,
+     "service_tiers": [
+      {
+       "id": "priority",
+       "name": "Fast",
+       "description": "2x speed, increased usage"
+      }
+     ]
+    },
+    {
+     "id": "gpt-6.1-terra",
+     "display_name": "GPT-6.1 Terra",
+     "effort_levels": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "default_effort": "low",
+     "context_window": 128000,
+     "service_tiers": [
+      {
+       "id": "priority",
+       "name": "Fast",
+       "description": "1.5x speed, increased usage"
+      }
+     ]
+    }
+   ],
+   "experimental_acked": false,
+   "auth": {
+    "state": "error",
+    "error": {
+     "code": "subauth.experimental_not_acked",
+     "params": {
+      "provider": "codex",
+      "type": "codex_compat"
+     }
+    }
+   }
+  }
+ },
+ "codex_accounts": {
+  "codex": {
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan": "plus",
+    "since": "2026-10-22T08:00:00Z",
+    "login_binding": "example-only-login-16"
+   },
+   "plan_usage": {
+    "available": true,
+    "plan": "plus",
+    "windows": [
+     {
+      "id": "primary",
+      "used_percent": 37.5,
+      "window_seconds": 18000,
+      "resets_at": "2026-10-23T16:12:00Z"
+     },
+     {
+      "id": "secondary",
+      "used_percent": 12,
+      "window_seconds": 604800,
+      "resets_at": "2026-10-27T16:58:00Z"
+     },
+     {
+      "id": "codex_bengalfox",
+      "label": "GPT-6.2 Sol",
+      "used_percent": 80,
+      "window_seconds": 18000
+     }
+    ],
+    "credits": {
+     "has_credits": true,
+     "balance": "12.50"
+    },
+    "manage_url": "https://chatgpt.com/settings/usage",
+    "fetched_at": "2026-10-23T13:58:30Z"
+   }
+  },
+  "codex-failed": {
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan": "plus",
+    "since": "2026-10-22T08:00:00Z",
+    "login_binding": "example-only-login-21"
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage",
+    "error": {
+     "code": "codexusage.blocked"
+    }
+   }
+  },
+  "codex-never": {
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan": "plus",
+    "since": "2026-10-22T08:00:00Z",
+    "login_binding": "example-only-login-22"
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   }
+  },
+  "codex-no-balance": {
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan": "plus",
+    "since": "2026-10-22T08:00:00Z",
+    "login_binding": "example-only-login-19"
+   },
+   "plan_usage": {
+    "available": true,
+    "plan": "plus",
+    "windows": [
+     {
+      "id": "primary",
+      "used_percent": 37.5,
+      "window_seconds": 18000,
+      "resets_at": "2026-10-23T15:27:00Z"
+     },
+     {
+      "id": "secondary",
+      "used_percent": 12,
+      "window_seconds": 604800,
+      "resets_at": "2026-10-27T16:13:00Z"
+     },
+     {
+      "id": "codex_bengalfox",
+      "label": "GPT-6.2 Sol",
+      "used_percent": 80,
+      "window_seconds": 18000
+     }
+    ],
+    "credits": {
+     "has_credits": false
+    },
+    "manage_url": "https://chatgpt.com/settings/usage",
+    "fetched_at": "2026-10-23T13:13:00Z",
+    "stale": true,
+    "error": {
+     "code": "codexusage.temporary"
+    }
+   }
+  },
+  "codex-passive": {
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan": "plus",
+    "since": "2026-10-22T08:00:00Z",
+    "login_binding": "example-only-login-20"
+   },
+   "plan_usage": {
+    "available": true,
+    "windows": [
+     {
+      "id": "primary",
+      "used_percent": 64,
+      "window_seconds": 18000,
+      "resets_at": "2026-10-23T17:00:00Z"
+     },
+     {
+      "id": "secondary",
+      "used_percent": 21
+     }
+    ],
+    "manage_url": "https://chatgpt.com/settings/usage",
+    "fetched_at": "2026-10-23T13:59:40Z",
+    "passive": true
+   }
+  },
+  "codex-unlimited": {
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan": "plus",
+    "since": "2026-10-22T08:00:00Z",
+    "login_binding": "example-only-login-18"
+   },
+   "plan_usage": {
+    "available": true,
+    "plan": "pro",
+    "windows": [
+     {
+      "id": "primary",
+      "used_percent": 37.5,
+      "window_seconds": 18000
+     },
+     {
+      "id": "secondary",
+      "used_percent": 12,
+      "window_seconds": 604800
+     },
+     {
+      "id": "codex_bengalfox",
+      "label": "GPT-6.2 Sol",
+      "used_percent": 80,
+      "window_seconds": 18000
+     }
+    ],
+    "credits": {
+     "has_credits": true,
+     "unlimited": true
+    },
+    "manage_url": "https://chatgpt.com/settings/usage",
+    "fetched_at": "2026-10-23T13:58:00Z"
+   }
+  }
+ },
+ "reset_credits": {
+  "codex": {
+   "available": 4,
+   "available_exact": true,
+   "total_earned": 6,
+   "total_earned_known": true,
+   "credits": [
+    {
+     "id": "mock-credit-soon",
+     "type": "codex_rate_limits",
+     "status": "available",
+     "title": "Full reset",
+     "description": "Resets your Codex usage limits.",
+     "granted_at": "2026-09-25T14:00:00Z",
+     "expires_at": "2026-10-25T14:00:00Z"
+    },
+    {
+     "id": "mock-credit-nothing",
+     "type": "codex_rate_limits",
+     "status": "available",
+     "title": "Full reset",
+     "granted_at": "2026-10-13T14:00:00Z",
+     "expires_at": "2026-11-12T14:00:00Z"
+    },
+    {
+     "id": "mock-credit-network",
+     "type": "codex_rate_limits",
+     "status": "available",
+     "title": "Full reset",
+     "granted_at": "2026-10-14T14:00:00Z",
+     "expires_at": "2026-11-17T14:00:00Z"
+    },
+    {
+     "id": "mock-credit-forever",
+     "type": "codex_rate_limits",
+     "status": "available",
+     "title": "Full reset",
+     "granted_at": "2026-10-20T14:00:00Z"
+    }
+   ],
+   "account_binding": "mock-list-codex-2026-10-22T08:00:00Z"
+  },
+  "list_only": {
+   "available": 1,
+   "available_exact": false,
+   "total_earned_known": false,
+   "credits": [
+    {
+     "id": "mock-credit-soon",
+     "type": "codex_rate_limits",
+     "status": "available",
+     "title": "Full reset",
+     "description": "Resets your Codex usage limits.",
+     "granted_at": "2026-09-25T14:00:00Z",
+     "expires_at": "2026-10-25T14:00:00Z"
+    }
+   ],
+   "account_binding": "mock-list-codex-no-balance-2026-10-22T08:00:00Z"
+  },
+  "none": {
+   "available": 0,
+   "available_exact": true,
+   "total_earned": 0,
+   "total_earned_known": true,
+   "credits": [],
+   "account_binding": "mock-list-codex-unlimited-2026-10-22T08:00:00Z"
+  }
+ },
+ "consume": {
+  "already_redeemed": {
+   "code": "already_redeemed",
+   "credit_id": "mock-credit-soon",
+   "windows_reset_known": false,
+   "plan_usage": {
+    "available": true,
+    "plan": "plus",
+    "windows": [
+     {
+      "id": "primary",
+      "used_percent": 0,
+      "window_seconds": 18000,
+      "resets_at": "2026-10-23T16:12:00Z"
+     },
+     {
+      "id": "secondary",
+      "used_percent": 0,
+      "window_seconds": 604800,
+      "resets_at": "2026-10-27T16:58:00Z"
+     },
+     {
+      "id": "codex_bengalfox",
+      "label": "GPT-6.2 Sol",
+      "used_percent": 0,
+      "window_seconds": 18000
+     }
+    ],
+    "credits": {
+     "has_credits": true,
+     "balance": "12.50"
+    },
+    "manage_url": "https://chatgpt.com/settings/usage",
+    "fetched_at": "2026-10-23T14:00:00Z"
+   },
+   "plan_usage_refreshed": true
+  },
+  "no_credit": {
+   "code": "no_credit",
+   "windows_reset_known": false,
+   "plan_usage": {
+    "available": true,
+    "plan": "pro",
+    "windows": [
+     {
+      "id": "primary",
+      "used_percent": 37.5,
+      "window_seconds": 18000
+     },
+     {
+      "id": "secondary",
+      "used_percent": 12,
+      "window_seconds": 604800
+     },
+     {
+      "id": "codex_bengalfox",
+      "label": "GPT-6.2 Sol",
+      "used_percent": 80,
+      "window_seconds": 18000
+     }
+    ],
+    "credits": {
+     "has_credits": true,
+     "unlimited": true
+    },
+    "manage_url": "https://chatgpt.com/settings/usage",
+    "fetched_at": "2026-10-23T13:58:00Z"
+   },
+   "plan_usage_refreshed": false
+  },
+  "nothing_to_reset": {
+   "code": "nothing_to_reset",
+   "windows_reset_known": false,
+   "plan_usage": {
+    "available": true,
+    "plan": "plus",
+    "windows": [
+     {
+      "id": "primary",
+      "used_percent": 0,
+      "window_seconds": 18000,
+      "resets_at": "2026-10-23T16:12:00Z"
+     },
+     {
+      "id": "secondary",
+      "used_percent": 0,
+      "window_seconds": 604800,
+      "resets_at": "2026-10-27T16:58:00Z"
+     },
+     {
+      "id": "codex_bengalfox",
+      "label": "GPT-6.2 Sol",
+      "used_percent": 0,
+      "window_seconds": 18000
+     }
+    ],
+    "credits": {
+     "has_credits": true,
+     "balance": "12.50"
+    },
+    "manage_url": "https://chatgpt.com/settings/usage",
+    "fetched_at": "2026-10-23T14:00:00Z"
+   },
+   "plan_usage_refreshed": true
+  },
+  "reset": {
+   "code": "reset",
+   "credit_id": "mock-credit-soon",
+   "windows_reset": 3,
+   "windows_reset_known": true,
+   "plan_usage": {
+    "available": true,
+    "plan": "plus",
+    "windows": [
+     {
+      "id": "primary",
+      "used_percent": 0,
+      "window_seconds": 18000,
+      "resets_at": "2026-10-23T16:12:00Z"
+     },
+     {
+      "id": "secondary",
+      "used_percent": 0,
+      "window_seconds": 604800,
+      "resets_at": "2026-10-27T16:58:00Z"
+     },
+     {
+      "id": "codex_bengalfox",
+      "label": "GPT-6.2 Sol",
+      "used_percent": 0,
+      "window_seconds": 18000
+     }
+    ],
+    "credits": {
+     "has_credits": true,
+     "balance": "12.50"
+    },
+    "manage_url": "https://chatgpt.com/settings/usage",
+    "fetched_at": "2026-10-23T14:00:00Z"
+   },
+   "plan_usage_refreshed": true
+  }
+ },
+ "codex_resources": [
+  {
+   "id": "codex",
+   "name": "Codex",
+   "balance": null,
+   "balance_currency": null,
+   "today": {
+    "requests": 0,
+    "prompt_tokens": 0,
+    "cache_hit_tokens": 0,
+    "completion_tokens": 0
+   },
+   "total": {
+    "requests": 0,
+    "prompt_tokens": 0,
+    "cache_hit_tokens": 0,
+    "completion_tokens": 0
+   },
+   "cache_hit_rate_today": null,
+   "cache_hit_rate_total": null,
+   "cost_today": null,
+   "currency": null,
+   "inflight": 0,
+   "max": 4,
+   "equiv_partial": false,
+   "usage_missing_requests": 0,
+   "plan_usage": {
+    "available": true,
+    "plan": "plus",
+    "windows": [
+     {
+      "id": "primary",
+      "used_percent": 37.5,
+      "window_seconds": 18000,
+      "resets_at": "2026-10-23T16:12:00Z"
+     },
+     {
+      "id": "secondary",
+      "used_percent": 12,
+      "window_seconds": 604800,
+      "resets_at": "2026-10-27T16:58:00Z"
+     },
+     {
+      "id": "codex_bengalfox",
+      "label": "GPT-6.2 Sol",
+      "used_percent": 80,
+      "window_seconds": 18000
+     }
+    ],
+    "credits": {
+     "has_credits": true,
+     "balance": "12.50"
+    },
+    "manage_url": "https://chatgpt.com/settings/usage",
+    "fetched_at": "2026-10-23T13:58:30Z"
+   }
+  },
+  {
+   "id": "codex-unlimited",
+   "name": "Codex · 无限",
+   "balance": null,
+   "balance_currency": null,
+   "today": {
+    "requests": 0,
+    "prompt_tokens": 0,
+    "cache_hit_tokens": 0,
+    "completion_tokens": 0
+   },
+   "total": {
+    "requests": 0,
+    "prompt_tokens": 0,
+    "cache_hit_tokens": 0,
+    "completion_tokens": 0
+   },
+   "cache_hit_rate_today": null,
+   "cache_hit_rate_total": null,
+   "cost_today": null,
+   "currency": null,
+   "inflight": 0,
+   "max": 4,
+   "equiv_partial": false,
+   "usage_missing_requests": 0,
+   "plan_usage": {
+    "available": true,
+    "plan": "pro",
+    "windows": [
+     {
+      "id": "primary",
+      "used_percent": 37.5,
+      "window_seconds": 18000
+     },
+     {
+      "id": "secondary",
+      "used_percent": 12,
+      "window_seconds": 604800
+     },
+     {
+      "id": "codex_bengalfox",
+      "label": "GPT-6.2 Sol",
+      "used_percent": 80,
+      "window_seconds": 18000
+     }
+    ],
+    "credits": {
+     "has_credits": true,
+     "unlimited": true
+    },
+    "manage_url": "https://chatgpt.com/settings/usage",
+    "fetched_at": "2026-10-23T13:58:00Z"
+   }
+  },
+  {
+   "id": "codex-no-balance",
+   "name": "Codex · 无余额",
+   "balance": null,
+   "balance_currency": null,
+   "today": {
+    "requests": 0,
+    "prompt_tokens": 0,
+    "cache_hit_tokens": 0,
+    "completion_tokens": 0
+   },
+   "total": {
+    "requests": 0,
+    "prompt_tokens": 0,
+    "cache_hit_tokens": 0,
+    "completion_tokens": 0
+   },
+   "cache_hit_rate_today": null,
+   "cache_hit_rate_total": null,
+   "cost_today": null,
+   "currency": null,
+   "inflight": 0,
+   "max": 4,
+   "equiv_partial": false,
+   "usage_missing_requests": 0,
+   "plan_usage": {
+    "available": true,
+    "plan": "plus",
+    "windows": [
+     {
+      "id": "primary",
+      "used_percent": 37.5,
+      "window_seconds": 18000,
+      "resets_at": "2026-10-23T15:27:00Z"
+     },
+     {
+      "id": "secondary",
+      "used_percent": 12,
+      "window_seconds": 604800,
+      "resets_at": "2026-10-27T16:13:00Z"
+     },
+     {
+      "id": "codex_bengalfox",
+      "label": "GPT-6.2 Sol",
+      "used_percent": 80,
+      "window_seconds": 18000
+     }
+    ],
+    "credits": {
+     "has_credits": false
+    },
+    "manage_url": "https://chatgpt.com/settings/usage",
+    "fetched_at": "2026-10-23T13:13:00Z",
+    "stale": true
+   }
+  },
+  {
+   "id": "codex-passive",
+   "name": "Codex · 被动",
+   "balance": null,
+   "balance_currency": null,
+   "today": {
+    "requests": 0,
+    "prompt_tokens": 0,
+    "cache_hit_tokens": 0,
+    "completion_tokens": 0
+   },
+   "total": {
+    "requests": 0,
+    "prompt_tokens": 0,
+    "cache_hit_tokens": 0,
+    "completion_tokens": 0
+   },
+   "cache_hit_rate_today": null,
+   "cache_hit_rate_total": null,
+   "cost_today": null,
+   "currency": null,
+   "inflight": 0,
+   "max": 4,
+   "equiv_partial": false,
+   "usage_missing_requests": 0,
+   "plan_usage": {
+    "available": true,
+    "windows": [
+     {
+      "id": "primary",
+      "used_percent": 64,
+      "window_seconds": 18000,
+      "resets_at": "2026-10-23T17:00:00Z"
+     },
+     {
+      "id": "secondary",
+      "used_percent": 21
+     }
+    ],
+    "manage_url": "https://chatgpt.com/settings/usage",
+    "fetched_at": "2026-10-23T13:59:40Z",
+    "passive": true
+   }
+  },
+  {
+   "id": "codex-failed",
+   "name": "Codex · 查询失败",
+   "balance": null,
+   "balance_currency": null,
+   "today": {
+    "requests": 0,
+    "prompt_tokens": 0,
+    "cache_hit_tokens": 0,
+    "completion_tokens": 0
+   },
+   "total": {
+    "requests": 0,
+    "prompt_tokens": 0,
+    "cache_hit_tokens": 0,
+    "completion_tokens": 0
+   },
+   "cache_hit_rate_today": null,
+   "cache_hit_rate_total": null,
+   "cost_today": null,
+   "currency": null,
+   "inflight": 0,
+   "max": 4,
+   "equiv_partial": false,
+   "usage_missing_requests": 0,
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   }
+  },
+  {
+   "id": "codex-never",
+   "name": "Codex · 未查询",
+   "balance": null,
+   "balance_currency": null,
+   "today": {
+    "requests": 0,
+    "prompt_tokens": 0,
+    "cache_hit_tokens": 0,
+    "completion_tokens": 0
+   },
+   "total": {
+    "requests": 0,
+    "prompt_tokens": 0,
+    "cache_hit_tokens": 0,
+    "completion_tokens": 0
+   },
+   "cache_hit_rate_today": null,
+   "cache_hit_rate_total": null,
+   "cost_today": null,
+   "currency": null,
+   "inflight": 0,
+   "max": 4,
+   "equiv_partial": false,
+   "usage_missing_requests": 0,
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   }
+  }
+ ],
+ "codex_usage_today": [
+  {
+   "provider_id": "codex",
+   "name": "Codex",
+   "requests": 0,
+   "prompt_tokens": 0,
+   "cache_hit_tokens": 0,
+   "completion_tokens": 0,
+   "cache_hit_rate": null,
+   "cost": null,
+   "currency": null,
+   "equiv_partial": false,
+   "usage_missing_requests": 0,
+   "plan_usage": {
+    "available": true,
+    "plan": "plus",
+    "windows": [
+     {
+      "id": "primary",
+      "used_percent": 37.5,
+      "window_seconds": 18000,
+      "resets_at": "2026-10-23T16:12:00Z"
+     },
+     {
+      "id": "secondary",
+      "used_percent": 12,
+      "window_seconds": 604800,
+      "resets_at": "2026-10-27T16:58:00Z"
+     },
+     {
+      "id": "codex_bengalfox",
+      "label": "GPT-6.2 Sol",
+      "used_percent": 80,
+      "window_seconds": 18000
+     }
+    ],
+    "credits": {
+     "has_credits": true,
+     "balance": "12.50"
+    },
+    "manage_url": "https://chatgpt.com/settings/usage",
+    "fetched_at": "2026-10-23T13:58:30Z"
+   }
+  },
+  {
+   "provider_id": "codex-unlimited",
+   "name": "Codex · 无限",
+   "requests": 0,
+   "prompt_tokens": 0,
+   "cache_hit_tokens": 0,
+   "completion_tokens": 0,
+   "cache_hit_rate": null,
+   "cost": null,
+   "currency": null,
+   "equiv_partial": false,
+   "usage_missing_requests": 0,
+   "plan_usage": {
+    "available": true,
+    "plan": "pro",
+    "windows": [
+     {
+      "id": "primary",
+      "used_percent": 37.5,
+      "window_seconds": 18000
+     },
+     {
+      "id": "secondary",
+      "used_percent": 12,
+      "window_seconds": 604800
+     },
+     {
+      "id": "codex_bengalfox",
+      "label": "GPT-6.2 Sol",
+      "used_percent": 80,
+      "window_seconds": 18000
+     }
+    ],
+    "credits": {
+     "has_credits": true,
+     "unlimited": true
+    },
+    "manage_url": "https://chatgpt.com/settings/usage",
+    "fetched_at": "2026-10-23T13:58:00Z"
+   }
+  },
+  {
+   "provider_id": "codex-no-balance",
+   "name": "Codex · 无余额",
+   "requests": 0,
+   "prompt_tokens": 0,
+   "cache_hit_tokens": 0,
+   "completion_tokens": 0,
+   "cache_hit_rate": null,
+   "cost": null,
+   "currency": null,
+   "equiv_partial": false,
+   "usage_missing_requests": 0,
+   "plan_usage": {
+    "available": true,
+    "plan": "plus",
+    "windows": [
+     {
+      "id": "primary",
+      "used_percent": 37.5,
+      "window_seconds": 18000,
+      "resets_at": "2026-10-23T15:27:00Z"
+     },
+     {
+      "id": "secondary",
+      "used_percent": 12,
+      "window_seconds": 604800,
+      "resets_at": "2026-10-27T16:13:00Z"
+     },
+     {
+      "id": "codex_bengalfox",
+      "label": "GPT-6.2 Sol",
+      "used_percent": 80,
+      "window_seconds": 18000
+     }
+    ],
+    "credits": {
+     "has_credits": false
+    },
+    "manage_url": "https://chatgpt.com/settings/usage",
+    "fetched_at": "2026-10-23T13:13:00Z",
+    "stale": true
+   }
+  },
+  {
+   "provider_id": "codex-passive",
+   "name": "Codex · 被动",
+   "requests": 0,
+   "prompt_tokens": 0,
+   "cache_hit_tokens": 0,
+   "completion_tokens": 0,
+   "cache_hit_rate": null,
+   "cost": null,
+   "currency": null,
+   "equiv_partial": false,
+   "usage_missing_requests": 0,
+   "plan_usage": {
+    "available": true,
+    "windows": [
+     {
+      "id": "primary",
+      "used_percent": 64,
+      "window_seconds": 18000,
+      "resets_at": "2026-10-23T17:00:00Z"
+     },
+     {
+      "id": "secondary",
+      "used_percent": 21
+     }
+    ],
+    "manage_url": "https://chatgpt.com/settings/usage",
+    "fetched_at": "2026-10-23T13:59:40Z",
+    "passive": true
+   }
+  },
+  {
+   "provider_id": "codex-failed",
+   "name": "Codex · 查询失败",
+   "requests": 0,
+   "prompt_tokens": 0,
+   "cache_hit_tokens": 0,
+   "completion_tokens": 0,
+   "cache_hit_rate": null,
+   "cost": null,
+   "currency": null,
+   "equiv_partial": false,
+   "usage_missing_requests": 0,
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   }
+  },
+  {
+   "provider_id": "codex-never",
+   "name": "Codex · 未查询",
+   "requests": 0,
+   "prompt_tokens": 0,
+   "cache_hit_tokens": 0,
+   "completion_tokens": 0,
+   "cache_hit_rate": null,
+   "cost": null,
+   "currency": null,
+   "equiv_partial": false,
+   "usage_missing_requests": 0,
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://chatgpt.com/settings/usage"
+   }
+  }
+ ],
+ "codex_checks": [
+  {
+   "name": "auth:Codex",
+   "status": "ok",
+   "detail": "已登录",
+   "hint": "",
+   "detail_info": {
+    "code": "check.auth_signed_in"
+   }
+  },
+  {
+   "name": "auth:Codex · 无限",
+   "status": "ok",
+   "detail": "已登录",
+   "hint": "",
+   "detail_info": {
+    "code": "check.auth_signed_in"
+   }
+  },
+  {
+   "name": "auth:Codex · 无余额",
+   "status": "ok",
+   "detail": "已登录",
+   "hint": "",
+   "detail_info": {
+    "code": "check.auth_signed_in"
+   }
+  },
+  {
+   "name": "auth:Codex · 被动",
+   "status": "ok",
+   "detail": "已登录",
+   "hint": "",
+   "detail_info": {
+    "code": "check.auth_signed_in"
+   }
+  },
+  {
+   "name": "auth:Codex · 查询失败",
+   "status": "ok",
+   "detail": "已登录",
+   "hint": "",
+   "detail_info": {
+    "code": "check.auth_signed_in"
+   }
+  },
+  {
+   "name": "auth:Codex · 未查询",
+   "status": "ok",
+   "detail": "已登录",
+   "hint": "",
+   "detail_info": {
+    "code": "check.auth_signed_in"
+   }
+  },
+  {
+   "name": "auth:Codex",
+   "status": "warn",
+   "detail": "尚未确认这种实验性接入的风险告知，暂不使用",
+   "hint": "",
+   "detail_info": {
+    "code": "check.auth_not_acked"
+   }
+  }
+ ],
+ "codex_first_account_read": {
+  "codex-never": {
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan": "plus",
+    "since": "2026-10-22T08:00:00Z",
+    "login_binding": "example-only-login-22"
+   },
+   "plan_usage": {
+    "available": true,
+    "plan": "plus",
+    "windows": [
+     {
+      "id": "primary",
+      "used_percent": 37.5,
+      "window_seconds": 18000,
+      "resets_at": "2026-10-23T16:14:00Z"
+     },
+     {
+      "id": "secondary",
+      "used_percent": 12,
+      "window_seconds": 604800,
+      "resets_at": "2026-10-27T17:00:00Z"
+     },
+     {
+      "id": "codex_bengalfox",
+      "label": "GPT-6.2 Sol",
+      "used_percent": 80,
+      "window_seconds": 18000
+     }
+    ],
+    "credits": {
+     "has_credits": true,
+     "balance": "12.50"
+    },
+    "manage_url": "https://chatgpt.com/settings/usage",
+    "fetched_at": "2026-10-23T14:00:00Z"
+   }
+  },
+  "codex-passive": {
+   "auth": {
+    "state": "signed_in",
+    "account_label": "you@example.com",
+    "plan": "plus",
+    "since": "2026-10-22T08:00:00Z",
+    "login_binding": "example-only-login-20"
+   },
+   "plan_usage": {
+    "available": true,
+    "plan": "plus",
+    "windows": [
+     {
+      "id": "primary",
+      "used_percent": 37.5,
+      "window_seconds": 18000,
+      "resets_at": "2026-10-23T16:14:00Z"
+     },
+     {
+      "id": "secondary",
+      "used_percent": 12,
+      "window_seconds": 604800,
+      "resets_at": "2026-10-27T17:00:00Z"
+     },
+     {
+      "id": "codex_bengalfox",
+      "label": "GPT-6.2 Sol",
+      "used_percent": 80,
+      "window_seconds": 18000
+     }
+    ],
+    "credits": {
+     "has_credits": true,
+     "balance": "12.50"
+    },
+    "manage_url": "https://chatgpt.com/settings/usage",
+    "fetched_at": "2026-10-23T14:00:00Z"
+   }
+  }
+ }
+}

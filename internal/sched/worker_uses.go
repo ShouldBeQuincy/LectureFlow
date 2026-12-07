@@ -41,14 +41,9 @@ type WorkerUse struct {
 func (s *Scheduler) WorkerUses() []WorkerUse {
 	s.mu.Lock()
 	var out []WorkerUse
-	for id, r := range s.running {
-		switch r.job.Stage {
-		case model.StageASR:
-			if u, ok := asrUse(id, r); ok {
-				out = append(out, u)
-			}
-		case model.StageMaterialExtract:
-			out = append(out, WorkerUse{What: UseMaterial, ID: id, Backend: config.ComponentBase})
+	for _, r := range s.running {
+		if r.workerUse.What != "" {
+			out = append(out, r.workerUse)
 		}
 	}
 	for id, t := range s.tests {
@@ -67,6 +62,19 @@ func (s *Scheduler) WorkerUses() []WorkerUse {
 		return out[i].ID < out[j].ID
 	})
 	return out
+}
+
+// admittedWorkerUse freezes the component identity before publishing the run.
+func admittedWorkerUse(r *run) WorkerUse {
+	switch r.job.Stage {
+	case model.StageASR:
+		if u, ok := asrUse(r.job.ID, r); ok {
+			return u
+		}
+	case model.StageMaterialExtract:
+		return WorkerUse{What: UseMaterial, ID: r.job.ID, Backend: config.ComponentBase}
+	}
+	return WorkerUse{}
 }
 
 // asrUse is the backend, model and precision an asr run uses: the device

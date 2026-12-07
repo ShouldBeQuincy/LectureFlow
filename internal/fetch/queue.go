@@ -205,14 +205,21 @@ func (q *Queue) Start(ctx context.Context) error {
 	q.scrubPaths(ctx)
 	q.loadLimits(ctx)
 	var local []db.DownloadTask
-	if rows, err := q.st.ListDownloadTasks(ctx); err == nil {
+	// Imported files may be complete on disk, but local merging is still
+	// work that must wait for the user's Start action. Fail closed on a read
+	// error, just as the lecture dispatcher does.
+	paused, _, pauseErr := q.st.GetKV(ctx, "import.dispatch_paused")
+	if pauseErr != nil {
+		return pauseErr
+	}
+	if rows, err := q.st.ListDownloadTasks(ctx); err == nil && paused != "1" {
 		for _, rec := range rows {
 			if rec.State == bridge.StateNeedsRefresh && rec.ErrorCode == CodeRestarted &&
 				downloadsComplete(q.taskDir(rec.ID), recordsOf(rec)) {
 				local = append(local, rec)
 			}
 		}
-	} else {
+	} else if err != nil {
 		q.log.Warn("downloads: tasks not readable after the restart", "err", err)
 	}
 	if n > 0 {

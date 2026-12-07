@@ -51,7 +51,7 @@
 //	diag_intel, diag_mac, diag_cloud  the diagnostics by hardware and
 //	       transcription mode: a pure Intel laptop, an Apple silicon Mac,
 //	       only Colab (ext_diag.go; GET / PUT /api/asr-mode)
-//	angles  CSC3631 L01 has a second camera angle (ext_web3.go; -angle2 <file>)
+//	angles  CSC1003 L01 has a second camera angle (ext_web3.go; -angle2 <file>)
 //	ext_ok, ext_unregistered, ext_broken, ext_unmanaged, ext_nmoff
 //	       the diagnostics rows aria2c and browser_ext and GET /api/nmhost
 //	       (ext_web3.go)
@@ -74,6 +74,10 @@
 //	old_failures  the default data with the Deadlocks translate failure three
 //	       days old: out of the dashboard's 24-hour failures, counted in
 //	       earlier_failed_total and in COMP2120's failed_count (r7.go)
+//	oai, oai_<state>  the subscription providers (ChatGPT plan, Codex
+//	       Compatibility, Claude CLI): every sign-in and account state, the
+//	       plan-limit and sign-in waits, the risk confirmation (oai.go lists
+//	       them)
 //
 // It also streams fake SSE (job progress, "resources" every tick, one
 // "lecture finished" and one "final failure" event), synthetic audio clips
@@ -83,6 +87,7 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -197,6 +202,8 @@ type mock struct {
 	loadErr               error
 	mediaFile             string                 // -media: the file of GET /media (player.go)
 	player                map[*store]*playerData // player.go: resume positions and chapters
+	slowTermsWait         func(context.Context)  // test barrier for the slow glossary scenario
+	slowTermsElapsed      func(time.Duration)    // test observation of the default slow wait
 }
 
 func newHandler(webDir, dataDir string, tick time.Duration) http.Handler {
@@ -276,6 +283,9 @@ func scenario(r *http.Request) string {
 
 func (m *mock) storeFor(r *http.Request) *store {
 	if s, ok := m.diagStore(r); ok { // ext-step1 (ext_diag.go)
+		return s
+	}
+	if s, ok := m.oaiStore(r); ok { // oai-step5 (oai.go): the subscription providers
 		return s
 	}
 	if s, ok := m.sshStore(r); ok { // ssh-1b (ssh.go): the SSH servers' device rows
@@ -441,6 +451,17 @@ func writeErr(w http.ResponseWriter, err error) {
 	writeError(w, http.StatusInternalServerError, "服务器内部错误："+err.Error())
 }
 
+// decodeOneJSON reads exactly one small JSON value, rejecting unknown
+// fields without echoing any user-supplied values in the error.
+func decodeOneJSON(w http.ResponseWriter, r *http.Request, v any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil || dec.Decode(&struct{}{}) != io.EOF {
+		return codedErr(http.StatusBadRequest, "request.bad_json", nil, "")
+	}
+	return nil
+}
+
 // decodeBody decodes an optional JSON body (an empty body leaves v unchanged).
 func decodeBody(r *http.Request, v any) error {
 	b, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
@@ -475,6 +496,7 @@ func (m *mock) system(r *http.Request, s *store) (api.System, error) {
 	if err := m.readExample(name, &sys); err != nil {
 		return sys, err
 	}
+	sys.UsageTodayAvailable = true
 	sys.GPU.Paused = s.paused
 	sys.GPU.SlotsUsed = 0
 	for _, l := range s.lectures {
@@ -499,6 +521,8 @@ func (m *mock) system(r *http.Request, s *store) (api.System, error) {
 	m.web3System(r, &sys)                   // ext web3: aria2c, browser_ext (ext_web3.go)
 	m.dataDirSystem(r, &sys)                // datadir-ui: who else can reach the data folder (datadir.go)
 	m.installDirSystem(r, &sys)             // T-SEC-05: who else can change the installation (installdir.go)
+	// oai-step7: the sign-in providers' auth rows (oai_codex.go)
+	sys.Checks = s.oaiAuthChecks(sys.Checks)
 	return sys, nil
 }
 
@@ -583,6 +607,7 @@ func (m *mock) resourcesFor(r *http.Request, s *store) resources.Snapshot {
 		busy = busy || len(ts) > 0
 	}
 	res.System = s.systemReadings(now, busy)
+	res.Providers = s.oaiResourceRows(res.Providers) // oai-step7: every subscription provider's row (oai_codex.go)
 	return res
 }
 
@@ -598,6 +623,8 @@ func (m *mock) getDashboard(w http.ResponseWriter, r *http.Request, s *store) {
 	now := time.Now()
 	s.advance(now)
 	d := buildDashboard(s.courses, s.lectures, s.usage, now)
+	// oai-step7: every subscription provider's row (oai_codex.go)
+	d.UsageToday = s.oaiUsageRows(d.UsageToday)
 	d.DevicePrompts = s.devicePrompts() // SPEC-v2 I9 (devices.go)
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, d)

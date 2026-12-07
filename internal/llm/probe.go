@@ -36,9 +36,16 @@ var (
 // maxModelPages bounds the pagination of Anthropic's GET /v1/models.
 const maxModelPages = 20
 
-func testConnection(ctx context.Context, p model.Provider, modelName string) TestResult {
+// ProbeBudget checks admission immediately before a metered generation request.
+type ProbeBudget func(ctx context.Context, providerID, modelName string) (exceeded bool)
+
+// TestConnectionWithBudget runs the diagnostics probe. A nil budget admits every request.
+func TestConnectionWithBudget(ctx context.Context, p model.Provider, modelName string, budget ProbeBudget) TestResult {
 	ctx, cancel := context.WithTimeout(ctx, ProbeTimeout)
 	defer cancel()
+	if r, handled := testConnectionOtherWire(ctx, p, modelName); handled {
+		return r
+	}
 	if p.APIKey == "" && !settings.IsLocal(p.BaseURL) {
 		return failedTest(probeErr(CodeProbeNoAPIKey, map[string]any{"provider": p.Name}, fmt.Sprintf("提供商「%s」没有设置 API key", p.Name)))
 	}
@@ -51,7 +58,10 @@ func testConnection(ctx context.Context, p model.Provider, modelName string) Tes
 		if len(models) == 0 {
 			return failedTest(probeErr(CodeProbeNoModel, nil, "没有可用于测试的模型名：请先为某个角色选择模型，或手动填写模型名"))
 		}
-		modelName = models[0]
+		modelName = model.FirstOrdinaryModel(models)
+		if modelName == "" {
+			return failedTest(probeErr(CodeProbeNoModel, nil, "没有可用于自动测试连接的普通模型：请手动指定模型名"))
+		}
 	}
 	var body []byte
 	var endpoint string
@@ -92,10 +102,16 @@ func testConnection(ctx context.Context, p model.Provider, modelName string) Tes
 			return build()
 		}
 	}
+	if budget != nil && budget(ctx, p.ID, modelName) {
+		return TestResult{SkippedBudget: true}
+	}
 	start := time.Now()
 	status, resp, err := doProbe(ctx, http.MethodPost, endpoint, p, body)
 	if err == nil {
 		if body2 := again(status, resp); body2 != nil {
+			if budget != nil && budget(ctx, p.ID, modelName) {
+				return TestResult{SkippedBudget: true}
+			}
 			// The latency reported is the last round trip's.
 			start = time.Now()
 			status, resp, err = doProbe(ctx, http.MethodPost, endpoint, p, body2)
@@ -122,6 +138,9 @@ func testConnection(ctx context.Context, p model.Provider, modelName string) Tes
 func probeModels(ctx context.Context, p model.Provider) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, ProbeTimeout)
 	defer cancel()
+	if ids, handled, err := probeModelsOtherWire(ctx, p); handled {
+		return ids, err
+	}
 	seen := map[string]bool{}
 	base := strings.TrimRight(p.BaseURL, "/")
 	if p.Type != model.ProviderAnthropic {
@@ -228,5 +247,6 @@ func sortedUnique(ids []string, seen map[string]bool) []string {
 		out = append(out, id)
 	}
 	sort.Strings(out)
+	model.SortRiskModels(out, nil)
 	return out
 }

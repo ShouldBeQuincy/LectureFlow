@@ -103,7 +103,7 @@ func TestErrorCodesHaveTexts(t *testing.T) {
 			}
 		}
 		var keys []string
-		for _, w := range []string{"remote_queue", "remote_window", "remote_auth", "remote_balance"} {
+		for _, w := range []string{"remote_queue", "remote_captcha", "remote_window", "remote_auth", "remote_balance"} {
 			keys = append(keys, "waiting."+w)
 		}
 		for _, s := range []string{StateNone, StateQueued, StateBooting, StateRunning, StateStopping, StateReleased} {

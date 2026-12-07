@@ -35,11 +35,13 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	lectureflow "lectureflow"
+	"lectureflow/internal/db"
 	"lectureflow/internal/hwdetect"
 )
 
@@ -302,8 +304,9 @@ func (s *Server) postDiagnostics(w http.ResponseWriter, r *http.Request) {
 		data []byte
 	}
 	var collected []diagFile
+	providerText := s.diagnosticProviderText()
 	add := func(name string, data []byte) error {
-		collected = append(collected, diagFile{name, data})
+		collected = append(collected, diagFile{name, providerText(data)})
 		return nil
 	}
 	addJSON := func(name string, v any) error {
@@ -390,8 +393,99 @@ func (s *Server) diagInfo(now time.Time) map[string]any {
 	}
 }
 
+// diagnosticOrigin excludes request-specific data, including signed paths.
+func diagnosticOrigin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return ""
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
+}
+
+func diagnosticURLField(fields map[string]any, key string) {
+	raw, _ := fields[key].(string)
+	if origin := diagnosticOrigin(raw); origin != "" {
+		fields[key] = origin
+	} else {
+		delete(fields, key)
+	}
+}
+
+// diagnosticURLRe finds the http(s) URLs of a collected file (a JSON file
+// writes "&" as its six-character Unicode escape).
+var diagnosticURLRe = regexp.MustCompile(`(?i)https?:(?:\\*/){2}(?:[^\s"'<>\\]|<redacted>|\\+(?:/|u[0-9a-f]{4}))+`)
+var diagnosticURLEscape = regexp.MustCompile(`(?i)\\+(/|u[0-9a-f]{4})`)
+
+// diagnosticProviderText returns a function that reduces every URL on a
+// provider's origin to that origin, in any file: an error text (the last
+// model probe in the settings, the connection check in checks.json, a
+// logged request) quotes the request's URL, with the provider's path and
+// query.
+func (s *Server) diagnosticProviderText() func([]byte) []byte {
+	origins := map[string]bool{}
+	if s.set != nil {
+		for _, p := range s.set.Providers() {
+			origins[db.BaseURLOrigin(p.BaseURL)] = true
+		}
+	} else if s.cfg != nil {
+		for _, p := range s.cfg.LLM.Providers {
+			origins[db.BaseURLOrigin(p.BaseURL)] = true
+		}
+	}
+	return func(data []byte) []byte {
+		return diagnosticURLRe.ReplaceAllFunc(data, func(m []byte) []byte {
+			raw := diagnosticURLEscape.ReplaceAllStringFunc(string(m), func(escape string) string {
+				escaped := strings.TrimLeft(escape, `\`)
+				if escaped == "/" {
+					return "/"
+				}
+				code, _ := strconv.ParseUint(escaped[1:], 16, 16)
+				return string(rune(code))
+			})
+			// Only the authority identifies the provider. A truncated or
+			// malformed percent escape in a logged path must not defeat it.
+			start := strings.Index(raw, "://") + 3
+			if i := strings.IndexAny(raw[start:], "/?#"); i >= 0 {
+				raw = raw[:start+i]
+			}
+			// A log writer may already have replaced part of the userinfo
+			// with <redacted>, which url.Parse rejects in an authority.
+			if at := strings.LastIndexByte(raw[start:], '@'); at >= 0 {
+				raw = raw[:start] + raw[start+at+1:]
+			}
+			if !origins[db.BaseURLOrigin(raw)] {
+				return m
+			}
+			if o := diagnosticOrigin(raw); o != "" {
+				return []byte(o)
+			}
+			return []byte("<address>")
+		})
+	}
+}
+
+// The legacy config view contains endpoints when the settings service is absent.
+func (s *Server) diagnosticConfig() any {
+	cfg := s.configView()
+	if fields, ok := cfg.(map[string]any); ok && s.set == nil {
+		diagnosticURLField(fields, "components_manifest_url")
+		llm, _ := fields["llm"].(map[string]any)
+		providers, _ := llm["providers"].(map[string]any)
+		for _, v := range providers {
+			p, _ := v.(map[string]any)
+			diagnosticURLField(p, "base_url")
+		}
+	}
+	return cfg
+}
+
+type diagnosticProvider struct {
+	ProviderView
+	BaseURL string `json:"base_url,omitempty"`
+}
+
 func (s *Server) diagSettings(ctx context.Context) map[string]any {
-	out := map[string]any{"config": s.configView()}
+	out := map[string]any{"config": s.diagnosticConfig()}
 	if a, err := s.appSettings(ctx); err == nil {
 		out["app"] = a
 	} else {
@@ -402,10 +496,24 @@ func (s *Server) diagSettings(ctx context.Context) map[string]any {
 		if err != nil {
 			out["settings_error"] = err.Error()
 		} else {
-			for i := range v.Providers {
-				v.Providers[i].KeyHint = "" // not even the last characters
+			providers := make([]diagnosticProvider, 0, len(v.Providers))
+			for _, p := range v.Providers {
+				p.KeyHint = "" // not even the last characters
+				// oai-step5: neither the account's e-mail nor the
+				// authorization URL (it carries the sign-in's state)
+				if a := p.Auth; a != nil {
+					a.AccountLabel = ""
+					a.LoginBinding = ""
+				}
+				if l := p.Login; l != nil {
+					l.AuthURL = ""
+				}
+				providers = append(providers, diagnosticProvider{p, diagnosticOrigin(p.BaseURL)})
 			}
-			out["settings"] = v
+			out["settings"] = struct {
+				Settings
+				Providers []diagnosticProvider `json:"providers"`
+			}{v, providers}
 		}
 	}
 	return out
@@ -526,7 +634,8 @@ func readTail(path string, size, max int64) ([]byte, error) {
 // ---- redaction ----
 
 type redactor struct {
-	secrets  []string // exact values, longest first
+	secrets  []string        // literal values, longest first
+	emails   map[string]bool // signed-in labels among secrets (ASCII case-insensitive)
 	user     *regexp.Regexp
 	words    []redactWord
 	accounts *accountRedactor // nil: none (redact_account.go)
@@ -604,7 +713,7 @@ func (f wordForm) allows(s string, j, end int) bool {
 // in the places of every entry). ctx is the export's (diagOnce).
 var redactWordSources []func(ctx context.Context, s *Server) []redactWord
 
-var redactPatterns = []struct {
+var redactURLUserinfo = []struct {
 	re   *regexp.Regexp
 	repl string
 }{
@@ -615,20 +724,66 @@ var redactPatterns = []struct {
 	// "mailto:a@b", an e-mail address and an "@" in a path or a query stay.
 	// The scheme may be glued to a word ("_https://"; v3.2.x r5): the
 	// scheme is kept, whatever is before it.
-	{regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/?#\s"'<>]*@`), "${1}<redacted>@"},
+	{regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)(?:[^/?#\s"'<>]|<redacted>)*@`), "${1}<redacted>@"},
 	// the same with the slashes JSON-escaped ("http:\/\/u:p@h", some Java
 	// and PHP encoders)
-	{regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*:\\/\\/)[^/?#\s"'<>\\]*@`), "${1}<redacted>@"},
+	{regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*:\\/\\/)(?:[^/?#\s"'<>\\]|<redacted>)*@`), "${1}<redacted>@"},
+}
+
+// redactBareLogin is a sign-in's "code=" or "state=" outside a query string
+// (a form's first parameter, a log attribute): any value followed by "&",
+// otherwise 8 characters or more. redactLogValue is what the application logs
+// under these names (slog: code=llm.no_api_key, state=signed_in, an errno
+// name, a process exit code): kept, unless a "&" follows (a form). Its
+// words are short (the longest of an error code has 13 letters); a long
+// run of letters is taken for a random value.
+var (
+	redactBareLogin = regexp.MustCompile(`(?im)((?:^|[\s"'])(?:code|state)=)(?:[^&\s"'#\\]+&|[^&\s"'#\\]{8,})`)
+	redactLogValue  = regexp.MustCompile(`^(?:[a-z]{1,20}(?:[._][a-z0-9]{1,20})*|[A-Z]{1,20}(?:_[A-Z0-9]{1,20})*|[0-9]{1,10}|0[xX][0-9A-Fa-f]{1,8})$`)
+)
+
+func redactBareLoginValue(m string) string {
+	i := strings.IndexByte(m, '=') + 1
+	switch {
+	case strings.HasSuffix(m, "&"):
+		return m[:i] + "<redacted>&"
+	case redactLogValue.MatchString(m[i:]):
+		return m
+	}
+	return m[:i] + "<redacted>"
+}
+
+var redactPatterns = []struct {
+	re   *regexp.Regexp
+	repl string
+}{
 	// header-like values next: the whole value up to the end of the field
 	{regexp.MustCompile(`(?i)(authorization["']?\s*[:=]\s*["']?)[^"'\r\n,}]+`), "${1}<redacted>"},
 	{regexp.MustCompile(`(?i)(x-lf-token["']?\s*[:=]\s*["']?)[^\s"',}]+`), "${1}<redacted>"},
 	{regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=\-]+`), "${1}<redacted>"},
+	// Preserve quoted JSON string boundaries, including the extra level of
+	// escaping when a logger prints the entire object inside a string.
+	{regexp.MustCompile(`(?im)((?:api[_-]?key|secret|password|token)\\?"\s*:\s*\\")(?:[^"\\\r\n]|\\[^"\\\r\n]|\\\\(?:\\"|\\\\|[^"\\\r\n]))+(\\"|\r?$)`), `$1<redacted>$2`},
+	{regexp.MustCompile(`(?im)((?:api[_-]?key|secret|password|token)\\?"\s*:\s*")(?:[^"\\\r\n]|\\[^\r\n])+("|\r?$)`), `$1<redacted>$2`},
+	// Query values and OAuth-specific parameters may be short. In ordinary
+	// log text, keep short code/state values such as numeric error codes.
+	{regexp.MustCompile(`(?im)((?:^|[\s"'?&])(?:code_verifier|device_code|user_code)=|[?&](?:code|state)=)[^&\s"'#\\]+`), "$1<redacted>"},
+	{redactBareLogin, "$1<redacted>"},
 	{regexp.MustCompile(`(?i)((?:api[_-]?key|apikey|access[_-]?token|secret|password|token)["']?\s*[:=]\s*["']?)[^\s"',}&]+`), "${1}<redacted>"},
 	// key shapes: sk-…, sk-ant-…, and long hex runs (tokens, hashes)
 	{regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{8,}`), "sk-<redacted>"},
 	// a key's hint (model.KeyHint, config.Mask: "sk-…" and the last 4
 	// characters): the checks' key rows, an echoed key in a log (T19 F1)
 	{regexp.MustCompile(`\bsk-…[^\s"'<>,;)）]{1,4}`), "sk-…"},
+	// oai-step5 (subscription providers): a JWT (an ID or access token:
+	// three base64url parts, the first two JSON objects, "eyJ"), the
+	// official sign-in's registered client id ("oaiapp_…") and the value of
+	// an e-mail field (known account labels also match in other ASCII
+	// letter cases, accountLabels). An e-mail address elsewhere in the text stays
+	// (as before: "contact judy@…", "ssh kim@host").
+	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`), "<redacted>"},
+	{regexp.MustCompile(`\boaiapp_[A-Za-z0-9_\-]+`), "oaiapp_<redacted>"},
+	{regexp.MustCompile(`(?i)((?:e-?mail|account_label|account_email)["']?\s*[:=]\s*["']?)[^\s"',}&]+`), "${1}<redacted>"},
 	{regexp.MustCompile(`\b[0-9A-Fa-f]{32,}\b`), "<redacted>"},
 	// user names in home paths (C:\Users\x, C:\\Users\\x in JSON, /Users/x, /home/x)
 	{regexp.MustCompile(`(?i)([A-Za-z]:(?:\\\\|\\|/)(?:Users|Documents and Settings)(?:\\\\|\\|/))[^\\/\s"'<>:]+`), "${1}<user>"},
@@ -644,9 +799,24 @@ func (s *Server) redactor(ctx context.Context) *redactor {
 			sec = append(sec, v)
 		}
 	}
+	// Signed-in e-mail labels match literally, ignoring ASCII case, and can
+	// be shorter than a key. A name without
+	// "@" ("Sam") is a whole word (R110: not inside an ordinary word), added
+	// with the other words below.
+	var nameLabels []string
+	emails := make(map[string]bool)
 	if s.set != nil {
 		for _, p := range s.set.Providers() {
 			addSecret(p.APIKey)
+		}
+		for _, l := range s.accountLabels(ctx) {
+			switch {
+			case strings.Contains(l, "@") && len(l) >= 3:
+				sec = append(sec, l)
+				emails[l] = true
+			case !strings.Contains(l, "@"):
+				nameLabels = append(nameLabels, l)
+			}
 		}
 	}
 	if s.desktop != nil {
@@ -664,7 +834,7 @@ func (s *Server) redactor(ctx context.Context) *redactor {
 	}
 	sort.Slice(sec, func(i, j int) bool { return len(sec[i]) > len(sec[j]) })
 	hosts, domains := localAccountDomains()
-	r := &redactor{secrets: sec, accounts: newAccountRedactor(hosts, domains)}
+	r := &redactor{secrets: sec, emails: emails, accounts: newAccountRedactor(hosts, domains)}
 	words := map[string]redactWord{}
 	addWord := func(w redactWord) {
 		if len(w.word) < 2 {
@@ -696,6 +866,9 @@ func (s *Server) redactor(ctx context.Context) *redactor {
 		for _, w := range src(ctx, s) {
 			addWord(w)
 		}
+	}
+	for _, l := range nameLabels {
+		addWord(redactWord{word: l, repl: "<redacted>", fold: true})
 	}
 	for _, w := range words {
 		r.words = append(r.words, w)
@@ -738,16 +911,48 @@ func currentUserName() string {
 	return name
 }
 
+// replaceEmail folds ASCII letters only; offsets remain valid in UTF-8.
+func replaceEmail(s, label string) string {
+	hay, needle := asciiLower(s), asciiLower(label)
+	i := strings.Index(hay, needle)
+	if i < 0 {
+		return s
+	}
+	var b strings.Builder
+	for i >= 0 {
+		b.WriteString(s[:i])
+		b.WriteString("<redacted>")
+		end := i + len(label)
+		s, hay = s[end:], hay[end:]
+		i = strings.Index(hay, needle)
+	}
+	b.WriteString(s)
+	return b.String()
+}
+
 // apply redacts text that is not a JSON file's.
 func (r *redactor) apply(b []byte) []byte { return r.applyAs(b, false) }
 
 // applyAs redacts b; js: b is a JSON file's text (diagFileIsJSON).
 func (r *redactor) applyAs(b []byte, js bool) []byte {
 	s := string(b)
+	// Exact secret and email replacements introduce angle brackets, which
+	// would otherwise hide the rest of the URL user information.
+	for _, p := range redactURLUserinfo {
+		s = p.re.ReplaceAllString(s, p.repl)
+	}
 	for _, v := range r.secrets {
-		s = strings.ReplaceAll(s, v, "<redacted>")
+		if r.emails[v] {
+			s = replaceEmail(s, v)
+		} else {
+			s = strings.ReplaceAll(s, v, "<redacted>")
+		}
 	}
 	for _, p := range redactPatterns {
+		if p.re == redactBareLogin {
+			s = p.re.ReplaceAllStringFunc(s, redactBareLoginValue)
+			continue
+		}
 		s = p.re.ReplaceAllString(s, p.repl)
 	}
 	for _, f := range redactFuncs {

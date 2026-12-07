@@ -108,20 +108,26 @@ func DialWebSocket(tr http.RoundTripper) Dialer {
 		req.Header.Set("Connection", "Upgrade")
 		req.Header.Set("Sec-WebSocket-Key", key)
 		req.Header.Set("Sec-WebSocket-Version", "13")
+		start := time.Now()
 		resp, err := hc.Do(req)
-		timer.Stop()
+		fired := !timer.Stop() // the handshake took too long
 		stop()
 		if err != nil {
 			cancel()
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			return nil, &netError{text: "websocket handshake: " + netErrText(err)}
+			kind := netErrKind(err)
+			if fired {
+				kind = "timeout"
+			}
+			return nil, &netError{text: "websocket handshake: " + netErrText(err), kind: kind,
+				endpoint: "api/kernels/channels", method: http.MethodGet, took: time.Since(start)}
 		}
 		if resp.StatusCode != http.StatusSwitchingProtocols {
 			resp.Body.Close()
 			cancel()
-			return nil, &httpError{endpoint: "api/kernels/channels", status: resp.StatusCode}
+			return nil, &httpError{endpoint: "api/kernels/channels", status: resp.StatusCode, method: http.MethodGet, took: time.Since(start)}
 		}
 		rwc, ok := resp.Body.(io.ReadWriteCloser)
 		if !ok || !strings.EqualFold(resp.Header.Get("Upgrade"), "websocket") || resp.Header.Get("Sec-WebSocket-Accept") != acceptKey(key) {

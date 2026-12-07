@@ -1646,6 +1646,7 @@ func TestSelfTestOccupiesSlotYieldsAndStoresBenchmark(t *testing.T) {
 	}
 	de.asr.release(fixed.ID)
 	de.waitStatus(fixed.ID, model.StageASR, model.StatusDone)
+	de.s.Kick()
 	de.waitTest(model.DeviceOVGPU, DeviceTestRunning)
 	ft.step <- struct{}{}
 	done := de.waitTest(model.DeviceOVGPU, DeviceTestDone)
@@ -1907,6 +1908,7 @@ func TestSelfTestPreemptedByJobWithoutOtherDevice(t *testing.T) {
 	// Pipeline work done: the test starts over from the first candidate.
 	de.asr.release(l.ID)
 	de.waitStatus(l.ID, model.StageASR, model.StatusDone)
+	de.s.Kick()
 	select {
 	case <-ft.started:
 	case <-time.After(5 * time.Second):

@@ -155,6 +155,7 @@ export function createDeviceList(opts) {
   function listEl() {
     const res = opts.resources();
     const allPaused = !!(res && res.gpu && res.gpu.paused);
+    const cpuPowerNotice = U.batteryMachine(res) && devs.some((d) => d.kind === 'cpu');
     const ul = h('ol', { class: 'dev-list' + (ordering ? ' is-busy' : ''), 'aria-busy': ordering ? 'true' : undefined, 'aria-label': t('devices.title') }, devs.map((d, i) => row(d, i)));
     ul.addEventListener('dragover', onDragOver);
     ul.addEventListener('drop', onDrop);
@@ -163,6 +164,7 @@ export function createDeviceList(opts) {
       // so the order only ranks devices of one kind and the manual list
       h('p', { class: 'set-intro dev-intro' }, U.batteryMachine(res) ? t('devices.order_hint_battery') : t('devices.order_hint')),
       allPaused ? h('p', { class: 'set-note is-warn' }, icon('circle-pause', { size: 13 }), t('devices.all_paused')) : null,
+      cpuPowerNotice ? h('p', { class: 'set-note is-warn', id: 'dev-cpu-power-notice' }, icon('battery-medium', { size: 13 }), t('settings.asr.cpu_selftest_power_note')) : null,
       ul,
     ];
   }
@@ -484,13 +486,13 @@ export function createDeviceList(opts) {
       fkey: `set:dev:${d.id}:test`,
       onclick: () => startTest(d),
     });
+    if (cpuOnLaptop) startBtn.setAttribute('aria-describedby', 'dev-cpu-power-notice');
+    const powerOnly = cpuOnLaptop && (!blocked || blocked.code === 'selftest.power_cpu');
     const why = !d.present
       ? t('selftest.not_present')
-      : blocked
+      : blocked && !powerOnly
         ? U.errorInfoText(blocked)
-        : cpuOnLaptop
-          ? U.errorInfoText({ code: 'selftest.power_cpu', params: { device: d.label } })
-          : '';
+        : '';
     const out = [h('div', { class: 'dev-test-line' }, startBtn, bench ? benchStatus(bench) : h('span', { class: 'dim small' }, t('selftest.never')))];
     if (why) out.push(note('info', why, 'dev-test-why'));
     if (bench) out.push(...benchView(d, bench));
@@ -555,7 +557,7 @@ export function createDeviceList(opts) {
       const combo = U.comboText(pick.model, pick.precision);
       const line = t(pick.rule === 'lowest_rtf' ? 'selftest.pick_fastest' : 'selftest.pick_best', { combo });
       if (sameCombo(pick, d.model, d.precision)) {
-        out.push(h('div', { class: 'dev-pick is-current' }, icon('circle-check', { size: 14 }), h('span', null, line), h('span', { class: 'dim' }, t('selftest.pick_in_use'))));
+        out.push(h('div', { class: 'dev-pick is-current' }, icon('circle-check', { size: 14 }), h('span', null, line)));
       } else {
         out.push(
           h(

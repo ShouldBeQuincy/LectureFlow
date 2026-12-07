@@ -127,7 +127,7 @@ func (b *Backend) pollResources(ctx context.Context) {
 	if err != nil {
 		if !logged && ctx.Err() == nil {
 			b.log.Info("colab: reading the runtime's resources failed (the resource bar shows the last reading)",
-				"code", Code(codedHTTP("api/colab/resources", err)))
+				append([]any{"code", Code(codedHTTP("api/colab/resources", err))}, failFields(err)...)...)
 		}
 		return
 	}
@@ -153,12 +153,13 @@ type runtimeResources struct {
 // leniently: numbers may be strings, a missing value is unknown.
 func (r *runtimeClient) colabResources(ctx context.Context) (runtimeResources, error) {
 	const ep = "api/colab/resources"
+	start := time.Now()
 	st, body, err := r.requestLimit(r.hc, ctx, http.MethodGet, "/api/colab/resources", nil, r.kernelHeaders(), nil, pollTimeout, resourcesMaxBytes)
 	if err != nil {
 		return runtimeResources{}, err
 	}
 	if st != http.StatusOK {
-		return runtimeResources{}, runtimeStatusErr(ep, st)
+		return runtimeResources{}, runtimeStatusErr(ep, http.MethodGet, st, start)
 	}
 	var doc struct {
 		Memory map[string]json.RawMessage   `json:"memory"`

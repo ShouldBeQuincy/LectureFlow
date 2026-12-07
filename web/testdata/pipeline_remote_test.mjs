@@ -271,6 +271,17 @@ const card = (jobs) => ({ remotes: [{ id: 'colab:remote', kind: 'colab', label: 
   assert.equal(P.remoteNow(st, opts).eta_sec, -1, 'no time left on the card: unknown');
   // not running: no remote steps at all
   assert.equal(P.remoteNow({ ...st, status: 'done' }, opts), null);
+  // remote_captcha: Colab asks for a reCAPTCHA before it assigns a GPU. The
+  // reason has its own words (an unknown reason is shown as it is), not the
+  // plain queue's, and names what the user can do.
+  st.stats.remote.waiting_for = 'remote_captcha';
+  assert.equal(P.remoteNow(st, opts).waiting_for, 'remote_captcha');
+  const captcha = U.waitingForText('remote_captcha', null, null);
+  assert.equal(captcha, I.t('waiting.remote_captcha'));
+  assert.notEqual(captcha, 'remote_captcha');
+  assert.notEqual(captcha, 'waiting.remote_captcha');
+  assert.notEqual(captcha, U.waitingForText('remote_queue', null, null));
+  assert.match(captcha, /Colab/);
 }
 
 // ---- the other lines that change while a stage runs or waits ----

@@ -1,0 +1,1 @@
+{"model":"gpt-test-list","instructions":"SYS PREFIX <rules> & \"quotes\"\n第二行\ttab  ","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"USER PART <b>"}]}],"stream":true,"store":false,"reasoning":{"effort":"low"}}

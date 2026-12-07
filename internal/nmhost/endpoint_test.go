@@ -65,6 +65,35 @@ func TestDefaultEndpointIsPerUser(t *testing.T) {
 	}
 }
 
+func TestDarwinSocketPathFallback(t *testing.T) {
+	short := "/Users/u/Library/Application Support"
+	want := filepath.Join(short, "LectureFlow", "run", "nm.sock")
+	if got := unixEndpointFor(short, 42, true); got != want {
+		t.Fatalf("short path %q, want %q", got, want)
+	}
+	long := "/Users/" + strings.Repeat("u", 120) + "/Library/Application Support"
+	got := unixEndpointFor(long, 42, true)
+	if len(got) > 103 || got != filepath.Join("/tmp", "lectureflow-nm-42", "nm.sock") {
+		t.Fatalf("fallback %q (%d bytes)", got, len(got))
+	}
+	if other := unixEndpointFor(long, 43, true); got == other {
+		t.Fatal("different users share a fallback socket")
+	}
+	if got := unixEndpointFor(long, 42, false); got != filepath.Join(long, "LectureFlow", "run", "nm.sock") {
+		t.Fatalf("non-Darwin path changed: %q", got)
+	}
+}
+
+func TestShortSocketDirRejectsNonDirectory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nm")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkShortEndpointDir(path); err == nil {
+		t.Fatal("accepted a file as the fallback socket directory")
+	}
+}
+
 // roundTrip checks both directions at once on a connection pair: a read
 // pending on one side must not hold up a write on the same side.
 func roundTrip(t *testing.T, server, cl net.Conn) {

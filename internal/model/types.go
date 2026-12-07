@@ -172,20 +172,27 @@ type Job struct {
 
 // JobStats is the JSON stored in job.stats (SPEC §12, §17.7).
 type JobStats struct {
-	PromptTokens     int64  `json:"prompt_tokens,omitempty"`
-	CompletionTokens int64  `json:"completion_tokens,omitempty"`
-	CacheHitTokens   int64  `json:"cache_hit_tokens,omitempty"`
-	Requests         int64  `json:"requests,omitempty"`
-	DurationMS       int64  `json:"duration_ms,omitempty"`
-	VRAMPeakMB       int64  `json:"vram_peak_mb,omitempty"`
-	PromptTermsUsed  int    `json:"prompt_terms_used,omitempty"`
-	Note             string `json:"note,omitempty"`   // e.g. failed repair chunks (SPEC §6.4)
-	Status           string `json:"status,omitempty"` // transient worker status, e.g. "downloading_model" (SPEC §17.2)
+	PromptTokens     int64          `json:"prompt_tokens,omitempty"`
+	CompletionTokens int64          `json:"completion_tokens,omitempty"`
+	CacheHitTokens   int64          `json:"cache_hit_tokens,omitempty"`
+	Requests         int64          `json:"requests,omitempty"`
+	DurationMS       int64          `json:"duration_ms,omitempty"`
+	VRAMPeakMB       int64          `json:"vram_peak_mb,omitempty"`
+	PromptTermsUsed  int            `json:"prompt_terms_used,omitempty"`
+	Note             string         `json:"note,omitempty"`            // e.g. failed repair chunks (SPEC §6.4)
+	RepairRejected   map[string]int `json:"repair_rejected,omitempty"` // counts by automatic repair guard
+	Status           string         `json:"status,omitempty"`          // transient worker status, e.g. "downloading_model" (SPEC §17.2)
 	// Warning is a lead addition (Gate B, NOTES.md): a stage that finishes with
 	// a partial problem (SPEC §6.4: repair chunks without patches) sets it; the
 	// scheduler writes it into job.error when the job becomes done.
-	Warning       string  `json:"warning,omitempty"`
-	EstimatedCost float64 `json:"estimated_cost,omitempty"`
+	UnpricedRequests int64              `json:"cost_unpriced_requests,omitempty"`
+	Warning          string             `json:"warning,omitempty"`
+	EstimatedCost    float64            `json:"estimated_cost,omitempty"`
+	CostCurrency     string             `json:"cost_currency,omitempty"` // currency when this run was priced
+	CostByCurrency   map[string]float64 `json:"cost_by_currency,omitempty"`
+	UnknownCosts     []float64          `json:"unknown_costs,omitempty"` // old amounts whose provider currency cannot be recovered
+
+	SubscriptionRequests int64 `json:"subscription_requests,omitempty"` // included in Requests, outside metered pricing
 
 	// v3.2.x additions (lead freeze, .claude/v32x-brief.md). Written by the
 	// scheduler only: a stage's UpdateStats cannot change LLM and
@@ -322,7 +329,7 @@ const (
 type Provider struct {
 	ID             string
 	Name           string
-	Type           string // ProviderOpenAI | ProviderAnthropic
+	Type           string // one of ProviderTypes; what it can do is CapsFor(Type)
 	BaseURL        string
 	APIKey         string
 	MaxConcurrency int
@@ -337,7 +344,16 @@ type Provider struct {
 	Tariff *string
 	// v2 P12.6: dispatch new requests only off-peak (only meaningful with a Tariff).
 	OffpeakOnly bool
+	// AllowOverage (migration 016, provider.allow_overage; shared contract
+	// D10/D11): the user lets this subscription provider go on while the
+	// service reports that paid overage is being spent (PlanUsage.Overage
+	// OverageInUse). Off by default: such a provider then waits with
+	// WaitPlanLimit. Only meaningful where CapsFor(Type).DetectsPaidOverage is true.
+	AllowOverage bool
 }
+
+// Caps returns the capabilities of the provider's type.
+func (p Provider) Caps() ProviderCaps { return CapsFor(p.Type) }
 
 // HasPrices reports whether all three prices are configured.
 func (p Provider) HasPrices() bool {
@@ -409,6 +425,22 @@ type RoleParams struct {
 	// compared, an older snapshot without it still equals the current
 	// setting.
 	Batch *int `json:"batch,omitempty"`
+	// Effort (subscription providers, lead freeze 2026-11-23): the reasoning
+	// effort of a provider whose capability is EffortPerModel, in the
+	// provider's own words ("low", "xhigh", …; one of EffortLevels). Empty =
+	// the model's default: nothing is sent. Such a provider ignores Thinking,
+	// which must stay off; every other provider ignores Effort, so their
+	// requests and snapshots are byte for byte what they were. Compared by
+	// sameParams; never part of a hash.
+	Effort       string `json:"effort,omitempty"`
+	FastResponse bool   `json:"fast_response,omitempty"`
+}
+
+// RequestEstimate is the local price of a single response, in its tariff currency.
+type RequestEstimate struct {
+	Amount   float64
+	Currency string
+	Priced   bool
 }
 
 // UsageDaily is one row of usage_daily (A5.1, A10.3).
@@ -422,6 +454,23 @@ type UsageDaily struct {
 	// EstimatedCost is the sum of per-request estimates priced at each
 	// request's start time (v2 P12.5), in the provider's currency.
 	EstimatedCost float64
+
+	// Subscription providers (migration 016; shared contract §3, §4).
+	// AddUsageDaily does not write these; db.SubscriptionUsageStore does.
+	//
+	// EquivCost is the API-equivalent cost (public API prices times the
+	// tokens LectureFlow recorded; never what the user pays), nil when no
+	// request of the day had one. EquivCurrency is its currency ("" with a
+	// nil EquivCost). UsageMissingRequests counts the requests whose answer
+	// carried no usage: they are in Requests, not in the token columns.
+	// EquivUnpricedRequests (migration 017) counts the requests with usage
+	// whose API-equivalent cost is not in EquivCost (the model is not in the
+	// public price list, or the cost was in another currency than the
+	// day's): above 0, EquivCost is a partial sum.
+	EquivCost             *float64
+	EquivCurrency         string
+	UsageMissingRequests  int64
+	EquivUnpricedRequests int64
 }
 
 // ASRSettings is kv settings.asr (A5.1, A5.3 转写).
@@ -487,9 +536,12 @@ type ASRSettings struct {
 type GeneralSettings struct {
 	KeepOriginalMedia bool `json:"keep_original_media"` // SPEC §17.5, default true
 	Notifications     bool `json:"notifications"`       // SPEC §9.5 browser notifications, default true
-	// DailyBudget is SPEC §17.7 llm.daily_budget, in the providers' price
-	// currency; 0 = no budget.
+	// DailyBudget is the legacy single-currency setting; DailyBudgets is the
+	// per-currency estimated API spending limit. Zero or an absent currency is unlimited.
 	DailyBudget float64 `json:"daily_budget"`
+	// DailyBudgets limits estimated API spending independently by ISO currency.
+	DailyBudgets          map[string]float64 `json:"daily_budgets,omitempty"`
+	DailyBudgetsConfirmed bool               `json:"daily_budgets_confirmed,omitempty"`
 	// AutoChapters (v3.2.x P3, lead freeze): queue the chapters task when a
 	// lecture's export completes and the lecture has no chapters yet. nil
 	// (settings saved before the option) = on; use AutoChaptersOn.
@@ -528,4 +580,9 @@ type ProbedModels struct {
 	// ErrorInfo is the coded Error (v2 P14.3, llm.probe.* codes; lead
 	// authorized codes-p2 to add it). Probes cached before it have none.
 	ErrorInfo *ErrorInfo `json:"error_info,omitempty"`
+	// Catalog (subscription providers, oai-step5): the service's own model
+	// list with what each model declares (ModelCatalog CatalogServer), from
+	// which EffortLevels reads a model's reasoning efforts. Absent from the
+	// probes of every other provider and from caches written before it.
+	Catalog []CatalogModel `json:"catalog,omitempty"`
 }

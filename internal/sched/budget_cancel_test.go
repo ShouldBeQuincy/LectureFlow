@@ -23,6 +23,10 @@ type failingUsageStore struct {
 
 var errUsageDB = errors.New("usage_daily: disk I/O error")
 
+func (s failingUsageStore) Tx(ctx context.Context, fn func(db.Store) error) error {
+	return s.Store.Tx(ctx, func(tx db.Store) error { return fn(failingUsageStore{tx}) })
+}
+
 func (failingUsageStore) ListUsageDaily(context.Context, string) ([]model.UsageDaily, error) {
 	return nil, errUsageDB
 }

@@ -19,11 +19,8 @@ import (
 // fastDownloads shortens the mock's timing for one test.
 func fastDownloads(t *testing.T) {
 	t.Helper()
-	tick, merge, imp, start, rate := dlTickEvery, dlMergeDur, dlImportDur, dlStartDelay, dlRetryRate
-	dlTickEvery, dlMergeDur, dlImportDur, dlStartDelay, dlRetryRate = 10*time.Millisecond, 30*time.Millisecond, 30*time.Millisecond, 30*time.Millisecond, 1e12
-	t.Cleanup(func() {
-		dlTickEvery, dlMergeDur, dlImportDur, dlStartDelay, dlRetryRate = tick, merge, imp, start, rate
-	})
+	old := dlTiming.Swap(&downloadTiming{10 * time.Millisecond, 30 * time.Millisecond, 30 * time.Millisecond, 30 * time.Millisecond, 1e12})
+	t.Cleanup(func() { dlTiming.Store(old) })
 }
 
 // dlGet decodes GET /api/downloads strictly (the frozen Download fields only).

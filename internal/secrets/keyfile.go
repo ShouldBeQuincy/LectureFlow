@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -299,6 +300,44 @@ func PeekKeyFile(dir string) ([]byte, error) {
 	}
 	key, _, err := decodeKeyFile(b)
 	return key, err
+}
+
+// PeekTrustedImportKey accepts a key protected for this account. A plain key
+// file is never authority to activate imported credentials; if it is this
+// installation's own key, OpenAnyFor opens the values directly.
+func PeekTrustedImportKey(dir string) ([]byte, error) {
+	f, err := os.Open(filepath.Join(dir, KeyFileName))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	// A data key file is a short JSON record. Bound untrusted source reads.
+	const maxImportKeyFile = 64 << 10
+	b, err := io.ReadAll(io.LimitReader(f, maxImportKeyFile+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxImportKeyFile {
+		return nil, errors.New("import data key file is too large")
+	}
+	// Only a blob protected for this account is authority here: a
+	// machine-scoped DPAPI blob opens for every local account of this
+	// computer. The installation's own key file is not read this way.
+	var kf keyFile
+	if json.Unmarshal(b, &kf) == nil && Protection(kf.Protection) == ProtectionDPAPI {
+		raw, derr := base64.StdEncoding.DecodeString(kf.Key)
+		if derr != nil || !userScopedKeyBlob(raw) {
+			return nil, errors.New("machine-scoped or malformed data key protection is not trusted")
+		}
+	}
+	key, protection, err := decodeKeyFile(b)
+	if err != nil {
+		return nil, err
+	}
+	if protection != ProtectionFile {
+		return key, nil
+	}
+	return nil, errors.New("plain foreign data key is not trusted for import")
 }
 
 func decodeKeyFile(b []byte) ([]byte, Protection, error) {

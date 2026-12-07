@@ -53,9 +53,9 @@ func TestMockSSHOffOutsideItsScenarios(t *testing.T) {
 }
 
 func TestMockSSHWizard(t *testing.T) {
-	old := sshInstallScale
-	sshInstallScale = 0.02
-	t.Cleanup(func() { sshInstallScale = old })
+	old := sshInstallScale.Load()
+	sshInstallScale.Store(0.02)
+	t.Cleanup(func() { sshInstallScale.Store(old) })
 	u := testServer(t).URL
 	q := "?mock=ssh_none"
 	code, b, _ := mockDo(t, "GET", u+"/api/remote/servers"+q, "")

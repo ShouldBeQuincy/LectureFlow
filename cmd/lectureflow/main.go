@@ -341,6 +341,11 @@ func runMain(env runEnv) int {
 	if err != nil {
 		return fail(err)
 	}
+	// A damaged built-in public price table is a broken build (subauth.go):
+	// said before the data directory is touched (buildApp checks it again).
+	if err := checkPublicPrices(); err != nil {
+		return fail(err)
+	}
 	// A data directory created here is private from the start (sec-update
 	// M2, internal/dirperm); an existing one is left as it is (the
 	// diagnostics warn when other accounts can change it).

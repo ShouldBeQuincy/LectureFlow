@@ -394,7 +394,7 @@ func readText(path string, limit int64) (string, error) {
 	}
 	b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
 	if !utf8.Valid(b) {
-		return strings.ToValidUTF8(string(b), "�"), nil
+		return strings.ToValidUTF8(string(b), "\uFFFD"), nil
 	}
 	return string(b), nil
 }
@@ -763,7 +763,7 @@ func (s *Server) createTerm(w http.ResponseWriter, r *http.Request) {
 		if err := tx.InsertTerm(ctx, t); err != nil {
 			return err
 		}
-		_, err = tx.BumpGlossaryVersion(ctx, courseID)
+		_, err = state.BumpGlossaryForCheck(ctx, tx, courseID, state.StaleGlossary)
 		return err
 	})
 	if err != nil {
@@ -837,7 +837,7 @@ func (s *Server) patchTerm(w http.ResponseWriter, r *http.Request) {
 		if err := tx.UpdateTerm(ctx, t); err != nil {
 			return err
 		}
-		_, err = tx.BumpGlossaryVersion(ctx, t.CourseID)
+		_, err = state.BumpGlossaryForCheck(ctx, tx, t.CourseID, state.StaleGlossary)
 		return err
 	})
 	if err != nil {
@@ -864,7 +864,7 @@ func (s *Server) deleteTerm(w http.ResponseWriter, r *http.Request) {
 		if err := tx.DeleteTerm(ctx, t.ID); err != nil {
 			return err
 		}
-		_, err = tx.BumpGlossaryVersion(ctx, t.CourseID)
+		_, err = state.BumpGlossaryForCheck(ctx, tx, t.CourseID, state.StaleGlossary)
 		return err
 	})
 	if err != nil {

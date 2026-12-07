@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"lectureflow/internal/api"
+	"lectureflow/internal/codexusage"
 	"lectureflow/internal/colab"
 	"lectureflow/internal/components"
 	"lectureflow/internal/config"
@@ -27,12 +28,14 @@ import (
 	"lectureflow/internal/glossary"
 	"lectureflow/internal/llm"
 	"lectureflow/internal/model"
+	"lectureflow/internal/planusage"
 	"lectureflow/internal/resources"
 	"lectureflow/internal/sched"
 	"lectureflow/internal/selfupdate"
 	"lectureflow/internal/settings"
 	"lectureflow/internal/stages"
 	"lectureflow/internal/state"
+	"lectureflow/internal/subauth"
 )
 
 // App is the fully wired application: store, scheduler with all stages, and
@@ -62,6 +65,14 @@ type App struct {
 	// SelfUpdate is the in-app update (SPEC-ext 4, internal/selfupdate);
 	// it reports "not configured" until the public key is compiled in.
 	SelfUpdate *selfupdate.Updater
+	// Subs is the sign-in manager of the subscription providers (oai-step2,
+	// internal/subauth; subauth.go): one login client per provider.
+	Subs *subauth.Manager
+	// PlanUsage holds the subscription providers' account usage snapshots
+	// (oai-step7, internal/planusage; planusage.go); usageAct reads them
+	// while providers have running jobs.
+	PlanUsage *planusage.Service
+	usageAct  *usageActivity
 
 	// redetect asks the detection goroutine for another device detection
 	// (a component changed the backend environments); compsUnsub ends that
@@ -84,6 +95,9 @@ type App struct {
 	// llm is the LLM client; its call log keeps a file open while requests
 	// run (T-PERF-08), closed on shutdown.
 	llm *llm.HTTPClient
+	// cliCancel ends the Claude Code CLI wire's background checks
+	// (claudecli.go, ccli-step3).
+	cliCancel context.CancelFunc
 }
 
 // AppOptions lets tests adjust the scheduler (short intervals), the device
@@ -116,12 +130,23 @@ type AppOptions struct {
 	NoSelfUpdate bool
 	// SelfUpdate adjusts the in-app update's options (tests: fake sources).
 	SelfUpdate func(*selfupdate.Options)
+	// SubAuth adjusts the sign-in manager's options (tests: a fake
+	// authorization server).
+	SubAuth func(*subauth.Options)
+	// CodexUsage adjusts the options of the Codex-compatible account
+	// clients (tests: a fake server's Transport; planusage.go).
+	CodexUsage func(*codexusage.Options)
 }
 
 // buildApp opens the database, runs startup recovery (SPEC §4.7) and wires
 // every component. It does not start the scheduler (Start does, and runs
 // the first device detection).
 func buildApp(ctx context.Context, cfg *config.Config, o AppOptions) (*App, error) {
+	// A damaged built-in table is a broken build: said now, before anything
+	// is opened (subauth.go).
+	if err := checkPublicPrices(); err != nil {
+		return nil, err
+	}
 	state.SetDataDir(cfg.DataDir) // netpath-datadir: stored paths inside it are opened even on a share
 	// private from the start when created here (sec-update M2)
 	if _, err := dirperm.MkdirPrivate(cfg.DataDir); err != nil {
@@ -249,11 +274,20 @@ func buildApp(ctx context.Context, cfg *config.Config, o AppOptions) (*App, erro
 	if keepAwake != nil {
 		opts.KeepAwake = keepAwakeHook(ctx, st, keepAwake.Set)
 	}
+	// oai-step7 (planusage.go): the account usage snapshots; the job events
+	// also tell which subscription providers have running jobs. The
+	// Codex-compatible source asks the sign-in manager made below.
+	var subs *subauth.Manager
+	codexAccounts := &codexClients{subs: func() *subauth.Manager { return subs }, version: o.Version, adjust: o.CodexUsage}
+	usage := newPlanUsage(set, hub, codexAccounts)
+	usageAct := newUsageActivity(usage, set)
+	opts.Events = usageEvents{Hub: hub, act: usageAct}
 	if o.Sched != nil {
 		o.Sched(&opts)
 	}
 	s, err := sched.New(opts)
 	if err != nil {
+		usage.Close()
 		if keepAwake != nil {
 			keepAwake.Close()
 		}
@@ -265,6 +299,19 @@ func buildApp(ctx context.Context, cfg *config.Config, o AppOptions) (*App, erro
 		hub.Changed("devices", "")
 		s.Kick()
 	})
+	// The sign-ins of the subscription providers (oai-step2, subauth.go):
+	// after every settings write the clients of deleted providers (or of
+	// providers now of another type) are dropped; a sign-in ends the
+	// provider's provider_auth wait (oai-step5).
+	// AdoptLogin drops the previous account's usage and accepts passive
+	// reports for the confirmed Codex login immediately (R115).
+	subs = newSubAuth(st, set, hub, s.ResumeProvider, o.Version, func(opts *subauth.Options) {
+		if o.SubAuth != nil {
+			o.SubAuth(opts)
+		}
+		opts.OnCodexLogin = usage.AdoptLogin
+	})
+	set.OnChange(subs.Prune)
 	wireSSH(ctx, cfg, st, reg, s, hub, o.Version) // ssh-mvp: the SSH inference servers (ssh.go)
 
 	// The component manager (SPEC-v3 V3, step 5): its environments and
@@ -298,9 +345,19 @@ func buildApp(ctx context.Context, cfg *config.Config, o AppOptions) (*App, erro
 		compsUnsub = subscribeRedetect(comps, redetect)
 	}
 
+	// CLI preflights check the sign-in; account usage arrives only in the
+	// rate-limit events of requests already running.
+	cliCancel := wireClaudeCLI(ctx, set, cfg.DataDir, usage)
 	// One llm client for the stages and the syllabus formatter: the pool is
 	// both the API pool and the usage_daily recorder (A10.3).
 	llmc := llm.NewWithSettings(set, s.Pool(), s.Pool(), "", o.HTTPClient)
+	// The subscription wires: tokens from the sign-in manager, usage to the
+	// pool outside the daily budget (oai-step5, subauth.go).
+	// oai-step6: the Codex-compatible requests name LectureFlow and its own
+	// version (User-Agent, client_version), never another client's.
+	llm.SetAppVersion(o.Version)
+	wireSubscriptions(llmc, subs, s.Pool())
+	llmc.SetPlanUsageLoginBinder(usage.BindForLogin) // passive Codex usage belongs to the admitted login
 	d := stages.Deps{
 		Store:    st,
 		Cfg:      cfg,
@@ -348,6 +405,8 @@ func buildApp(ctx context.Context, cfg *config.Config, o AppOptions) (*App, erro
 		// Power management: the policy's state (resource bar); SystemStats
 		// stays nil, so the resource service reads the machine (task P4).
 		PowerStatus: s.PowerStatus,
+		// oai-step7: the plan_usage of the subscription rows (memory only)
+		PlanUsage: usage.Get,
 	}
 	if cb != nil {
 		resDeps.Remote = api.RemoteSnapshot(cb.Backend, s) // SPEC-v3 V14.5: the remote area
@@ -377,6 +436,12 @@ func buildApp(ctx context.Context, cfg *config.Config, o AppOptions) (*App, erro
 		Devices:   reg,
 		Desktop:   o.Desktop,
 		Version:   o.Version,
+		Subs:      subs, // oai-step5: the subscription providers' accounts and sign-in routes
+		// ccli-step4: the Claude Code CLI providers' accounts, "重新检测" and settings (api/claudecli.go)
+		AuthBackends: map[string]api.AuthBackend{model.AuthCLILogin: api.NewClaudeCLIBackend(hub)},
+		// oai-step7: the account usage snapshots and the reset credits (planusage.go)
+		PlanUsage:  usage,
+		CodexUsage: codexAccounts.get,
 	}
 	if comps != nil {
 		deps.Components = comps // a nil *Manager must not become a non-nil field value
@@ -432,7 +497,7 @@ func buildApp(ctx context.Context, cfg *config.Config, o AppOptions) (*App, erro
 	}
 	return &App{Cfg: cfg, Store: st, Settings: set, Sched: s, Server: srv, Hub: hub, Resources: res, Devices: reg,
 		keepAwake: keepAwake, Components: comps, redetect: redetect, compsUnsub: compsUnsub, Colab: cb, Downloads: dl, SelfUpdate: upd,
-		llm: llmc}, nil
+		Subs: subs, llm: llmc, cliCancel: cliCancel, PlanUsage: usage, usageAct: usageAct}, nil
 }
 
 // openComponents opens the component manager of cfg.DataDir (both modes),
@@ -470,6 +535,13 @@ func openComponents(ctx context.Context, cfg *config.Config, st db.Store, o AppO
 func (a *App) Start(ctx context.Context) error {
 	if err := a.Sched.Start(ctx); err != nil {
 		return err
+	}
+	// ccli-step3: the preflight of the providers that use the Claude Code
+	// CLI, in the background (no inference request; a failure is logged);
+	// nothing without such a provider (claudecli.go).
+	warmClaudeCLI(a.Settings)
+	if a.usageAct != nil {
+		a.usageAct.start() // oai-step7: usage of providers with running jobs (planusage.go)
 	}
 	if a.Colab != nil {
 		// SPEC-v3 V14.3 step 5: leftovers of the last run are cleaned up in
@@ -588,7 +660,8 @@ const shutdownReserve = 2 * time.Second
 
 // Shutdown is the graceful stop (SPEC-v3 V1.1, v3-brief §1), in order:
 // stop dispatching and cancel the running jobs (their workers are killed)
-// and the device detection (and the start's manifest check), waiting for
+// and the device detection (and the start's manifest check, and the Claude
+// Code CLI's background checks), waiting for
 // them, while the download queue stops its downloads and aria2c at the
 // same time; stop the component manager (its running task stops where it is);
 // release the power request;
@@ -615,6 +688,9 @@ func (a *App) shutdown(deadline time.Time, srv *http.Server) {
 	if a.detectCancel != nil {
 		a.detectCancel()
 	}
+	if a.cliCancel != nil {
+		a.cliCancel() // the Claude Code CLI's background checks and their processes
+	}
 	if a.compsUnsub != nil {
 		a.compsUnsub()
 	}
@@ -634,6 +710,15 @@ func (a *App) shutdown(deadline time.Time, srv *http.Server) {
 	if err := a.llm.CloseLogs(); err != nil {
 		slog.Warn("graceful stop: llm logs not closed", "err", err)
 	}
+	// oai-step7: the account usage queries first (they ask the sign-in
+	// clients for tokens), then the sign-in clients (after the jobs that
+	// asked them for tokens, before the database they keep the credentials
+	// in): a sign-in in progress is cancelled.
+	a.stopPlanUsage(remain(shutdownReserve))
+	if a.Subs != nil {
+		stopSubAuth(a.Subs, remain(shutdownReserve))
+		unwireSubscriptions(a.llm)
+	}
 	if a.SelfUpdate != nil {
 		a.SelfUpdate.Close() // a running update download stops where it is
 	}
@@ -652,6 +737,9 @@ func (a *App) shutdown(deadline time.Time, srv *http.Server) {
 		case <-time.After(remain(shutdownReserve)):
 			slog.Warn("graceful stop: did not end in time", "what", w.what)
 		}
+	}
+	if a.cliCancel != nil && !llm.WaitCLIBackground(remain(shutdownReserve)) {
+		slog.Warn("graceful stop: did not end in time", "what", "claude cli checks")
 	}
 	if a.Colab != nil {
 		// SPEC-v3 V14: the remote runtime is released and a "session"

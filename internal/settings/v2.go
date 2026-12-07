@@ -200,6 +200,13 @@ func roleDefault(ctx context.Context, tx db.Store, role string, current map[stri
 			return model.Provider{}, "", false, nil
 		}
 		p, _ := findProvider(provs, *sum.ProviderID)
+		pm, _, err := probedModels(ctx, tx, p.ID)
+		if err != nil && !errors.Is(err, errProbeCache) {
+			return model.Provider{}, "", false, err
+		}
+		if model.RiskInCatalog(strings.TrimSpace(*sum.Model), pm.Catalog) != "" {
+			return model.Provider{}, "", false, nil
+		}
 		return p, strings.TrimSpace(*sum.Model), true, nil
 	}
 	return model.Provider{}, "", false, nil

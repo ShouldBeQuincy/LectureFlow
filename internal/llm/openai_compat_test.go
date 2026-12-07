@@ -185,6 +185,22 @@ func TestOpenAIOfficialProbeSendsMaxCompletionTokens(t *testing.T) {
 	}
 }
 
+func TestProbeRechecksBudgetBeforeTokenFieldRetry(t *testing.T) {
+	url, sent := jsonServer(t, func(jsonReq) (int, string) { return http.StatusBadRequest, errMaxTokens })
+	p := model.Provider{ID: "proxy", Name: "Proxy", Type: model.ProviderOpenAI, BaseURL: url}
+	checks := 0
+	res := TestConnectionWithBudget(context.Background(), p, "sample", func(_ context.Context, id, modelName string) bool {
+		if id != p.ID || modelName != "sample" {
+			t.Fatalf("budget checked for %s/%s", id, modelName)
+		}
+		checks++
+		return checks > 1
+	})
+	if !res.SkippedBudget || checks != 2 || len(sent()) != 1 {
+		t.Fatalf("result=%+v checks=%d sent=%d", res, checks, len(sent()))
+	}
+}
+
 // A 400 refusing the field the probe sent: the probe once more with the
 // other name, either way round (a relay in front of OpenAI keeps
 // max_tokens first).

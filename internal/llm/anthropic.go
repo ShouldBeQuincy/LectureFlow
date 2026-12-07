@@ -178,10 +178,10 @@ type anthropicResponse struct {
 		Category string `json:"category"`
 	} `json:"stop_details"`
 	Usage *struct {
-		InputTokens              int64 `json:"input_tokens"`
-		OutputTokens             int64 `json:"output_tokens"`
-		CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-		CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+		InputTokens              *int64 `json:"input_tokens"`
+		OutputTokens             *int64 `json:"output_tokens"`
+		CacheReadInputTokens     int64  `json:"cache_read_input_tokens"`
+		CacheCreationInputTokens int64  `json:"cache_creation_input_tokens"`
 	} `json:"usage"`
 }
 
@@ -198,13 +198,13 @@ type anthropicResponse struct {
 // "refusal" is a failRefusal error with the usage and the category: what
 // such an answer holds is not the answer asked for (and need not follow the
 // schema), so it is never handed to a stage.
-func parseAnthropic(body []byte, key string) (Result, *attemptErr) {
+func parseAnthropic(body []byte, key string) (meteredAnswer, *attemptErr) {
 	var ar anthropicResponse
 	if err := json.Unmarshal(body, &ar); err != nil {
-		return Result{}, &attemptErr{kind: failEnvelope, body: redactSnippet(body, key), err: err}
+		return meteredAnswer{}, &attemptErr{kind: failEnvelope, body: redactSnippet(body, key), err: err}
 	}
 	if ar.Content == nil && ar.StopReason != stopRefusal {
-		return Result{}, &attemptErr{kind: failEnvelope, body: redactSnippet(body, key), err: errors.New("no content in response")}
+		return meteredAnswer{}, &attemptErr{kind: failEnvelope, body: redactSnippet(body, key), err: errors.New("no content in response")}
 	}
 	var sb strings.Builder
 	if ar.Content != nil {
@@ -214,21 +214,21 @@ func parseAnthropic(body []byte, key string) (Result, *attemptErr) {
 			}
 		}
 	}
-	res := Result{Text: sb.String()}
+	res := meteredAnswer{Result: Result{Text: sb.String()}}
 	if u := ar.Usage; u != nil {
-		res.PromptTokens = u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
+		res.setUsage(u.InputTokens, u.OutputTokens)
+		res.PromptTokens += u.CacheReadInputTokens + u.CacheCreationInputTokens
 		res.CacheHitTokens = u.CacheReadInputTokens
-		res.CompletionTokens = u.OutputTokens
 	}
 	switch ar.StopReason {
 	case stopMaxTokens:
-		return Result{}, &attemptErr{kind: failTruncated, res: res, err: errors.New("stop_reason max_tokens")}
+		return meteredAnswer{}, &attemptErr{kind: failTruncated, res: res.Result, usageMissing: !res.usageComplete, err: errors.New("stop_reason max_tokens")}
 	case stopRefusal:
-		ae := &attemptErr{kind: failRefusal, res: res, err: errors.New("stop_reason refusal")}
+		ae := &attemptErr{kind: failRefusal, res: res.Result, usageMissing: !res.usageComplete, err: errors.New("stop_reason refusal")}
 		if ar.StopDetails != nil {
 			ae.category = CleanRefusalCategory(ar.StopDetails.Category)
 		}
-		return Result{}, ae
+		return meteredAnswer{}, ae
 	}
 	return res, nil
 }

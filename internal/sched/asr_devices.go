@@ -1679,13 +1679,17 @@ func (s *Scheduler) beforeCandidate(ctx context.Context, t *devTestRun) error {
 
 // retakeSlot takes the device back for a yielded test when it is free
 // (deviceFreeLocked, the worker memory budget included). It holds the scan
-// lock meanwhile (TryLock: never waits for a long scan or a rerun), so no
-// pipeline job can be admitted between the check and the take.
+// lock meanwhile, so no pipeline job can be admitted between the check and
+// the take. The lock queues this attempt behind active scans and allows it
+// to leave the queue promptly when the test is cancelled.
 func (s *Scheduler) retakeSlot(ctx context.Context, t *devTestRun) bool {
-	if !s.scanMu.TryLock() {
+	if !s.scanMu.LockContext(ctx) {
 		return false
 	}
 	defer s.scanMu.Unlock()
+	if ctx.Err() != nil {
+		return false
+	}
 	b := s.readPolicyBase()
 	tb := s.testBudgetFor(ctx, map[string]int{}, t.dev)
 	s.mu.Lock()

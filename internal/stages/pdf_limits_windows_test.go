@@ -17,6 +17,8 @@ import (
 	"lectureflow/internal/sched"
 )
 
+var raceDetectorBudget bool
+
 // tryCommit commits n bytes outside the Go heap; false when the system (the
 // job's memory cap) refuses.
 func tryCommit(n uintptr) bool {
@@ -62,7 +64,12 @@ func TestExtractPDFMemoryLimitSwallowed(t *testing.T) {
 // Under the cap nothing changes (the same worker, a cap it does not reach).
 func TestExtractPDFUnderMemoryLimit(t *testing.T) {
 	e, pdf := pdfEnv(t, "pdf_alloc")
-	setPDFLimits(t, pdfTimeoutBase, pdfTimeoutPerPage, 768<<20)
+	limit := uint64(768 << 20)
+	if raceDetectorBudget {
+		// The instrumented Go worker and Python extraction share this job budget.
+		limit = 2 << 30
+	}
+	setPDFLimits(t, pdfTimeoutBase, pdfTimeoutPerPage, limit)
 	pages, err := e.deps(nil).extractPDF(e.ctx, e.root, pdf, nil)
 	if err != nil || len(pages) != 1 {
 		t.Fatalf("pages %q, err %v", pages, err)

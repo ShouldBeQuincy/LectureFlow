@@ -28,7 +28,7 @@ func TestDataImportMovedAndOutside(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.pick(moved)
-	res, b := e.req("POST", "/api/app/import", map[string]string{"path": moved})
+	res, b := e.req("POST", "/api/app/import", map[string]string{"path": moved, "review": reviewImport(t, e, moved)})
 	if res.StatusCode != http.StatusAccepted {
 		t.Fatalf("moved library: %d %s", res.StatusCode, b)
 	}

@@ -31,8 +31,8 @@ const tmpNames = 10
 // tmpFor returns the temporary file to write out through: out+".tmp" after
 // removing it, or, when that one cannot be removed (another program still
 // has it open), the first of out+".1.tmp" … out+".9.tmp" that is free.
-// Every name ends in .tmp, so startup recovery removes the ones left
-// behind. An error only when none is free: a *fileInUseError for out's
+// Startup handles leftover .tmp files, restoring missing exports from backups
+// when the publish was interrupted. An error only when none is free: a *fileInUseError for out's
 // name when the names are held, else the first removal error.
 func tmpFor(out string) (string, error) {
 	var first error
@@ -116,7 +116,8 @@ func replaceFile(tmp, final string) error {
 //  2. every tmp is renamed to its final (now free names); a failure moves
 //     the new ones back to their tmp names and the old ones back too;
 //  3. the files moved aside are removed. A failure there is only logged:
-//     their names end in .tmp and startup recovery removes them.
+//     startup discards backups of completed exports and uses backups of
+//     interrupted exports to restore missing files.
 //
 // A program that allows deletion (FILE_SHARE_DELETE) does not stop it: it
 // keeps reading the old file under its .tmp name. A held file is reported
@@ -174,7 +175,7 @@ func replaceFiles(pairs []filePair, obsolete []string) error {
 	}
 	for _, m := range aside {
 		if err := os.Remove(m.to); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			slog.Warn("replace files: an old file could not be removed (startup recovery removes it)", "file", filepath.Base(m.to), "err", err)
+			slog.Warn("replace files: an old file could not be removed (left for startup recovery)", "file", filepath.Base(m.to), "err", err)
 		}
 	}
 	return nil

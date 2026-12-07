@@ -105,7 +105,7 @@
         "ok": true,
         "status": 200,
         "contentType": "application/vnd.apple.mpegurl",
-        "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" xmlns:cenc=\"urn:mpeg:cenc:2013\" type=\"static\" mediaPresentationDuration=\"PT50M\" profiles=\"urn:mpeg:dash:profile:isoff-live:2011\">\n  <Period id=\"p0\">\n    <AdaptationSet contentType=\"video\" mimeType=\"video/mp4\" segmentAlignment=\"true\">\n      <ContentProtection schemeIdUri=\"urn:mpeg:dash:mp4protection:2011\" value=\"cenc\" cenc:default_KID=\"00000000-0000-4000-8000-000000000001\"/>\n      <ContentProtection schemeIdUri=\"urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed\">\n        <cenc:pssh>{opaque}</cenc:pssh>\n      </ContentProtection>\n      <SegmentTemplate timescale=\"1000\" media=\"v/$RepresentationID$/seg-$Number%05d$.m4s\" initialization=\"v/$RepresentationID$/init.mp4\" startNumber=\"1\" duration=\"4000\"/>\n      <Representation id=\"v1080\" bandwidth=\"4000000\" width=\"1920\" height=\"1080\" codecs=\"avc1.640028\"/>\n      <Representation id=\"v540\" bandwidth=\"1200000\" width=\"960\" height=\"540\" codecs=\"avc1.64001f\"/>\n    </AdaptationSet>\n    <AdaptationSet contentType=\"audio\" mimeType=\"audio/mp4\" lang=\"en\">\n      <ContentProtection schemeIdUri=\"urn:mpeg:dash:mp4protection:2011\" value=\"cenc\"/>\n      <SegmentTemplate timescale=\"1000\" media=\"a/$RepresentationID$/seg-$Number%05d$.m4s\" initialization=\"a/$RepresentationID$/init.mp4\" startNumber=\"1\" duration=\"4000\"/>\n      <Representation id=\"a128\" bandwidth=\"128000\" codecs=\"mp4a.40.2\" audioSamplingRate=\"48000\"/>\n    </AdaptationSet>\n    <AdaptationSet contentType=\"text\" mimeType=\"text/vtt\" lang=\"en\">\n      <Representation id=\"sub\" bandwidth=\"1000\">\n        <BaseURL>subs/en.vtt</BaseURL>\n      </Representation>\n    </AdaptationSet>\n  </Period>\n</MPD>\n"
+        "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" xmlns:cenc=\"urn:mpeg:cenc:2013\" type=\"static\" mediaPresentationDuration=\"PT50M\" profiles=\"urn:mpeg:dash:profile:isoff-live:2011\">\n  <Period id=\"ref-c1\">\n    <AdaptationSet contentType=\"video\" mimeType=\"video/mp4\" segmentAlignment=\"true\">\n      <ContentProtection schemeIdUri=\"urn:mpeg:dash:mp4protection:2011\" value=\"cenc\" cenc:default_KID=\"00000000-0000-4000-8000-000000000001\"/>\n      <ContentProtection schemeIdUri=\"urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed\">\n        <cenc:pssh>{opaque}</cenc:pssh>\n      </ContentProtection>\n      <SegmentTemplate timescale=\"1000\" media=\"v/$RepresentationID$/seg-$Number%05d$.m4s\" initialization=\"v/$RepresentationID$/init.mp4\" startNumber=\"1\" duration=\"4000\"/>\n      <Representation id=\"ref-b2\" bandwidth=\"4000000\" width=\"1920\" height=\"1080\" codecs=\"avc1.640028\"/>\n      <Representation id=\"ref-b3\" bandwidth=\"1200000\" width=\"960\" height=\"540\" codecs=\"avc1.64001f\"/>\n    </AdaptationSet>\n    <AdaptationSet contentType=\"audio\" mimeType=\"audio/mp4\" lang=\"en\">\n      <ContentProtection schemeIdUri=\"urn:mpeg:dash:mp4protection:2011\" value=\"cenc\"/>\n      <SegmentTemplate timescale=\"1000\" media=\"a/$RepresentationID$/seg-$Number%05d$.m4s\" initialization=\"a/$RepresentationID$/init.mp4\" startNumber=\"1\" duration=\"4000\"/>\n      <Representation id=\"ref-a4\" bandwidth=\"128000\" codecs=\"mp4a.40.2\" audioSamplingRate=\"48000\"/>\n    </AdaptationSet>\n    <AdaptationSet contentType=\"text\" mimeType=\"text/vtt\" lang=\"en\">\n      <Representation id=\"ref-d5\" bandwidth=\"1000\">\n        <BaseURL>subs/en.vtt</BaseURL>\n      </Representation>\n    </AdaptationSet>\n  </Period>\n</MPD>\n"
       },
       {
         "purpose": "manifest",
@@ -113,7 +113,7 @@
         "ok": true,
         "status": 200,
         "contentType": "application/vnd.apple.mpegurl",
-        "text": "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",NAME=\"Xxxxxxx\",LANGUAGE=\"en\",DEFAULT=YES,URI=\"a-en/index.m3u8\"\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",NAME=\"Xxxxxxxxx\",LANGUAGE=\"yue\",URI=\"a-yue/index.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360,CODECS=\"avc1.4d401e,mp4a.40.2\",AUDIO=\"aac\"\nv360/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2500000,AVERAGE-BANDWIDTH=2000000,RESOLUTION=1280x720,CODECS=\"avc1.4d401f,mp4a.40.2\",AUDIO=\"aac\"\nv720/index.m3u8\n#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=90000,RESOLUTION=1280x720,URI=\"v720/iframes.m3u8\"\n"
+        "text": "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"ref-e6\",NAME=\"ref-f7\",LANGUAGE=\"en\",DEFAULT=YES,URI=\"a-en/index.m3u8\"\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"ref-e6\",NAME=\"ref-g8\",LANGUAGE=\"yue\",URI=\"a-yue/index.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360,CODECS=\"avc1.4d401e,mp4a.40.2\",AUDIO=\"ref-e6\"\nv360/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2500000,AVERAGE-BANDWIDTH=2000000,RESOLUTION=1280x720,CODECS=\"avc1.4d401f,mp4a.40.2\",AUDIO=\"ref-e6\"\nv720/index.m3u8\n#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=90000,RESOLUTION=1280x720,URI=\"v720/iframes.m3u8\"\n"
       },
       {
         "purpose": "manifest",
@@ -178,14 +178,14 @@
         "durationSec": 3000,
         "variants": [
           {
-            "id": "v1080",
+            "id": "ref-b2",
             "bandwidth": 4000000,
             "width": 1920,
             "height": 1080,
             "codecs": "avc1.640028"
           },
           {
-            "id": "v540",
+            "id": "ref-b3",
             "bandwidth": 1200000,
             "width": 960,
             "height": 540,
@@ -263,7 +263,7 @@
         "durationSec": 3000,
         "variants": [
           {
-            "id": "a128",
+            "id": "ref-a4",
             "bandwidth": 128000,
             "width": null,
             "height": null,
@@ -307,10 +307,10 @@
         "variants": [
           {
             "url": "https://lectures.example.edu/hls/a-en/index.m3u8",
-            "groupId": "aac"
+            "groupId": "ref-e6"
           }
         ],
-        "name": "Xxxxxxx",
+        "name": "ref-f7",
         "language": "en"
       },
       {
@@ -331,10 +331,10 @@
         "variants": [
           {
             "url": "https://lectures.example.edu/hls/a-yue/index.m3u8",
-            "groupId": "aac"
+            "groupId": "ref-e6"
           }
         ],
-        "name": "Xxxxxxxxx",
+        "name": "ref-g8",
         "language": "yue"
       }
     ],

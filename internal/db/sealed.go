@@ -44,9 +44,12 @@ import (
 //     a base_url on another origin clears the key (settings, sec2-app L2:
 //     UpdateProviderClearKey); written into the database directly, the key
 //     no longer opens and has to be entered again;
-//   - kv rows: SealPurposeKV, bound to the row's key ("colab.credential";
-//     ssh-mvp's "remote.ssh.key.{server id}", which sshremote seals and
-//     opens itself with the same purpose).
+//   - kv rows: SealPurposeKV, bound to the row's key ("colab.credential",
+//     "chatgpt.siwc.client_id"; ssh-mvp's "remote.ssh.key.{server id}",
+//     which sshremote seals and opens itself with the same purpose);
+//   - oauth_credential.sealed: SealPurposeOAuthCredential, bound to the
+//     provider's id and the track (OAuthCredentialBinding,
+//     oauth_credential.go).
 const (
 	SealPurposeProviderKey = "provider.api_key"
 	SealPurposeKV          = "kv"
@@ -135,8 +138,16 @@ func sealedPrefixArgs() []any {
 }
 
 // sealedKVKeys are the kv rows kept sealed: the Colab credential
-// (colab.KVCredential: a refresh_token and a client_secret).
-var sealedKVKeys = []string{"colab.credential"}
+// (colab.KVCredential: a refresh_token and a client_secret) and the client
+// id the official ChatGPT sign-in registered for this installation
+// (subauth.KVSIWCClientID, oai-step2: not a credential, but tied to the
+// installation and never logged; a backup, an export or the copy before an
+// upgrade removes it like the credentials, and the next sign-in registers
+// again). Everything else follows from this list: SealSecrets, the
+// inspections, InspectFile and SnapshotWithoutSecrets, and ScrubSecrets /
+// ScrubSecretsFile through their callers (cmd, relocate's secretKVKeys),
+// which pass SealedKVKeys.
+var sealedKVKeys = []string{"colab.credential", "chatgpt.siwc.client_id"}
 
 // SealedKVKeys lists the kv keys whose values the Store keeps sealed.
 func SealedKVKeys() []string { return slices.Clone(sealedKVKeys) }
@@ -328,6 +339,71 @@ type SecretPlainInspector interface {
 	UnsealedSecrets(ctx context.Context) (providers, kv []string, err error)
 }
 
+// UnreadableSecrets and UnsealedSecrets list API keys and kv rows only: a
+// provider id in their lists means its API key. The OAuth credentials
+// (oauth_credential.go) have their own two lists, so a sign-in provider is
+// never reported as a key to enter again.
+
+// UnreadableOAuthCredentials lists the provider ids whose stored OAuth
+// credential no key opens for its provider and track (the data directory
+// came from another computer or account, there is no data key, or the value
+// was moved, damaged or is in the unbound format: see openOAuth), ordered
+// by id. GetOAuthCredential returns secrets.ErrUndecryptable for each: the
+// user signs in again.
+func (s *sqlStore) UnreadableOAuthCredentials(ctx context.Context) ([]string, error) {
+	var out []string
+	err := s.scanOAuthRows(ctx, `WHERE `+sealedPrefixSQL("sealed"), func(id, track, v string) {
+		if _, bad, _ := openOAuth(id, track, v); bad {
+			out = append(out, id)
+		}
+	}, sealedPrefixArgs()...)
+	return out, err
+}
+
+// UnsealedOAuthCredentials lists the provider ids whose OAuth credential is
+// stored in the clear (written while there was no data key; sealed at the
+// next start that has one), ordered by id.
+func (s *sqlStore) UnsealedOAuthCredentials(ctx context.Context) ([]string, error) {
+	var out []string
+	err := s.scanOAuthRows(ctx, `WHERE sealed <> '' AND NOT `+sealedPrefixSQL("sealed"), func(id, _, _ string) {
+		out = append(out, id)
+	}, sealedPrefixArgs()...)
+	return out, err
+}
+
+// scanOAuthRows calls fn with provider_id, track and sealed of the
+// oauth_credential rows that match where, ordered by provider_id.
+func (s *sqlStore) scanOAuthRows(ctx context.Context, where string, fn func(id, track, v string), args ...any) error {
+	rows, err := s.q.QueryContext(ctx, `SELECT provider_id, track, sealed FROM oauth_credential `+where+` ORDER BY provider_id`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, track, v string
+		if err := rows.Scan(&id, &track, &v); err != nil {
+			return err
+		}
+		fn(id, track, v)
+	}
+	return rows.Err()
+}
+
+// OAuthSecretInspector is the optional Store method UnreadableOAuthCredentials.
+type OAuthSecretInspector interface {
+	UnreadableOAuthCredentials(ctx context.Context) ([]string, error)
+}
+
+// OAuthSecretPlainInspector is the optional Store method UnsealedOAuthCredentials.
+type OAuthSecretPlainInspector interface {
+	UnsealedOAuthCredentials(ctx context.Context) ([]string, error)
+}
+
+var (
+	_ OAuthSecretInspector      = (*sqlStore)(nil)
+	_ OAuthSecretPlainInspector = (*sqlStore)(nil)
+)
+
 // SealResult counts what SealSecrets changed.
 type SealResult struct {
 	Sealed int // plain values sealed
@@ -353,25 +429,28 @@ type sealUpdate struct {
 }
 
 // SealSecrets brings the stored credentials of the database d to the
-// current data key (provider.api_key, the sealedKVKeys rows, and any other
-// kv row whose owner sealed it, such as ssh-mvp's private keys, which are
-// only sealed again): plain values are sealed, values only an earlier key
-// (secrets.SetFallbackKeys, or one of extraKeys: an imported data
-// directory's key) opens are sealed again, and enc:v1: values (3.2.0, no
-// binding) are sealed again bound to the row they are in (sec3 L3); every
+// current data key (provider.api_key, the sealedKVKeys rows, any other kv
+// row whose owner sealed it, such as ssh-mvp's private keys, which are only
+// sealed again, and oauth_credential.sealed): plain values are sealed,
+// values only an earlier key (secrets.SetFallbackKeys, or one of extraKeys:
+// an imported data directory's key) opens are sealed again, and enc:v1:
+// values (3.2.0, no binding) are sealed again bound to the row they are in
+// (sec3 L3; in oauth_credential, which never held one, such a value counts
+// as unreadable: see openOAuth); every
 // value it writes is bound (secrets.SealFor). The rewrite runs on the secure
 // path (secure_delete, VACUUM, TRUNCATE checkpoint), so neither the plain
 // values nor the old ciphertexts stay in free pages or the WAL. Nothing is
 // written when everything is sealed already (every start but the first),
 // nor without a data key. Values no key opens are left as they are and
-// counted. A database without the provider or kv table is fine.
+// counted. A database without the provider, kv or oauth_credential table
+// is fine.
 func SealSecrets(ctx context.Context, d *sql.DB, extraKeys ...[]byte) (SealResult, error) {
 	var res SealResult
 	if !secrets.HasKey() {
 		return res, finishPendingScrub(ctx, d, &res)
 	}
 	tables := map[string]bool{}
-	rows, err := d.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('provider', 'kv')`)
+	rows, err := d.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('provider', 'kv', 'oauth_credential')`)
 	if err != nil {
 		return res, err
 	}
@@ -521,6 +600,38 @@ func SealSecrets(ctx context.Context, d *sql.DB, extraKeys ...[]byte) (SealResul
 			key := k
 			if err := plan(kv[k], SealPurposeKV, k, func(v string) sealUpdate {
 				return sealUpdate{`UPDATE kv SET value = ? WHERE key = ?`, []any{v, key}}
+			}); err != nil {
+				return res, err
+			}
+		}
+	}
+	if tables["oauth_credential"] {
+		rows, err := d.QueryContext(ctx, `SELECT provider_id, track, sealed FROM oauth_credential WHERE sealed <> '' ORDER BY provider_id`)
+		if err != nil {
+			return res, err
+		}
+		type row struct{ id, track, v string }
+		var list []row
+		for rows.Next() {
+			var r row
+			if err := rows.Scan(&r.id, &r.track, &r.v); err != nil {
+				rows.Close()
+				return res, err
+			}
+			list = append(list, r)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return res, err
+		}
+		for _, r := range list {
+			if secrets.IsSealed(r.v) && !secrets.IsBound(r.v) {
+				res.Unreadable++ // never written unbound (openOAuth); left as it is
+				continue
+			}
+			id := r.id
+			if err := plan(r.v, SealPurposeOAuthCredential, OAuthCredentialBinding(r.id, r.track), func(v string) sealUpdate {
+				return sealUpdate{`UPDATE oauth_credential SET sealed = ? WHERE provider_id = ?`, []any{v, id}}
 			}); err != nil {
 				return res, err
 			}

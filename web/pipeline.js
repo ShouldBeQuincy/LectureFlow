@@ -30,6 +30,13 @@
 // Lecture.stream): while it runs the prep segment carries a small play mark,
 // and prep's card has a "播放文件" line (generating n%, ready, failed…),
 // updated in place by setProgress('stream', p).
+// oai-step5: a stage that waits for its subscription provider (queued with
+// waiting_for plan_limit…, provider_auth, or with the provider's waiting
+// error) is waiting, not failed: its card says the waiting reason and the
+// provider's words for it (no "上次错误", no copy of an error), and offers
+// the wait's actions — 管理用量, 现在重试 (not while paid overage would be
+// spent), 重新登录 (the provider's row on the settings page) — before the
+// stage's own (provider_usage.js).
 
 import { h, toast, confirmDialog, copyText, everySecond, stopEverySecond } from './dom.js';
 import { icon } from './icons.js';
@@ -37,6 +44,7 @@ import * as U from './util.js';
 import { t } from './i18n.js';
 import * as C from './settings_colab.js';
 import { api } from './api.js';
+import * as PU from './provider_usage.js';
 
 let cardSeq = 0;
 
@@ -132,7 +140,12 @@ export function pipelineBar(stages, opts) {
     if (wrap && wrap.refresh) wrap.refresh();
     return true;
   };
-  if (opts.lecture) watchBar(opts.lecture, bar);
+  if (opts.lecture) {
+    watchBar(opts.lecture, bar);
+    // C214: whether its asr stage waits for Colab's reCAPTCHA, for the
+    // resource panel and the workbench (settings_colab.js)
+    C.noteCaptchaStage(opts.lecture, stages.find((s) => s.stage === 'asr'));
+  }
   return bar;
 }
 
@@ -288,8 +301,11 @@ export function mergeEventStats(st, ev) {
 // mergeJobEvent(JobEvent) (app.js, before the view's own handler): a lecture
 // job event that carries statistics updates the stage of every bar drawn for
 // that lecture and redraws its card, without reading the lecture again.
-// Events without them change nothing here.
+// Events without them change nothing here, but for C214: every asr event
+// tells whether the lecture waits for Colab's reCAPTCHA (settings_colab.js;
+// also for lectures no bar shows: the resource panel says it on any page).
 export function mergeJobEvent(ev) {
+  C.noteCaptchaEvent(ev);
   if (!ev || ev.scope !== 'lecture' || !(ev.stats || ev.llm || ev.last_activity_at)) return;
   const set = liveBars.get(ev.scope_id);
   if (!set) return;
@@ -391,7 +407,8 @@ function segment(st, i, n, opts) {
     card.append(cardBody(st, opts));
     // Tab reads why the stage failed or waits (R19): the segment is described
     // by the card's error line and waiting line, not by the whole card
-    errLine = card.querySelector('.card-errmsg') || card.querySelector('.card-errtext');
+    // (oai-step5: a stage waiting for its provider, by the provider's words)
+    errLine = card.querySelector('.card-errmsg') || card.querySelector('.card-errtext') || card.querySelector('.card-waitwhy');
     if (errLine) errLine.setAttribute('id', `${cardId}-err`);
     // with its label ("错误", "警告", "上次错误", R21): a queued stage's last
     // error is not heard as a failure now
@@ -442,6 +459,7 @@ function segment(st, i, n, opts) {
         if (!f || f.status !== st.status) return; // a status change reloads the view anyway
         // the progress stays the job events' (newer than a stats flush)
         Object.assign(st, { stats: f.stats, waiting_for: f.waiting_for, started_at: f.started_at, llm: f.llm, last_activity_at: f.last_activity_at });
+        C.noteCaptchaStage(opts.lecture, st); // C214 (asr only)
         wrap.refresh();
       });
   };
@@ -609,6 +627,10 @@ function cardBody(st, opts) {
   // the lines that change while the stage runs or waits are redrawn in place
   // (refreshCard, 3.2.0); a queued stage's waiting reason may appear later
   if (st.waiting_for || st.status === 'queued') rows.push(liveLine(t('common.pipe.k_wait'), U.stageWaitingText(st, sys, res), 'card-wait'));
+  // oai-step5: the provider's words for why it waits (its waiting error), as
+  // the reason, not as an error
+  const waitWhy = providerWaitWhy(st);
+  if (waitWhy) rows.push(h('p', { class: 'card-note card-note-wait card-waitwhy' }, waitWhy));
   // SPEC-v3 V14.5: the remote steps of a Colab (or SSH) run, live (3.2.0)
   const rs = remoteNow(st, opts);
   if (st.status === 'running') rows.push(h('div', { class: 'card-remote', style: { display: 'contents' } }, ...(rs ? remoteSteps(rs, sys, res) : [])));
@@ -640,7 +662,7 @@ function cardBody(st, opts) {
   rows.push(h('div', { class: 'card-attempt-tokens', style: { display: 'contents' } }, ...attemptTokenRows(st)));
   // asr (SPEC-v2 I6): "device · model · precision · language"; an LLM
   // snapshot with its output limit and "临时指定" (v3.2.x P1-b)
-  if (st.model && st.model.label) rows.push(kv(st.stage === 'asr' ? t('common.pipe.k_device') : t('common.pipe.k_model'), modelValue(st.model)));
+  if (st.model && st.model.label) rows.push(kv(st.stage === 'asr' ? t('common.pipe.k_device') : t('common.pipe.k_model'), modelValue(st.model, (res && res.providers) || [])));
   // v3.2.x P1-b: the translations come from more than one model
   const mixed = mixedModelsNote(st);
   if (mixed) rows.push(mixed);
@@ -666,7 +688,7 @@ function cardBody(st, opts) {
   // T24 S3: where in Settings a failure's way out is (the providers the
   // view read tell a model the provider no longer lists; opts.providers)
   const fix = U.isFinalFailure(st) ? U.settingsFix(st, opts.providers ? opts.providers() : null) : null;
-  if (st.error) {
+  if (st.error && !waitWhy) {
     const warn = U.hasWarning(st);
     const coded = st.error_info || (warn && st.warning_info) ? U.stageErrorText(st) : '';
     const label = st.status === 'failed' ? t('common.pipe.k_error') : warn ? t('common.pipe.k_warning') : t('common.pipe.k_last_error');
@@ -732,8 +754,42 @@ function cardBody(st, opts) {
   const go = fix ? settingsLink(fix, `${opts.key}:act:${st.stage}:settings`, settingsFirst) : null;
   const items = opts.onAction ? actions : [];
   if (go) settingsFirst ? items.unshift(go) : items.push(go);
+  // oai-step5: the actions of its provider's wait, first
+  if (opts.onAction) items.unshift(...providerWaitActions(st, opts));
   if (items.length) rows.push(h('div', { class: 'card-actions' }, items));
   return h('div', { class: 'seg-card-body' }, rows);
+}
+
+// ---- a stage waiting for its subscription provider (oai-step5) ----
+
+/**
+ * The provider's words for why a queued stage waits (its waiting error,
+ * U.PROVIDER_WAIT_CODES: the usage limit, the sign-in), shown as the
+ * waiting reason; '' for any other stage.
+ */
+export function providerWaitWhy(st) {
+  if (!st || st.status !== 'queued' || !st.error_info || !U.PROVIDER_WAIT_CODES.has(st.error_info.code)) return '';
+  return U.stageErrorText(st);
+}
+
+/**
+ * The provider a stage's snapshot names, as its view when the views know it
+ * (provider_usage.js; its manage_usage_url), else {id, name} from the
+ * snapshot; null without one.
+ */
+export function stageProvider(st) {
+  const m = st && st.model;
+  if (!m || !m.provider_id) return null;
+  return PU.providerView(m.provider_id) || { id: m.provider_id, name: m.provider_name || '' };
+}
+
+// The controls of a stage's provider wait (PU.providerWaitActions): only
+// while it waits (waiting_for plan_limit…, provider_auth).
+function providerWaitActions(st, opts) {
+  if (!st || st.status !== 'queued' || !U.isProviderWait(st.waiting_for)) return [];
+  const provider = stageProvider(st);
+  if (!provider) return [];
+  return PU.providerWaitActions({ waiting_for: st.waiting_for }, { provider, fkey: `${opts.key}:pw:${st.stage}`, fnext: [`${opts.key}:seg:${st.stage}`, ...(opts.fnext || [])] });
 }
 
 // The server's text of a stage's error or warning (st.error): shown as it
@@ -950,9 +1006,9 @@ export function attemptTokenRows(st) {
 
 // The model line's value: the snapshot's label, its output limit when one
 // was set, and "临时指定" for a model named by hand for one retry.
-function modelValue(m) {
+function modelValue(m, providers = []) {
   const mt = m.params && m.params.max_tokens;
-  const label = mt ? U.modelLabel(m) + ' · ' + maxTokensText(mt) : U.modelLabel(m);
+  const label = mt ? U.modelLabel(m, providers) + ' · ' + maxTokensText(mt) : U.modelLabel(m, providers);
   if (m.source !== 'manual') return label;
   return [label, ' ', h('span', { class: 'chip chip-quiet card-manual' }, t('common.pipe.manual_tag'))];
 }
@@ -1150,7 +1206,7 @@ export function remoteSteps(rs, sys, res) {
   const items = steps.map((s, i) => {
     const state = at < 0 ? 'todo' : i < at ? 'done' : i === at ? 'now' : 'todo';
     let detail = '';
-    if (i === at && rs.waiting_for) detail = U.waitingForText(rs.waiting_for, sys, res);
+    if (i === at && rs.waiting_for) detail = U.stageWaitingText(rs, sys, res);
     else if (i === at && rs.stage && rs.stage !== 'transcribe' && s === 'remote_transcribe') detail = C.stageName(rs.stage);
     return h(
       'li',

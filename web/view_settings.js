@@ -28,6 +28,13 @@
 // awareness is retired and its switch hidden (the value is sent back as it is).
 // ext-step1: the Transcription block starts with "转写方式" (local / only Colab,
 // settings_asrmode.js; saved at once through PUT /api/asr-mode).
+// oai-step5: providers that sign in instead of taking a key (the ChatGPT
+// plan, the experimental Codex Compatibility, the Claude subscription):
+// their rows (provider_sub.js signInBlock, provider_usage.js usage cells and
+// wait line), the dialog's "family → option" and the roles by each
+// provider's capabilities (temperature and output limit greyed out and not
+// sent where not taken, the reasoning effort per model). API-key providers
+// look and work as before.
 
 import { api } from './api.js';
 import { h, clear, btn, iconBtn, skeleton, errorBlock, preserveFocus, openDialog, confirmDialog, toast } from './dom.js';
@@ -35,7 +42,7 @@ import { icon } from './icons.js';
 import { bindContextMenu, menuButton } from './menu.js';
 import * as U from './util.js';
 import { t, has, getLocale, PSEUDO } from './i18n.js';
-import { tariffEditor, tariffSummary, tariffTag, hasPeaks, dateRanges, rangeText, openHolidaysEditor } from './tariff_ui.js';
+import { tariffEditor, tariffSummary, tariffTag, tariffTagText, hasPeaks, dateRanges, rangeText, openHolidaysEditor } from './tariff_ui.js';
 import { titleLang, setTitleLang, TITLE_LANGS } from './calendar_ui.js';
 import { localeChoices, chooseLocale, chooseZhDisplay, langAttr, hasCatalog, fallbackName } from './language.js';
 import { ZH_MODES, zh, zhLang, zhSetting, zhWanted, zhFailed } from './zh_display.js';
@@ -63,14 +70,40 @@ import {
   MIN_IDLE_TIMEOUT_S,
   MAX_IDLE_TIMEOUT_S,
   thinkingFloorsAtLow,
+  DEEPSEEK_BASE_URL,
+  providerFamilyOf,
+  markFamilyOf,
+  capsOf,
+  signsIn,
+  catalogOf,
+  catalogEntry,
+  catalogLabel,
+  effortToSend,
+  fastResponseInfo,
+  riskOf,
+  sortRiskModels,
+  firstOrdinaryModel,
   defaultBatch,
 } from './provider_rules.js';
 import { openExternal, obApi, setErrorHandler as setObErrorHandler, errorHandler as obErrorHandler } from './onboarding_api.js';
 import { providersStep } from './onboarding_providers.js';
 import { createLimitsHint, limitsBanner } from './provider_limits.js';
 import { serverKind, parseMaxTokens } from './retry_model.js';
+// oai-step5: the subscription providers (sign-in types)
+import { subApi, typeIcon, familyOptions, familyTypeOptions, typeOption, typeLabel, typeBadge, badgeChip, authBlock, signInChanged, signInProvider, stopSignIns, pruneSignIns, clearSignInErrors, capHint, revokeNote, effortLabel, effortDefaultLabel } from './provider_sub.js';
+import { openaiFamily, codexRiskDialog, revokeUnconfirmed } from './provider_openai.js';
+// ccli-step4: the Claude Code CLI (claude_cli, cli_login); importing it
+// registers its type option, icon and sign-in block (provider_sub.js)
+import { anthropicFamily, cliProviderFields, cliRoleHelp, cliUsageCells, cliWaitLine, settingsCatalog, settingsEfforts, settingsLimits } from './provider_anthropic.js';
+// (a namespace: its later exports, noteProvidersChanged, are used where
+// present)
+import * as usage from './provider_usage.js';
+import { confirmRiskModel } from './model_risk.js';
+import { settingsPlanAccounts } from './provider_codex_account.js';
 
-const typeName = (type) => (has(`settings.provider.type.${type}`) ? t(`settings.provider.type.${type}`) : type);
+// oai-step5: a sign-in type has no settings.provider.type.* text; the name
+// its family module registered (provider_sub.js typeLabel)
+const typeName = (type) => (has(`settings.provider.type.${type}`) ? t(`settings.provider.type.${type}`) : typeLabel(type) || type);
 const roleHint = (role) => (has(`settings.role_hint.${role}`) ? t(`settings.role_hint.${role}`) : '');
 // Roles that may stay unconfigured (v2 G2: without a janitor the glossary
 // is tidied by the common-word rule; v2 P7/P13: without chapters or
@@ -213,8 +246,16 @@ function plainHTTPFar(baseURL) {
 }
 
 function needsKey(p) {
+  // oai-step5: a sign-in type has no key (its view carries capabilities)
+  if (p.capabilities && signsIn(p.capabilities)) return false;
   // cred-enc: a saved key this computer cannot decrypt needs entering again
   return p.key_unreadable || (!p.key_hint && !isLocal(p.base_url));
+}
+
+// oai-step5: a sign-in provider a role uses that cannot run now: not
+// signed in, or its sign-in cannot be used (the server's auth state)
+function needsSignIn(p) {
+  return !!(p.capabilities && signsIn(p.capabilities)) && !!p.auth && p.auth.state !== 'signed_in';
 }
 
 function reducedMotion() {
@@ -236,7 +277,40 @@ export function mountSettings(root, ctx, route) {
   // shown under its field
   const rowErrorFields = {};
   const fieldErrors = {};
+  const cliHelpOpen = new Set(); // expanded CLI help, local to this settings view
   const batchOpen = new Set(); // roles whose folded batch field is open (kept across re-renders)
+  // A non-default role opens its advanced fields the first time it is
+  // drawn, but that is a prompt rather than a lock. Keep an explicit user
+  // choice for this page session so closing it survives a background redraw
+  // without turning the automatic opening into a stored browser preference.
+  const roleAdvancedOpen = new Map();
+  const foldKey = (name) => `settings.fold.${name}`;
+  function foldOpen(name, fallback = false) {
+    try { const saved = localStorage.getItem(foldKey(name)); return saved === null ? fallback : saved === '1'; }
+    catch { return fallback; }
+  }
+  function rememberFold(name, open) {
+    try { localStorage.setItem(foldKey(name), open ? '1' : '0'); } catch { /* private browsing: use the default */ }
+  }
+  const noticeFolds = new Map(); // price and usage disclosures never persist a closed state
+  // Route and index jumps may open a fold only to reach their target. Mark
+  // that toggle so it does not become a saved browser preference.
+  function openForNavigation(box) {
+    if (!box || box.open) return;
+    box.dataset.navigationOpen = '1';
+    box.open = true;
+  }
+  function navigationToggle(e) {
+    if (e.target.dataset.navigationOpen !== '1') return false;
+    delete e.target.dataset.navigationOpen;
+    return true;
+  }
+  function closeHintOnEscape(e) {
+    if (e.key !== 'Escape' || !e.currentTarget?.open) return;
+    e.currentTarget.open = false;
+    e.currentTarget.querySelector('summary')?.focus();
+    e.stopPropagation();
+  }
   const manualRoles = new Set(); // roles whose model is typed by hand
   // the device list (asr_devices.js); its requests return device views that
   // replace data.devices
@@ -263,10 +337,38 @@ export function mountSettings(root, ctx, route) {
   let presetOpen = false; // "add from a preset" is open
   const foots = {};
   let balanceKey = '';
+  const planAccounts = settingsPlanAccounts(async (id) => {
+    const [, r] = await Promise.all([load(), api.resources()]);
+    return r?.providers?.find((p) => p.id === id)?.plan_usage || null;
+  }, loadSoon);
+  let subKey = ''; // oai-step5: subSig() as the providers block was drawn
+  // oai-step5: the capabilities of every provider type (GET
+  // /api/provider-types; an API-key type's view does not carry them), null
+  // until known (an older back end has none: the page works as before)
+  let ptypes = null;
+  let ptypesLoading = null;
+  function loadTypes() {
+    if (ptypes || ptypesLoading) return ptypesLoading;
+    ptypesLoading = subApi
+      .providerTypes()
+      .then((v) => {
+        if (alive && v && typeof v === 'object' && !Array.isArray(v)) ptypes = v;
+        return ptypes;
+      })
+      .catch(() => null)
+      .finally(() => {
+        ptypesLoading = null;
+      });
+    return ptypesLoading;
+  }
 
   const el = h('div', { class: 'page page-settings' });
   const alerts = h('div', { class: 'set-alerts' });
   const toc = h('nav', { class: 'set-toc', 'aria-label': t('settings.toc_label') });
+  const tocOffset = () => {
+    if (!el.style?.setProperty || !toc.getBoundingClientRect) return;
+    el.style.setProperty('--set-toc-offset', `${Math.ceil(toc.getBoundingClientRect().height + 24)}px`);
+  };
   const shells = {};
   for (const b of BLOCKS) {
     shells[b[0]] = h('section', { class: 'card set-card', id: `set-${b[0]}`, 'aria-label': blockTitle(b) });
@@ -281,6 +383,9 @@ export function mountSettings(root, ctx, route) {
     h('div', { class: 'set-layout' }, toc, h('div', { class: 'set-main' }, BLOCKS.map(([name]) => shells[name]))),
   );
   root.append(el);
+  const tocObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(tocOffset) : null;
+  if (tocObserver) tocObserver.observe(toc);
+  tocOffset();
 
   // SPEC-v3 V11: the App and About sections render from their own requests
   const sectionUI = (name) => ({ head, formRow, switchBtn, segmented, rerender: () => renderBlock(name) });
@@ -334,6 +439,9 @@ export function mountSettings(root, ctx, route) {
     const key = JSON.stringify(s);
     data = s;
     pruneDrafts();
+    // Follow only the sign-ins that still exist and can be used here.
+    pruneSignIns((s.providers || []).filter((p) => !usage.needsRiskAck(p)).map((p) => p.id));
+    planAccounts.sync(s.providers || []);
     if (key === dataKey) return;
     const prevDev = devKey;
     const prevRest = restKey;
@@ -374,9 +482,10 @@ export function mountSettings(root, ctx, route) {
       jumpProvider(r.device);
       return;
     }
-    jump(r.section);
+    const target = r.device ? shells[r.section].querySelector(`[data-fkey="${CSS.escape(`set:dev:${r.device}:test`)}"]`) : null;
+    jump(r.section, target);
     if (r.device) {
-      const b = shells[r.section].querySelector(`[data-fkey="${CSS.escape(`set:dev:${r.device}:test`)}"]`);
+      const b = target;
       if (b) {
         b.focus({ preventScroll: true });
         const row = b.closest('.dev-row');
@@ -456,7 +565,17 @@ export function mountSettings(root, ctx, route) {
       // default (batch, translate only: defaultBatch, 10 for Claude on Anthropic, else 1)
       max_tokens: r.max_tokens != null ? String(r.max_tokens) : '',
       batch: r.batch != null ? String(r.batch) : '',
+      // oai-step5: the reasoning effort of a provider that takes one per
+      // model ("" = the model's default)
+      effort: typeof r.effort === 'string' ? r.effort : '',
+      fast_response: r.fast_response === true,
     };
+  }
+  // oai-step5: the provider of a role value and its capabilities
+  const roleCaps = (v) => capsOf(providerOf(v.provider_id), ptypes);
+  // the effort a role value means: only on a provider that takes one per model
+  function effortOf(v) {
+    return roleCaps(v).effort === 'per_model' ? String(v.effort || '').trim() : '';
   }
   function roleVal(r) {
     return drafts.roles[r.role] || serverRole(r);
@@ -472,10 +591,12 @@ export function mountSettings(root, ctx, route) {
       a.provider_id === b.provider_id &&
       a.model.trim() === b.model.trim() &&
       num(a.temperature) === num(b.temperature) &&
-      num(a.window) === num(b.window) &&
+      sameOpt(a.window, b.window) &&
       thinkingOf(a) === thinkingOf(b) &&
       sameOpt(a.max_tokens, b.max_tokens) &&
-      sameOpt(a.batch, b.batch)
+      sameOpt(a.batch, b.batch) &&
+      effortOf(a) === effortOf(b) &&
+      !!a.fast_response === !!b.fast_response
     );
   }
   // The thinking level a role value means: off on a provider without
@@ -527,19 +648,29 @@ export function mountSettings(root, ctx, route) {
       keep_original_media: g.keep_original_media,
       notifications: g.notifications,
       daily_budget: String(g.daily_budget),
+      daily_budgets: Object.fromEntries(Object.entries(U.currencyBudgets(g)).map(([c, v]) => [c, String(v)])),
+      daily_budgets_confirmed: !!g.daily_budgets_confirmed,
       // v3.2.x: absent = on; absent idle timeout = the default ("" here)
       auto_chapters: g.auto_chapters !== false,
       llm_idle_timeout_s: g.llm_idle_timeout_s != null ? String(g.llm_idle_timeout_s) : '',
     };
   }
   function generalVal() {
-    return drafts.general || serverGeneral();
+    const saved = serverGeneral();
+    if (!drafts.general) return saved;
+    return {
+      ...drafts.general,
+      daily_budget: saved.daily_budget,
+      daily_budgets_confirmed: saved.daily_budgets_confirmed,
+      daily_budgets: { ...saved.daily_budgets, ...drafts.general.budgetEdits },
+    };
   }
   function sameGeneral(a, b) {
     return (
       a.keep_original_media === b.keep_original_media &&
       a.notifications === b.notifications &&
       num(a.daily_budget) === num(b.daily_budget) &&
+      JSON.stringify(a.daily_budgets) === JSON.stringify(b.daily_budgets) &&
       a.auto_chapters === b.auto_chapters &&
       sameOpt(a.llm_idle_timeout_s, b.llm_idle_timeout_s)
     );
@@ -549,7 +680,7 @@ export function mountSettings(root, ctx, route) {
     if (!data) return false;
     if (block === 'roles') return data.roles.some(roleDirty);
     if (block === 'asr') return !!drafts.asr && !sameASR(drafts.asr, serverASR());
-    if (block === 'general') return !!drafts.general && !sameGeneral(drafts.general, serverGeneral());
+    if (block === 'general') return !!drafts.general && !sameGeneral(generalVal(), serverGeneral());
     return false;
   }
   const anyDirty = () => ['roles', 'asr', 'general'].some(dirty);
@@ -560,7 +691,7 @@ export function mountSettings(root, ctx, route) {
     for (const r of data.roles) if (drafts.roles[r.role] && !roleDirty(r)) delete drafts.roles[r.role];
     for (const role of Object.keys(drafts.roles)) if (!data.roles.some((r) => r.role === role)) delete drafts.roles[role];
     if (drafts.asr && sameASR(drafts.asr, serverASR())) drafts.asr = null;
-    if (drafts.general && sameGeneral(drafts.general, serverGeneral())) drafts.general = null;
+    if (drafts.general && sameGeneral(generalVal(), serverGeneral())) drafts.general = null;
   }
 
   function setRoleDraft(r, patch, rerender = false) {
@@ -579,7 +710,25 @@ export function mountSettings(root, ctx, route) {
     if (row && r.role === 'translate') syncBatch(row, r);
     if (row) syncMaxTokens(row, r);
     if (row) syncThinkFloor(row, r);
+    // after the field checks above: they decide whether the row's error stays
+    if (row) syncRoleAdvancedAttention(row, r);
     syncFoot('roles');
+  }
+
+  // Most role fields update in place to keep the caret/focus. Their folded
+  // container must nevertheless react at once: an edit opens it and marks
+  // the summary, while reverting the edit removes the mark without a redraw.
+  function syncRoleAdvancedAttention(row, r) {
+    const dirty = roleDirty(r);
+    // the row keeps its error mark while the value is still invalid
+    // (syncBatch / syncMaxTokens remove it once it is valid)
+    const error = row.classList.contains('is-error');
+    const fold = row.querySelector('details.rl-advanced');
+    if (!fold) return;
+    const state = fold.querySelector('.rl-advanced-state');
+    const marks = [dirty ? t('settings.unsaved') : null, error ? t('settings.toc.err') : null].filter(Boolean).join(' · ');
+    if (state) state.textContent = marks ? ` · ${marks}` : '';
+    if ((dirty || error) && !fold.open) fold.open = true;
   }
   // v3.2.x: claude-opus-5-5 (and the Fable and Mythos families, W4c) cannot
   // switch thinking off; "off" runs at the lowest level (effort low). The
@@ -714,6 +863,14 @@ export function mountSettings(root, ctx, route) {
     if (rerender) renderBlock('asr');
     else syncFoot('asr');
   }
+  function setBudgetDraft(currency, value) {
+    const budgetEdits = { ...drafts.general?.budgetEdits };
+    const saved = Number(budgetAmount(serverGeneral(), currency));
+    if (num(value) === saved) delete budgetEdits[currency];
+    else budgetEdits[currency] = value;
+    setGeneralDraft({ budgetEdits, daily_budgets: { ...serverGeneral().daily_budgets, ...budgetEdits } });
+  }
+
   function setGeneralDraft(patch, rerender = false) {
     const next = { ...generalVal(), ...patch };
     drafts.general = sameGeneral(next, serverGeneral()) ? null : next;
@@ -784,9 +941,30 @@ export function mountSettings(root, ctx, route) {
       else if (name === 'kinds') kindsBlock(shell);
       else generalBlock(shell);
     });
+    if (['kinds', 'holidays'].includes(name) && data) foldSection(shell, name);
     if (name !== 'providers') syncFoot(name);
     if (name === 'roles' || name === 'providers') renderAlerts();
     renderToc();
+  }
+
+  function foldSection(shell, name) {
+    const body = [...shell.children].find((child) => child.classList.contains('card-bd'));
+    if (!body) return;
+    const force = name === 'holidays' && (!!holError || !hol || !!body.querySelector('.hol-missing'));
+    const title = blockTitle(BLOCKS.find((b) => b[0] === name));
+    const missing = body.querySelector('.hol-missing')?.textContent?.trim();
+    const kindRows = [...body.querySelectorAll('.kind-row')].filter((row) => !row.classList.contains('kind-head'));
+    const summary = name === 'holidays'
+      ? `${title} · ${holError || missing || (hol ? Object.keys(hol.years || {}).sort().join(', ') : t('settings.holidays.load_failed')) || '—'}`
+      : `${title} · ${t('settings.kinds.summary', { n: kindRows.length, custom: kindRows.filter((row) => !row.classList.contains('is-builtin')).length })}`;
+    const details = h('details', { class: 'set-section-fold', open: force || (name === 'holidays' ? noticeFolds.get(name) : foldOpen(name)) || undefined, dataset: { fold: name }, ontoggle: (e) => {
+      if (!e.target.isConnected) return;
+      if (navigationToggle(e)) return;
+      if (force && !e.target.open) { e.target.open = true; return; }
+      if (!force && name === 'holidays') noticeFolds.set(name, e.target.open);
+      else if (!force) rememberFold(name, e.target.open);
+    } }, h('summary', null, summary), body);
+    shell.append(details);
   }
 
   function head(ic, title, extra, tools) {
@@ -871,6 +1049,22 @@ export function mountSettings(root, ctx, route) {
         ),
       );
     }
+    // oai-step5: a sign-in provider a role uses that cannot run now
+    const inUse = data.providers.filter((p) => p.used_by_roles.length);
+    const unconfirmed = inUse.find((p) => usage.needsRiskAck(p));
+    if (unconfirmed) alerts.append(h('div', { class: 'banner banner-warn set-banner' }, icon('lock', { size: 16 }), h('span', { class: 'set-banner-text' }, unconfirmed.name, ' · ', t('provider.sub.locked')), btn(t('provider.openai.codex.reack'), { size: 'sm', onclick: () => editSub(unconfirmed), fkey: 'set:alert:reack' })));
+    const unsigned = inUse.filter((p) => needsSignIn(p) && !usage.needsRiskAck(p));
+    if (unsigned.length) {
+      alerts.append(
+        h(
+          'div',
+          { class: 'banner banner-warn set-banner' },
+          icon('log-in', { size: 16 }),
+          h('span', { class: 'set-banner-text' }, t('provider.sub.alert_sign_in', { names: U.listJoin(unsigned.map((p) => quote(p.name))) })),
+          btn(t('provider.sub.alert_show'), { size: 'sm', onclick: () => jumpProvider(unsigned[0].id), fkey: 'set:alert:sign_in' }),
+        ),
+      );
+    }
   }
 
   // Rebuilt only when the highlight or a marker changed (it is called on
@@ -881,7 +1075,7 @@ export function mountSettings(root, ctx, route) {
     const marks = blocks.map(([name]) => {
       if (dirty(name)) return 'dirty';
       if (data && name === 'roles' && data.roles.some(roleBroken)) return 'err';
-      if (data && name === 'providers' && data.providers.some((p) => needsKey(p) && p.used_by_roles.length)) return 'warn';
+      if (data && name === 'providers' && data.providers.some((p) => (needsKey(p) || needsSignIn(p)) && p.used_by_roles.length)) return 'warn';
       return '';
     });
     const key = JSON.stringify([current, marks]);
@@ -916,10 +1110,20 @@ export function mountSettings(root, ctx, route) {
     });
   }
 
-  function jump(name) {
+  function jump(name, target = null) {
     const shell = shells[name];
     current = name;
     renderToc();
+    if (target && shell.contains(target)) {
+      const ancestors = [];
+      for (let p = target.parentElement; p && p !== shell; p = p.parentElement) if (p.matches?.('details[data-fold]')) ancestors.push(p);
+      ancestors.reverse().forEach(openForNavigation);
+    } else {
+      // A section jump opens only its section-level fold, never every role or
+      // provider disclosure nested inside the section.
+      [...shell.children].filter((child) => child.matches?.('details[data-fold]')).forEach(openForNavigation);
+    }
+    tocOffset();
     shell.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' });
     const title = shell.querySelector('.card-title');
     if (title) title.focus({ preventScroll: true });
@@ -1069,7 +1273,7 @@ export function mountSettings(root, ctx, route) {
               // R75 M2: nothing that could change (no key yet, or the roles
               // already use these): said, and no confirmation to nothing
               if (!ch.rows.length) {
-                toast(t(ch.missing.length ? 'settings.provider.preset_roles_nokey' : 'settings.provider.preset_roles_same'), 'info');
+                toast(t(ch.noModel ? 'settings.provider.preset_roles_no_model' : ch.missing.length ? 'settings.provider.preset_roles_nokey' : 'settings.provider.preset_roles_same'), 'info');
                 return;
               }
               if (round >= MAX_ROUNDS) {
@@ -1165,7 +1369,7 @@ export function mountSettings(root, ctx, route) {
   // it is written with: the role's own, thinking off where the new
   // provider has none.
   function roleChanges(plan, s = data) {
-    const out = { plan, rows: [], missing: [], night: [], nightKept: [] };
+    const out = { plan, rows: [], missing: [], noModel: false, night: [], nightKept: [] };
     if (!plan || !s) return out;
     const label = (pid, model) => {
       const p = (s.providers || []).find((x) => x.id === pid);
@@ -1175,8 +1379,9 @@ export function mountSettings(root, ctx, route) {
     for (const r of s.roles || []) {
       const x = byRole.get(r.role);
       if (!x) continue;
-      if (!x.provider) {
+      if (!x.provider || !x.model) {
         out.missing.push(r);
+        if (x.provider && !x.model) out.noModel = true;
         continue;
       }
       if (r.configured && r.provider_id === x.provider.id && r.model === x.model) continue;
@@ -1264,6 +1469,47 @@ export function mountSettings(root, ctx, route) {
     return n;
   }
 
+  // Keep the page-top summary and the General controls on one budget
+  // algorithm, including the legacy single-budget fallback while the
+  // per-currency values are awaiting confirmation.
+  const tariffModels = (p) => Object.values((p.tariff && typeof p.tariff === 'object' && p.tariff.models) || {});
+  function budgetCurrencies(g) {
+    const out = [...new Set([...Object.keys(g.daily_budgets || {}), ...data.providers.flatMap((p) => [...(p.price_input != null ? [p.currency || 'CNY'] : []), ...tariffModels(p).map((m) => (m && m.currency) || p.currency || 'CNY')]).map(U.normalizeCurrency)].filter(Boolean))].sort();
+    if (!out.length) out.push('CNY');
+    return out;
+  }
+  const budgetAmount = (g, currency) => g.daily_budgets?.[currency] ?? (!g.daily_budgets_confirmed ? g.daily_budget : 0);
+
+  function resourceSpend(res) {
+    const rows = res?.providers || [];
+    if (rows.some(p => p.usage_today_available === false)) return '';
+    // A subscription's tokens are not pay-per-use usage: a day with only
+    // those leaves the idle priced providers' measured zero as it is.
+    const payPerUse = rows.filter(p => !usage.isSubscriptionRow(p));
+    const active = payPerUse.filter(p => p.today?.requests || p.today?.prompt_tokens || p.today?.completion_tokens);
+    const metered = active.length ? active : payPerUse;
+    const { totals, unknownCosts } = U.sumLocalCosts(metered, 'cost_today');
+    const unpriced = metered.reduce((n, p) => n + (p.cost_unpriced_requests || 0), 0);
+    const requests = metered.reduce((n, p) => n + (p.today?.requests || (p.today?.prompt_tokens || p.today?.completion_tokens ? 1 : 0)), 0);
+    const coverage = U.budgetCoverage(requests, unpriced, totals, unknownCosts);
+    if (coverage === 'unavailable' && (!unknownCosts.length || unpriced >= requests)) return '';
+    const amount = [
+      ...Array.from(totals, ([c, v]) => U.fmtMoney(v, c)),
+      ...unknownCosts.map(v => v === 0 ? U.fmtMoney(0, '') : U.fmtCurrencyCosts({ estimated_cost: v })),
+    ].join(' · ');
+    return amount && (unpriced || coverage === 'partial') ? amount + ' · ' + t('common.budget_partial') : amount;
+  }
+
+  function budgetSummaryText(res) {
+    const g = generalVal();
+    const spendSummary = resourceSpend(res) || t('system.usage.no_price');
+    const budgetSummary = budgetCurrencies(g).map((currency) => {
+      const amount = num(budgetAmount(g, currency));
+      return amount ? U.fmtMoney(amount, currency) : `${currency} ${t('settings.general.unlimited')}`;
+    }).join(' · ') || '—';
+    return t('settings.general.budget_summary', { spent: spendSummary, budget: budgetSummary });
+  }
+
   function providersBlock(shell) {
     const ps = data.providers;
     // fnext: the empty state's entry is gone once a service is added (R75 L3)
@@ -1276,6 +1522,7 @@ export function mountSettings(root, ctx, route) {
       h(
         'div',
         { class: 'card-bd set-prov-bd' },
+        h('div', { class: 'set-budget-summary' }, h('span', { class: 'set-budget-text' }, budgetSummaryText(ctx.resources())), h('button', { type: 'button', class: 'set-link', onclick: () => { const input = shells.general.querySelector('[data-fkey="set:gen:budget"]') || shells.general.querySelector('[data-fkey^="set:gen:budget:"]'); jump('general', input); input?.focus({ preventScroll: true }); } }, t('settings.general.adjust_budget'))),
         ps.length
           ? h('ul', { class: 'pv-list' }, ps.map(providerRow))
           : h(
@@ -1289,9 +1536,11 @@ export function mountSettings(root, ctx, route) {
       ),
     );
     balanceKey = balanceSig();
+    subKey = subSig(); // oai-step5
   }
 
   function providerItems(p) {
+    if (signsIn(capsOf(p, ptypes))) return subProviderItems(p); // oai-step5
     return [
       { label: t('common.edit'), icon: 'pencil', onSelect: () => providerDialog(p) },
       tests.get(p.id)?.state !== 'running' ? { label: t('settings.provider.test'), icon: 'plug', onSelect: () => testProvider(p) } : null,
@@ -1351,6 +1600,7 @@ export function mountSettings(root, ctx, route) {
   }
 
   function providerRow(p) {
+    if (signsIn(capsOf(p, ptypes))) return subProviderRow(p); // oai-step5
     const test = tests.get(p.id);
     const price = priceText(p);
     // round 2 (T6 #7): while a test runs the button is aria-disabled and
@@ -1382,7 +1632,11 @@ export function mountSettings(root, ctx, route) {
     const row = h(
       'li',
       { class: 'pv-row' + (needsKey(p) ? ' is-keyless' : '') },
-      h('div', { class: 'pv-avatar', 'aria-hidden': 'true', dataset: { type: p.type } }, (Array.from(p.name.trim())[0] || '?').toUpperCase()),
+      // oai-step5: OpenAI's address, DeepSeek and Anthropic's type with their
+      // marks (provider_sub.js typeIcon); another service its letter as before
+      markFamilyOf(p)
+        ? h('div', { class: 'pv-avatar pv-avatar-mark', 'aria-hidden': 'true' }, typeIcon(p, { size: 22 }))
+        : h('div', { class: 'pv-avatar', 'aria-hidden': 'true', dataset: { type: p.type } }, (Array.from(p.name.trim())[0] || '?').toUpperCase()),
       h(
         'div',
         { class: 'pv-main' },
@@ -1396,6 +1650,7 @@ export function mountSettings(root, ctx, route) {
           p.key_unprotected ? h('span', { class: 'chip chip-warn', title: keyProblem(p) }, icon('lock-open', { size: 11 }), t('settings.provider.key_unprotected_chip')) : null,
         ),
         h('div', { class: 'pv-url mono', title: p.base_url }, p.base_url),
+        (p.price_input != null || (p.tariff && Object.keys(p.tariff.models || {}).length)) && !p.currency && !Object.values(p.tariff?.models || {}).some((model) => model.currency) ? h('p', { class: 'set-note' }, t('settings.provider.currency_legacy_note')) : null,
         // AUD1 I-3: plain http to a computer off the local network
         plainHTTPFar(p.base_url) ? h('p', { class: 'set-note pv-plain-http' }, icon('lock-open', { size: 14 }), h('span', null, t('settings.provider.plain_http_note'))) : null,
         h(
@@ -1431,6 +1686,31 @@ export function mountSettings(root, ctx, route) {
       ),
       actions,
     );
+    const facts = row.querySelector('.pv-facts');
+    if (facts) {
+      const forced = !!(p.key_unreadable || p.key_unprotected || facts.querySelector('.pv-bal-err'));
+      // The summary keeps what is checked every time: the limits, the balance
+      // (when it is read) and whether peak pricing applies now. The prices and
+      // the tariff's schedule stay in the facts below.
+      const pair = (label, value) => t('settings.summary_value', { label, value });
+      const factValue = (label) => [...facts.querySelectorAll('.pv-fact')].find((item) => item.querySelector('.pv-k')?.textContent === label)?.querySelector('.pv-v')?.textContent?.trim();
+      const rp = (ctx.resources()?.providers || []).find((x) => x.id === p.id);
+      const ts = (rp && rp.tariff_state) || p.tariff_state;
+      const summary = [
+        pair(t('settings.provider.concurrency'), String(p.max_concurrency)),
+        pair(t('settings.provider.rpm'), rpmText(p.rpm)),
+        p.balance_api === 'deepseek' ? pair(t('settings.provider.balance'), factValue(t('settings.provider.balance')) || '--') : null,
+        p.tariff && ts && hasPeaks(ts) ? pair(t('settings.tariff.fact'), tariffTagText(ts)) : null,
+      ].filter(Boolean).join(' · ');
+      const folded = h('details', { class: 'pv-facts-fold', open: forced || noticeFolds.get(`provider.${p.id}`) || undefined, dataset: { fold: `provider.${p.id}` }, ontoggle: (e) => {
+        if (!e.target.isConnected) return;
+        if (navigationToggle(e)) return;
+        if (forced && !e.target.open) { e.target.open = true; return; }
+        if (!forced) noticeFolds.set(`provider.${p.id}`, e.target.open);
+      } }, h('summary', null, p.name, ' · ', summary));
+      facts.parentNode.insertBefore(folded, facts);
+      folded.append(facts);
+    }
     bindContextMenu(row, () => providerItems(p));
     return row;
   }
@@ -1438,6 +1718,331 @@ export function mountSettings(root, ctx, route) {
   // rpm 0 = no per-minute limit (perf-llm)
   function rpmText(rpm) {
     return rpm > 0 ? t('settings.provider.rpm_value', { n: rpm }) : t('settings.provider.rpm_unlimited');
+  }
+
+  // ---- oai-step5: providers that sign in (chatgpt_plan, codex_compat, and
+  // the Claude subscription's claude_cli) ----
+
+  // The sentences of a sign-in type that depend on its kind of access: a
+  // type's own module may give its own (provider_sub.js registerTypeOption:
+  // afterCreate, created, deleteNote); else those of a type that signs in
+  // in the browser (oauth_*): sign in from its row, signed out first when
+  // deleted. Another kind (cli_login: a tool on this computer) keeps no
+  // sign-in of LectureFlow's: no such sentence.
+  const browserSignIn = (caps) => typeof caps.auth === 'string' && caps.auth.startsWith('oauth_');
+  function afterCreateText(ptype, caps) {
+    const o = typeOption(ptype);
+    if (o && typeof o.afterCreate === 'function') return o.afterCreate() || '';
+    return browserSignIn(caps) ? t('provider.sub.after_create') : '';
+  }
+  function createdText(ptype, caps, name) {
+    const o = typeOption(ptype);
+    if (o && typeof o.created === 'function') return o.created(name);
+    return browserSignIn(caps) ? t('provider.sub.created', { name }) : t('provider.sub.created_plain', { name });
+  }
+  function deleteNoteText(p, caps) {
+    const o = typeOption(p.type);
+    if (o && typeof o.deleteNote === 'function') return o.deleteNote() || '';
+    const signedOut = !p.auth || p.auth.state === 'none';
+    return browserSignIn(caps) && !signedOut ? t('provider.sub.delete_signs_out') : '';
+  }
+
+  // A sign-in provider just added: its row in view, the focus on its
+  // sign-in button (else on its edit button).
+  function focusSignIn(p) {
+    const shell = shells.providers;
+    const b = shell.querySelector(`[data-fkey="${CSS.escape(`set:prov:${p.id}:auth:sign_in`)}"]`) || shell.querySelector(`[data-fkey="${CSS.escape(`set:prov:${p.id}:edit`)}"]`);
+    const row = b && b.closest('.pv-row');
+    if (!row) return;
+    row.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'center' });
+    b.focus({ preventScroll: true });
+  }
+
+  // The provider's row of the resource snapshot (its usage), or null.
+  function resRow(p) {
+    const res = ctx.resources();
+    return (res && (res.providers || []).find((x) => x.id === p.id)) || null;
+  }
+
+  // What the sign-in rows show of the snapshots: the providers block is
+  // drawn again when it changes (as balanceSig for the balances).
+  function subSig() {
+    const res = ctx.resources();
+    if (!res || !data) return '';
+    const ids = new Set(data.providers.filter((p) => p.capabilities && signsIn(p.capabilities)).map((p) => p.id));
+    if (!ids.size) return '';
+    return JSON.stringify(
+      (res.providers || [])
+        .filter((x) => ids.has(x.id))
+        .map((x) => [x.id, x.usage_today_available, x.today, x.equiv_cost_today, x.equiv_currency, x.equiv_partial, x.usage_missing_requests, x.cache_hit_rate_today, x.plan_usage]),
+    );
+  }
+
+  function localUsageCells(p) {
+    const rp = resRow(p);
+    if (!rp) return [];
+    const caps = capsOf(p, ptypes);
+    const family = providerFamilyOf(p);
+    // (cliUsageCells: the shared cells, with a Claude Code CLI provider's
+    // own account notes and no charges cell; other types as they are)
+    return cliUsageCells(rp, caps, {
+      compact: true,
+      // The Codex account block reads the detailed snapshot (with errors).
+      account: caps.auth !== 'oauth_codex',
+      family, prices: data.public_prices?.[family], fkey: `set:prov:${p.id}:usage`,
+    });
+  }
+  function usageSummary(cells) {
+    const labels = cells.map((cell) => {
+      const label = cell.querySelector('.pu-k')?.textContent;
+      const valueEl = cell.querySelector('.pu-v');
+      let value = valueEl?.textContent?.trim() || '';
+      const wins = valueEl ? [...valueEl.querySelectorAll('.pu-win')] : [];
+      if (wins.length) value = wins.map((win) => ['.pu-win-name', '.pu-win-pct', '.pu-note', '.pu-win-reset'].flatMap((selector) => [...win.querySelectorAll(selector)]).map((part) => part.textContent.trim()).filter(Boolean).join(' · ')).filter(Boolean).join(' · ');
+      else if (valueEl && valueEl.children.length > 1) value = [...valueEl.children].map((part) => part.textContent.trim()).filter(Boolean).join(' ');
+      return label && value ? t('settings.summary_value', { label, value }) : cell.textContent.trim();
+    });
+    if (cells.some((cell) => cell.dataset.cell === 'equiv' && cell.querySelector('.pu-money'))) labels.push(t('provider.sub.usage.equiv_note'));
+    const warnings = [...new Set(cells.flatMap((cell) => [...cell.querySelectorAll('.tone-warn')].map((node) => node.textContent.trim()).filter(Boolean)))];
+    return [...labels, ...warnings].join(' · ');
+  }
+
+  const usageNeedsAttention = (p, fold) => needsSignIn(p) || !!p.wait || !!fold?.querySelector('.tone-warn');
+
+  // The usage cells of the sign-in rows drawn anew in their places (the
+  // rest of the providers block stays as it is).
+  function refreshUsage() {
+    if (!data) return;
+    for (const p of data.providers) {
+      if (!p.capabilities || !signsIn(p.capabilities)) continue;
+      const box = shells.providers.querySelector(`[data-usage="${CSS.escape(p.id)}"]`);
+      if (!box) continue;
+      const cells = localUsageCells(p);
+      preserveFocus(() => box.replaceChildren(...cells));
+      box.hidden = !cells.length;
+      box.parentNode.hidden = !cells.length;
+      const summary = box.parentNode?.querySelector('summary');
+      if (summary) summary.textContent = usageSummary(cells);
+      if (usageNeedsAttention(p, box.parentNode)) box.parentNode.open = true;
+    }
+    subKey = subSig();
+  }
+
+  // A sign-in came to an end, or a provider was signed out: the views
+  // again; a sign-in just done on this page loads the model list once
+  // (the server's catalog is empty before the first sign-in).
+  async function onSubChange(ev) {
+    if (!alive) return;
+    await load();
+    noteProviders();
+    if (!alive || !ev || ev.type !== 'signed_in' || !ev.provider) return;
+    const np = providerOf(ev.provider.id);
+    if (np && np.auth && np.auth.state === 'signed_in' && !np.models_probed_at && capsOf(np, ptypes).model_catalog === 'server') probe(np);
+  }
+
+  // The providers changed here (saved, deleted, signed in or out): the
+  // resource bar and the workbench read their views again
+  // (provider_usage.js noteProvidersChanged, where that module has it).
+  function noteProviders() {
+    usage.noteProvidersChanged('settings');
+  }
+
+  // The risk notice of an experimental type, then the settings again.
+  // onUseOfficial: what "use the official integration" does from there.
+  async function enableExperimental(type, onUseOfficial) {
+    const exp = data && data.experimental && data.experimental[type];
+    if (type !== 'codex_compat' || !exp) return null;
+    const v = await codexRiskDialog({ textVersion: exp.text_version, onUseOfficial });
+    if (!alive) return v;
+    if (v === 'acked') toast(t('provider.openai.codex.enabled'), 'success');
+    // (also when it was closed while its request ran: what the server has)
+    await load();
+    noteProviders();
+    return v;
+  }
+
+  // Switches an experimental type off (DELETE /api/experimental/{type}/ack):
+  // the server signs out and deletes its providers; refused while a role
+  // uses one of them (said first, and the server's refusal shown too).
+  // leave(): from the provider dialog, closes it (asking first when it was
+  // edited) before the page goes to the roles; false keeps it open.
+  async function disableExperimental(type, leave = null) {
+    if (!data) return false;
+    const list = data.providers.filter((p) => p.type === type);
+    const roles = [...new Set(list.flatMap((p) => p.used_by_roles || []))];
+    if (roles.length) {
+      const go = await confirmDialog({
+        title: t('provider.openai.codex.turn_off_title'),
+        message: t('provider.openai.codex.turn_off_in_use', { roles: U.listJoin(roles.map((r) => quote(roleLabel(r)))) }),
+        okText: t('provider.openai.codex.go_roles'),
+      });
+      if (go && (!leave || (await leave()))) jump('roles');
+      return false;
+    }
+    const ok = await confirmDialog({
+      title: t('provider.openai.codex.turn_off_title'),
+      message: list.length ? t('provider.openai.codex.turn_off_message', { names: U.listJoin(list.map((p) => quote(p.name))) }) : t('provider.openai.codex.turn_off_message_none'),
+      okText: t('provider.openai.codex.turn_off_ok'),
+      danger: true,
+    });
+    if (!ok) return false;
+    try {
+      const res = await subApi.revokeAck(type);
+      const outs = (res && Array.isArray(res.sign_outs) ? res.sign_outs : []).map((x) => ({ ...x, name: x.provider }));
+      for (const p of list) tests.delete(p.id);
+      toast(t('provider.openai.codex.turned_off'), 'success');
+      revokeNote(outs, revokeUnconfirmed);
+      if (alive) await load();
+      noteProviders();
+      return true;
+    } catch (e) {
+      toast(e.message, e.status >= 500 || e.status === 0 ? 'error' : 'warn');
+      if (alive) load();
+      return false;
+    }
+  }
+
+  // An experimental provider whose notice is not confirmed here (one that
+  // came with an imported database).
+  const lockedSub = (p) => usage.needsRiskAck(p);
+  // its edit opens the notice first
+  const editSub = (p) => (lockedSub(p) ? enableExperimental(p.type, () => providerDialog(null, { option: 'chatgpt_plan' })) : providerDialog(p));
+
+  function subProviderItems(p) {
+    const caps = capsOf(p, ptypes);
+    const locked = lockedSub(p);
+    const signedIn = !locked && !!p.auth && p.auth.state === 'signed_in';
+    return [
+      { label: t('common.edit'), icon: 'pencil', onSelect: () => editSub(p) },
+      signedIn && tests.get(p.id)?.state !== 'running' ? { label: t('settings.provider.test'), icon: 'plug', onSelect: () => testProvider(p) } : null,
+      signedIn && caps.model_catalog === 'server' && !probing.has(p.id) ? { label: t('provider.sub.catalog.update'), icon: 'refresh-cw', onSelect: () => probe(p) } : null,
+      'sep',
+      caps.experimental && p.type === 'codex_compat' ? { label: t('provider.openai.codex.turn_off'), icon: 'ban', onSelect: () => disableExperimental(p.type) } : null,
+      'sep',
+      // A provider a role uses cannot be deleted (409): not offered (§9.8).
+      p.used_by_roles.length ? null : { label: t('common.delete'), icon: 'trash-2', danger: true, onSelect: () => deleteProvider(p) },
+    ];
+  }
+
+  // The model list of a sign-in provider: the server's catalog ("N models
+  // · updated …"); "update the model list" is a button of the row.
+  function subModelsLine(p, signedIn) {
+    if (probing.has(p.id)) return h('div', { class: 'pv-models' }, icon('loader-circle', { size: 13, class: 'spin' }), t('provider.sub.catalog.updating_line'));
+    if (p.models_error || p.models_error_info) return modelsLine(p);
+    const cat = catalogOf(p);
+    const n = cat.length || p.models.length;
+    // a built-in list (model_catalog "static") is there or not: nothing to load
+    const server = capsOf(p, ptypes).model_catalog === 'server';
+    if (!server && !n) return null;
+    if (!p.models_probed_at && server) return h('div', { class: 'pv-models dim' }, icon('list-checks', { size: 13 }), signedIn ? t('provider.sub.catalog.none') : t('provider.sub.catalog.none_signed_out'));
+    if (!p.models_probed_at) return h('div', { class: 'pv-models' }, icon('list-checks', { size: 13 }), h('span', null, t('provider.sub.catalog.count', { n })));
+    const names = cat.length ? cat.map(catalogLabel) : p.models;
+    return h(
+      'div',
+      { class: 'pv-models' },
+      icon('list-checks', { size: 13 }),
+      h('span', { title: names.slice(0, 40).join('\n') || undefined }, n ? t('provider.sub.catalog.count', { n }) : t('settings.provider.models_empty')),
+      h('span', { class: 'dim' }, `· ${t('provider.sub.catalog.updated', { when: U.relTime(p.models_probed_at) })}`),
+    );
+  }
+
+  // An experimental provider whose notice is not confirmed here (one that
+  // came with an imported database): locked, with the notice to read.
+  function lockedBlock(p) {
+    return h(
+      'div',
+      { class: 'pv-sub-locked' },
+      h('p', { class: 'sub-status tone-warn' }, icon('lock', { size: 14 }), h('span', null, t('provider.sub.locked'))),
+      p.type === 'codex_compat' ? btn(p.auth?.error?.code === 'subauth.experimental_not_acked' ? t('provider.openai.codex.reack') : t('provider.openai.codex.enable'), { size: 'sm', onclick: () => enableExperimental(p.type, () => providerDialog(null, { option: 'chatgpt_plan' })), fkey: `set:prov:${p.id}:enable`, fnext: `set:prov:${p.id}:edit` }) : null,
+    );
+  }
+
+  function subProviderRow(p) {
+    const caps = capsOf(p, ptypes);
+    const test = tests.get(p.id);
+    const signedIn = !!p.auth && p.auth.state === 'signed_in';
+    const locked = lockedSub(p);
+    const buttons = [];
+    const server = caps.model_catalog === 'server';
+    if (signedIn && !locked) {
+      // busy: aria-disabled and aria-busy, as for an API-key provider
+      // (the redraws keep the keyboard focus on them)
+      const testing = !!test && test.state === 'running';
+      const tBtn = btn(testing ? t('settings.provider.testing') : t('settings.provider.test'), { size: 'sm', icon: 'plug', onclick: () => testProvider(p), fkey: `set:prov:${p.id}:test` });
+      const updating = probing.has(p.id);
+      const uBtn = btn(updating ? t('provider.sub.catalog.updating') : t('provider.sub.catalog.update'), { size: 'sm', icon: 'refresh-cw', onclick: () => probe(p), fkey: `set:prov:${p.id}:probe` });
+      for (const [b, on] of [
+        [tBtn, testing],
+        [uBtn, updating],
+      ]) {
+        if (!on) continue;
+        b.setAttribute('aria-disabled', 'true');
+        b.setAttribute('aria-busy', 'true');
+      }
+      buttons.push(tBtn);
+      if (server) buttons.push(uBtn);
+    }
+    const actions = h(
+      'div',
+      { class: 'pv-actions' },
+      buttons,
+      iconBtn('pencil', t('settings.provider.edit_named', { name: p.name }), { onclick: () => editSub(p), fkey: `set:prov:${p.id}:edit` }),
+      menuButton(iconBtn('ellipsis', t('settings.provider.more_named', { name: p.name }), { menu: true, fkey: `set:prov:${p.id}:menu` }), () => providerItems(p)),
+    );
+    // the usage cells and the wait line (provider_usage.js) from the
+    // snapshot's row and the view's wait; empty, they take no room
+    const cells = localUsageCells(p);
+    const waitOpts = {
+      provider: p,
+      // "retry now" is sent by the wait line itself; the views again here
+      onResume: () => loadSoon(),
+      // a new sign-in, as the row's own sign-in button starts it
+      // (inside the user's click)
+      onSignIn: () => signInProvider(p.id),
+      onReack: () => editSub(p),
+      fkey: `set:prov:${p.id}:wait`,
+      fnext: `set:prov:${p.id}:edit`,
+    };
+    // (a Claude Code CLI provider: its own wait texts; it signs in in a terminal)
+    const wait = p.wait ? (caps.auth === 'cli_login' ? cliWaitLine(p, waitOpts) : usage.providerWaitLine(p.wait, waitOpts)) : null;
+    const row = h(
+      'li',
+      { class: 'pv-row is-sub' + (needsSignIn(p) && p.used_by_roles.length ? ' is-keyless' : '') },
+      h('div', { class: 'pv-avatar pv-avatar-mark', 'aria-hidden': 'true' }, typeIcon(p, { size: 22 })),
+      h(
+        'div',
+        { class: 'pv-main' },
+        h('div', { class: 'pv-title' }, h('span', { class: 'pv-name' }, p.name), h('span', { class: 'chip chip-quiet' }, typeName(p.type)), badgeChip(typeBadge(p.type))),
+        h('div', { class: 'pv-facts' }, fact(t('settings.provider.concurrency'), String(p.max_concurrency), t('settings.provider.concurrency_tip'), 'is-num'), fact(t('settings.provider.rpm'), rpmText(p.rpm), t('settings.provider.rpm_tip'), 'is-num')),
+        h(
+          'div',
+          { class: 'pv-sub' },
+          locked ? lockedBlock(p) : authBlock(p, { fkey: `set:prov:${p.id}:auth`, onChange: onSubChange }),
+          planAccounts.block(p.id),
+          h('details', { class: 'pv-sub-usage-fold', hidden: !cells.length, open: needsSignIn(p) || !!p.wait || cells.some((cell) => cell.querySelector('.tone-warn')) || noticeFolds.get(`usage.${p.id}`) || undefined, dataset: { fold: `usage.${p.id}` }, ontoggle: (e) => {
+            if (!e.target.isConnected) return;
+            if (navigationToggle(e)) return;
+            const forced = usageNeedsAttention(p, e.target);
+            if (forced && !e.target.open) { e.target.open = true; return; }
+            if (!forced) noticeFolds.set(`usage.${p.id}`, e.target.open);
+          } }, h('summary', null, usageSummary(cells)), h('div', { class: 'pv-sub-usage', hidden: !cells.length, dataset: { usage: p.id } }, cells)),
+          wait,
+        ),
+        h(
+          'div',
+          { class: 'pv-meta' },
+          p.used_by_roles.length
+            ? h('span', { class: 'pv-uses' }, h('span', { class: 'pv-k' }, t('settings.provider.used_by')), p.used_by_roles.map((r) => h('span', { class: 'chip chip-run' }, roleLabel(r))))
+            : h('span', { class: 'pv-uses dim' }, t('settings.provider.unused')),
+          p.snapshot_refs ? h('span', { class: 'pv-refs', title: t('settings.provider.refs_tip') }, t('settings.provider.refs', { n: p.snapshot_refs })) : null,
+        ),
+        subModelsLine(p, signedIn && !locked),
+        testLine(p, test),
+      ),
+      actions,
+    );
+    bindContextMenu(row, () => providerItems(p));
+    return row;
   }
 
   // perf-llm: a DeepSeek provider still on the old conservative limits is
@@ -1451,7 +2056,9 @@ export function mountSettings(root, ctx, route) {
       'div',
       { class: 'banner banner-info set-banner pv-limits', style: { margin: '8px 0 0', flexWrap: 'wrap' } },
       icon('gauge', { size: 16 }),
-      h('span', { class: 'set-banner-text', style: { flex: '1 1 16rem' } }, t('settings.provider.limits_old', { limits, max: DEEPSEEK_LIMITS.max_concurrency })),
+      // one sentence; the whole explanation (DeepSeek limits only the requests
+      // at a time, per account; the speed-up) stays one click away
+      h('span', { class: 'set-banner-text', style: { flex: '1 1 16rem' } }, longHint('settings.provider.limits_old_summary', 'settings.provider.limits_old', { limits, max: DEEPSEEK_LIMITS.max_concurrency })),
       btn(busy ? t('settings.provider.limits_applying') : t('settings.provider.limits_apply'), {
         size: 'sm',
         disabled: busy,
@@ -1492,7 +2099,7 @@ export function mountSettings(root, ctx, route) {
           'span',
           null,
           h('span', { class: 'pv-models-err', title: detail && detail !== msg ? detail : undefined }, msg),
-          h('span', { class: 'pv-models-hint' }, n ? t('settings.provider.models_keep', { n }) : t('settings.provider.models_manual')),
+          h('span', { class: 'pv-models-hint' }, n ? t('settings.provider.models_keep', { n }) : longHint('settings.provider.models_manual_summary', 'settings.provider.models_manual')),
         ),
       );
     }
@@ -1573,9 +2180,18 @@ export function mountSettings(root, ctx, route) {
 
   async function deleteProvider(p) {
     const refs = p.snapshot_refs;
+    // oai-step5: a sign-in provider is signed out first (the server revokes
+    // the authorization, then deletes it); said in the question
+    const caps0 = capsOf(p, ptypes);
+    const signIn = signsIn(caps0);
+    const message = signIn
+      ? [refs > 0 ? t('settings.provider.delete_refs', { n: refs }) : t('provider.sub.delete_plain'), deleteNoteText(p, caps0)].filter(Boolean).join(' ')
+      : refs > 0
+        ? t('settings.provider.delete_refs', { n: refs })
+        : t('settings.provider.delete_plain');
     const ok = await confirmDialog({
       title: t('settings.provider.delete_title', { name: p.name }),
-      message: refs > 0 ? t('settings.provider.delete_refs', { n: refs }) : t('settings.provider.delete_plain'),
+      message,
       okText: t('common.delete'),
       danger: true,
     });
@@ -1585,7 +2201,10 @@ export function mountSettings(root, ctx, route) {
       tests.delete(p.id);
       // the back end warns (text only) when lecture snapshots referred to it
       toast(t(res && (res.warning || res.snapshot_refs > 0) ? 'settings.provider.deleted_refs' : 'settings.provider.deleted', { name: p.name }), 'success');
+      // oai-step5: signed out here, the revocation not confirmed by OpenAI
+      if (res && res.sign_out && providerFamilyOf(p) === 'openai') revokeNote([{ ...res.sign_out, name: p.name }], revokeUnconfirmed);
       load();
+      noteProviders();
     } catch {
       // the back end's reason (e.g. 409 settings.provider_in_use) is shown by the API layer
     }
@@ -1604,9 +2223,26 @@ export function mountSettings(root, ctx, route) {
   // type limits and address, fillLimits' suggestion) are no change of the
   // user's; "填入建议值" pressed in the dialog is. The key counts only as
   // typed or not: its text is kept nowhere.
-  function providerDialog(p, { fillLimits = false } = {}) {
+  // oai-step5: the type is chosen as "family → option" (provider_sub.js
+  // familyOptions): OpenAI (the Platform API with a key; for a new provider
+  // also "Use your ChatGPT plan" and the experimental Codex Compatibility,
+  // when the back end has them), Anthropic, DeepSeek (an OpenAI-compatible
+  // provider at DeepSeek's address) and other compatible services. A
+  // sign-in type takes no address, key, balance query, prices or tariff
+  // (none is shown or sent); an existing provider keeps its kind of access
+  // (API key or sign-in: the back end refuses another). option: the option
+  // a new provider's dialog starts on.
+  function providerDialog(p, { fillLimits = false, option: startOption = '' } = {}) {
+    // A new provider opened on a named option (the risk notice's "use the
+    // official integration"): without the capability table that option is
+    // not offered yet and the dialog would open on the Platform API one.
+    // Wait for the table; without it (or on a page that left) nothing opens.
+    if (!p && startOption && !ptypes) {
+      return Promise.resolve(loadTypes()).then((v) => (alive && v ? providerDialog(p, { fillLimits, option: startOption }) : null));
+    }
     const isNew = !p;
     const defaults = data.default_base_urls || {};
+    if (!ptypes) loadTypes();
     let edited = () => false; // set by the content once built
     let saving = () => false;
     const mayClose = () =>
@@ -1623,9 +2259,33 @@ export function mountSettings(root, ctx, route) {
       isNew ? t('settings.provider.add') : t('settings.provider.edit_title', { name: p.name }),
       (close, busy) => {
         let type = p ? p.type : 'openai';
+        // oai-step5: the family and option the type is chosen by; an
+        // existing sign-in provider shows its type and keeps it
+        const OPTION_TYPES = { openai: 'openai', anthropic: 'anthropic', deepseek: 'openai', compat: 'openai' };
+        const typeOfOption = (o) => OPTION_TYPES[o] || o;
+        const capsOfType = (v) => (p && v === p.type ? capsOf(p, ptypes) : capsOf({ type: v }, ptypes));
+        const fixedKind = !!p && signsIn(capsOf(p, ptypes));
+        // (an existing API-key provider: its type first — Anthropic's type
+        // is the Anthropic family whatever its address — so the dialog
+        // opens on the option of its own type, and saving keeps it unless
+        // the user picks another; providerFamilyOf, for its mark, reads the
+        // address first)
+        let family = !p ? 'openai' : fixedKind ? providerFamilyOf(p) || 'other' : p.type === 'anthropic' ? 'anthropic' : providerFamilyOf(p) || 'other';
+        if (!p && startOption && ptypes && ptypes[startOption] && familyTypeOptions('openai').some((o) => o.type === startOption)) type = startOption;
+        let option = fixedKind || (isNew && type !== 'openai') ? type : { openai: 'openai', anthropic: 'anthropic', deepseek: 'deepseek' }[family] || 'compat';
+        if (fixedKind && family === 'other') family = '';
+        // the address a family's option starts with ("" for another
+        // compatible service: the user's own, and for a sign-in type)
+        const defaultURL = (fam, v) => (signsIn(capsOfType(v)) ? '' : fam === 'deepseek' ? DEEPSEEK_BASE_URL : fam === 'other' ? '' : defaults[v] || '');
+        // the name a sign-in option suggests (an empty name field, or the
+        // last suggestion, follows it)
+        const suggestedName = (v) => {
+          const o = familyTypeOptions(family).find((x) => x.type === v);
+          return o && typeof o.name === 'function' ? o.name() : '';
+        };
         let balanceTouched = !isNew;
         const field = (label, control, hint, cls = '') => h('label', { class: 'dlg-field ' + cls }, h('span', { class: 'dlg-label' }, label), control, hint ? h('span', { class: 'dlg-hint' }, hint) : null);
-        const name = h('input', { class: 'input', value: p ? p.name : '', maxlength: '64', autocomplete: 'off', placeholder: t('settings.example', { value: 'DeepSeek' }), autofocus: true, 'aria-required': 'true' });
+        const name = h('input', { class: 'input', value: p ? p.name : suggestedName(type), maxlength: '64', autocomplete: 'off', placeholder: t('settings.example', { value: 'DeepSeek' }), autofocus: true, 'aria-required': 'true' });
         const base = h('input', { class: 'input mono', type: 'url', value: p ? p.base_url : defaults[type] || '', placeholder: 'https://…', spellcheck: 'false', autocomplete: 'off', 'aria-required': 'true' });
         const key = h('input', {
           class: 'input mono',
@@ -1635,7 +2295,9 @@ export function mountSettings(root, ctx, route) {
           placeholder: p ? (p.key_unreadable ? t('settings.provider.key_unreadable') : p.key_hint ? t('settings.provider.key_keep', { hint: p.key_hint }) : t('settings.provider.key_keep_none')) : 'sk-…',
         });
         // v3.2.x: a new provider starts with its type's limits
-        // (limitsPrefill: Anthropic 4 / no per-minute limit, others 4 / 60);
+        // (limitsPrefill: Anthropic 4 / no per-minute limit, others 4 / 60;
+        // settingsLimits, once a type is chosen: the Claude Code CLI 2 at a
+        // time; the dialog never opens on it);
         // switching the type follows them until the user edits a field. An
         // existing provider keeps its own.
         const pre = limitsPrefill(type);
@@ -1676,7 +2338,7 @@ export function mountSettings(root, ctx, route) {
         const pIn = priceInput(p && p.price_input, t('settings.provider.price_input_label'));
         const pHit = priceInput(p && p.price_cache_hit, t('settings.provider.price_hit_label'));
         const pOut = priceInput(p && p.price_output, t('settings.provider.price_output_label'));
-        const cur = h('input', { class: 'input set-cur', value: p && p.currency ? p.currency : '', placeholder: 'CNY', list: 'set-currencies', maxlength: '8', autocomplete: 'off', 'aria-label': t('tariff.editor.currency') });
+        const cur = h('input', { class: 'input set-cur', value: p && p.currency ? p.currency : '', placeholder: '—', list: 'set-currencies', maxlength: '8', autocomplete: 'off', 'aria-label': t('tariff.editor.currency') });
         const err = h('p', { class: 'dlg-field-error set-dlg-error', role: 'alert' });
         const submitText = () => (isNew ? t('settings.provider.create') : t('common.save'));
         const submit = h('button', { type: 'submit', class: 'btn btn-primary' }, submitText());
@@ -1755,29 +2417,123 @@ export function mountSettings(root, ctx, route) {
           return address === undefined ? [before] : [before, h('code', { translate: 'no' }, address), after];
         };
 
-        const typeSeg = segmented(
-          'dlg-ptype',
-          ['openai', 'anthropic'].map((v) => [v, typeName(v), t(`settings.provider.type_hint.${v}`)]),
-          type,
-          (v) => {
-            const prevDefault = defaults[type] || '';
-            type = v;
-            const lim = limitsPrefill(v);
-            if (!limitsTouched.conc) conc.value = String(lim.max_concurrency);
-            if (!limitsTouched.rpm) rpm.value = String(lim.rpm);
-            // Prefill the usual address unless the user typed their own (A5.3).
-            const now = base.value.trim().replace(/\/+$/, '');
-            if (!now || now === prevDefault.replace(/\/+$/, '')) base.value = defaults[v] || '';
-            autoBalance();
-            syncKeyHint();
-            // after the address: back on Anthropic's it shows the limits again (T11)
-            syncLimitsNote();
-            typeNote.replaceChildren(...endpointNote(v));
-          },
-          t('settings.provider.type_label'),
-        );
+        // A type chosen (an option, or a family's first option): the
+        // address, the limits and a sign-in type's suggested name follow it
+        // until the user edits them (A5.3, v3.2.x), and so do the fields it
+        // takes (syncKind).
+        const onType = (v, fam) => {
+          const prevDefault = defaultURL(family, type);
+          const prevName = suggestedName(type);
+          family = fam;
+          type = v;
+          const lim = settingsLimits(v, fam);
+          if (!limitsTouched.conc) conc.value = String(lim.max_concurrency);
+          if (!limitsTouched.rpm) rpm.value = String(lim.rpm);
+          // Prefill the usual address unless the user typed their own (A5.3).
+          const now = base.value.trim().replace(/\/+$/, '');
+          if (!now || now === prevDefault.replace(/\/+$/, '')) base.value = defaultURL(fam, v);
+          const nm = name.value.trim();
+          if (!nm || nm === prevName) name.value = suggestedName(v);
+          autoBalance();
+          syncKeyHint();
+          trf.sync();
+          // after the address: back on Anthropic's it shows the limits again (T11)
+          syncLimitsNote();
+          typeNote.replaceChildren(...endpointNote(v));
+          syncKind();
+        };
         const typeNote = h('span', { class: 'dlg-hint' }, endpointNote(type));
         syncLimitsNote();
+
+        // oai-step5: the families and their options. The sign-in options
+        // only for a new provider and only for types the back end lists;
+        // Codex Compatibility locked until its notice is confirmed.
+        const familiesNow = () => {
+          const anthropic = anthropicFamily({ isNew, types: ptypes });
+          return [
+            openaiFamily({
+              isNew,
+              types: ptypes,
+              experimental: data.experimental || {},
+              onEnable: enableCodex,
+              onDisable: disableCodex,
+              button: (label, onclick, fkey) => btn(label, { size: 'sm', onclick, fkey }),
+            }),
+            anthropic,
+            { id: 'deepseek', label: t('provider.sub.family.deepseek'), options: [{ id: 'deepseek', label: t('provider.sub.option.deepseek'), hint: t('provider.sub.option.deepseek_hint') }] },
+            { id: 'other', label: t('provider.sub.family.other'), options: [{ id: 'compat', label: t('provider.sub.option.compat'), hint: t('provider.sub.option.compat_hint') }] },
+          ];
+        };
+        const picker = fixedKind
+          ? null
+          : familyOptions({
+              name: 'dlg-ptype',
+              families: familiesNow(),
+              family,
+              option,
+              label: t('settings.provider.type_label'),
+              onFamily: (fam, o) => {
+                option = o;
+                onType(typeOfOption(o), fam);
+              },
+              onOption: (o) => {
+                option = o;
+                onType(typeOfOption(o), family);
+              },
+            });
+        // an option chosen from here (after the risk notice): drawn, chosen
+        // and focused
+        const choose = (o) => {
+          if (!picker) return;
+          picker.update({ families: familiesNow(), family: 'openai', option: o });
+          option = o;
+          onType(typeOfOption(o), 'openai');
+          const r = picker.el.querySelector(`[data-fkey="dlg-ptype-opt:${o}"]`);
+          if (r) r.focus();
+        };
+        async function enableCodex(xtype = 'codex_compat') {
+          const v = await enableExperimental(xtype, () => choose('chatgpt_plan'));
+          if (!alive || !picker || !picker.el.isConnected) return;
+          if (v === 'acked') choose(xtype);
+          else picker.update({ families: familiesNow() });
+        }
+        // switching it off from here: while a role uses it, the dialog is
+        // left (asking first when edited) before the page goes to the roles
+        async function disableCodex(xtype = 'codex_compat') {
+          const leave = async () => {
+            if (!(await mayClose())) return false;
+            close(null);
+            return true;
+          };
+          if (!(await disableExperimental(xtype, leave)) || !alive || !picker || !picker.el.isConnected) return;
+          if (option === xtype) choose('openai');
+          else picker.update({ families: familiesNow() });
+        }
+        // the types the back end lists came after the dialog opened
+        if (!ptypes && picker && isNew) {
+          loadTypes().then((v) => {
+            if (v && alive && picker.el.isConnected) picker.update({ families: familiesNow() });
+          });
+        }
+        // an existing sign-in provider: its type, which stays
+        const typeStatic = fixedKind
+          ? h('div', { class: 'set-dlg-type-static' }, h('span', { class: 'pv-avatar pv-avatar-mark', 'aria-hidden': 'true' }, typeIcon(p, { size: 18 })), h('strong', null, typeName(p.type)), badgeChip(typeBadge(p.type)))
+          : null;
+        // a sign-in type: where to sign in, and the paid-overage switch of
+        // a type whose wire reports paid overage (shown only where
+        // the view has the field, or a new provider of such a type)
+        const signNote = h('p', { class: 'dlg-hint sub-dlg-note span-2', role: 'status' });
+        const overageBox = h('input', { type: 'checkbox', id: 'pv-overage', checked: !!(p && p.allow_paid_overage), dataset: { fkey: 'set:prov:overage' } });
+        const overageField = h(
+          'div',
+          { class: 'dlg-field span-2' },
+          h('label', { class: 'sub-overage', for: 'pv-overage' }, overageBox, h('span', null, h('span', { class: 'dlg-label' }, t('provider.sub.overage.label')), h('span', { class: 'dlg-hint' }, t('provider.sub.overage.hint')))),
+        );
+        const overageShown = () => capsOfType(type).detects_paid_overage && (!p || typeof p.allow_paid_overage === 'boolean');
+        // ccli-step4: a new Claude Code CLI provider asks for the notice to
+        // be read once (it holds the submit button until it is), and its
+        // overage switch says what it does for the CLI
+        const cliFields = cliProviderFields({ isNew, submit, overageField });
 
         const fail = (msg, input) => {
           err.textContent = msg;
@@ -1788,9 +2544,37 @@ export function mountSettings(root, ctx, route) {
           }
         };
 
+        // oai-step5: a sign-in type sends its name, its limits and the
+        // paid-overage switch where shown; never an address, a key, a
+        // balance query, prices or a tariff (the back end refuses them)
+        const submitSignIn = async () => {
+          const nm = name.value.trim();
+          const c = num(conc.value);
+          const r = num(rpm.value);
+          if (!nm) return fail(t('errors.settings.provider_name_empty'), name);
+          if (!isInt(c) || c < 1 || c > MAX_CONCURRENCY) return fail(t('errors.settings.max_concurrency_invalid', { min: 1, max: MAX_CONCURRENCY }), conc);
+          if (!isInt(r) || r < 0 || r > MAX_RPM) return fail(t('errors.settings.rpm_invalid', { min: 0, max: MAX_RPM }), rpm);
+          const body = { name: nm, max_concurrency: c, rpm: r };
+          if (isNew) body.type = type;
+          if (overageShown() && (isNew ? overageBox.checked : overageBox.checked !== !!p.allow_paid_overage)) body.allow_paid_overage = overageBox.checked;
+          fail('');
+          cliFields.setSaving(true);
+          submit.textContent = isNew ? t('settings.provider.creating') : t('settings.saving');
+          try {
+            const res = await busy(isNew ? api.createProvider(body) : api.patchProvider(p.id, body));
+            if (isNew) cliFields.created(body.type);
+            close(res || true);
+          } catch (ex) {
+            cliFields.setSaving(false);
+            submit.textContent = submitText();
+            fail(ex.message || t('settings.save_failed'));
+          }
+        };
+
         const onSubmit = async (e) => {
           e.preventDefault();
-          if (submit.disabled) return;
+          if (!cliFields.canSubmit()) return;
+          if (signsIn(capsOfType(type))) return submitSignIn();
           const nm = name.value.trim();
           const url = base.value.trim();
           const c = num(conc.value);
@@ -1805,6 +2589,8 @@ export function mountSettings(root, ctx, route) {
           if (filled && filled < 3) return fail(t('settings.provider.err.prices_partial'), [pIn, pHit, pOut][prices.findIndex((v) => isNaN(v))]);
           const tmsg = trf.validate();
           if (tmsg) return fail(tmsg);
+          const editedPrices = isNew || !p || prices.some((v, i) => v !== [p.price_input, p.price_cache_hit, p.price_output][i]);
+          if (filled === 3 && !cur.value.trim() && editedPrices) return fail(t('errors.settings.currency_required'), cur);
           const body = { name: nm, type, base_url: url, max_concurrency: c, rpm: r, balance_api: balance.value };
           const k = key.value.trim();
           if (k) body.api_key = k;
@@ -1821,24 +2607,24 @@ export function mountSettings(root, ctx, route) {
           if (tv.tariff !== undefined) body.tariff = tv.tariff; // null clears it
           if (isNew ? tv.offpeak_only : tv.offpeak_only !== !!p.offpeak_only) body.offpeak_only = tv.offpeak_only;
           fail('');
-          submit.disabled = true;
+          cliFields.setSaving(true);
           submit.textContent = isNew ? t('settings.provider.creating') : t('settings.saving');
           try {
             const res = await busy(isNew ? api.createProvider(body) : api.patchProvider(p.id, body));
             key.value = '';
             close(res || true);
           } catch (ex) {
-            submit.disabled = false;
+            cliFields.setSaving(false);
             submit.textContent = submitText();
             fail(ex.message || t('settings.save_failed'));
           }
         };
 
         // WV-06: what the dialog opened with (prefills included)
-        const fieldsNow = () => JSON.stringify([name.value, base.value, key.value !== '', type, conc.value, rpm.value, pIn.value, pHit.value, pOut.value, cur.value, balance.value, trf.value()]);
+        const fieldsNow = () => JSON.stringify([name.value, base.value, key.value !== '', type, conc.value, rpm.value, pIn.value, pHit.value, pOut.value, cur.value, balance.value, trf.value(), option, overageBox.checked]);
         const opened = fieldsNow();
         edited = () => fieldsNow() !== opened;
-        saving = () => submit.disabled;
+        saving = () => cliFields.saving;
         let asking = false;
         const cancel = async () => {
           if (asking) return;
@@ -1850,14 +2636,31 @@ export function mountSettings(root, ctx, route) {
           }
         };
 
-        return h(
+        const pricesSet = h(
+          'fieldset',
+          { class: 'set-dlg-prices' },
+          h('legend', { class: 'dlg-label' }, t('settings.provider.prices_legend')),
+          h(
+            'div',
+            { class: 'set-price-grid' },
+            h('label', { class: 'set-price' }, h('span', { class: 'dlg-hint' }, t('tariff.editor.price_input')), pIn),
+            h('label', { class: 'set-price' }, h('span', { class: 'dlg-hint' }, t('tariff.editor.price_hit')), pHit),
+            h('label', { class: 'set-price' }, h('span', { class: 'dlg-hint' }, t('tariff.editor.price_output')), pOut),
+            h('label', { class: 'set-price' }, h('span', { class: 'dlg-hint' }, t('tariff.editor.currency')), cur),
+          ),
+          h('span', { class: 'dlg-hint' }, t('settings.provider.prices_hint')),
+          h('datalist', { id: 'set-currencies' }, CURRENCIES.map((c) => h('option', { value: c }))),
+        );
+        const form = h(
           'form',
           { class: 'set-dlg', onsubmit: onSubmit, novalidate: true },
           h(
             'div',
             { class: 'set-dlg-grid' },
             field(t('settings.provider.name'), name, null, 'span-2'),
-            h('div', { class: 'dlg-field span-2' }, h('span', { class: 'dlg-label', id: 'dlg-ptype-l' }, t('settings.provider.type')), typeSeg, typeNote),
+            h('div', { class: 'dlg-field span-2' }, h('span', { class: 'dlg-label', id: 'dlg-ptype-l' }, t('settings.provider.type')), picker ? picker.el : typeStatic, fixedKind ? h('span', { class: 'dlg-hint' }, t('provider.sub.type_fixed')) : null, typeNote),
+            signNote,
+            cliFields.el,
             field('base_url', base, t('settings.provider.base_url_hint'), 'span-2'),
             plainNote,
           ),
@@ -1871,35 +2674,61 @@ export function mountSettings(root, ctx, route) {
             limitsNote,
             field(t('settings.provider.balance_api'), balance, t('settings.provider.balance_api_hint'), 'span-2'),
           ),
-          h(
-            'fieldset',
-            { class: 'set-dlg-prices' },
-            h('legend', { class: 'dlg-label' }, t('settings.provider.prices_legend')),
-            h(
-              'div',
-              { class: 'set-price-grid' },
-              h('label', { class: 'set-price' }, h('span', { class: 'dlg-hint' }, t('tariff.editor.price_input')), pIn),
-              h('label', { class: 'set-price' }, h('span', { class: 'dlg-hint' }, t('tariff.editor.price_hit')), pHit),
-              h('label', { class: 'set-price' }, h('span', { class: 'dlg-hint' }, t('tariff.editor.price_output')), pOut),
-              h('label', { class: 'set-price' }, h('span', { class: 'dlg-hint' }, t('tariff.editor.currency')), cur),
-            ),
-            h('span', { class: 'dlg-hint' }, t('settings.provider.prices_hint')),
-            h('datalist', { id: 'set-currencies' }, CURRENCIES.map((c) => h('option', { value: c }))),
-          ),
+          pricesSet,
           trf.el,
           err,
           h('div', { class: 'dlg-actions' }, h('button', { type: 'button', class: 'btn', onclick: cancel }, t('common.cancel')), submit),
         );
+        const advanced = h('details', { class: 'set-provider-advanced' }, h('summary', null, t('settings.provider.advanced')));
+        for (const node of [typeNote, plainNote, base.parentNode, balance.parentNode, pricesSet, trf.el]) advanced.append(node);
+        form.insertBefore(advanced, err);
+        function syncAdvanced() {
+          const nondefault = family === 'other' || !base.value.trim() || base.value.trim() !== defaultURL(family, type) || balance.value !== 'none' || !!(pIn.value || pHit.value || pOut.value || cur.value || p?.tariff);
+          if (nondefault) advanced.open = true;
+          advanced.hidden = signsIn(capsOfType(type));
+        }
+        for (const input of [base, balance, pIn, pHit, pOut, cur]) input.addEventListener('input', syncAdvanced);
+        // oai-step5: the fields only an API-key type takes, hidden for a
+        // sign-in type (their values are kept for a switch back); the
+        // fields are found by their controls (the key's block as it is)
+        const apiOnly = [typeNote, base.parentNode, key.parentNode, balance.parentNode, pricesSet, trf.el].filter(Boolean);
+        function syncKind() {
+          const si = signsIn(capsOfType(type));
+          syncAdvanced();
+          for (const x of apiOnly) x.hidden = si;
+          if (si) plainNote.hidden = true;
+          else {
+            plainFar = null; // shown again by the address, as typed
+            syncPlainNote();
+          }
+          if (overageShown()) cliFields.el.parentNode.insertBefore(overageField, cliFields.el);
+          else overageField.remove();
+          cliFields.sync(capsOfType(type));
+          const note = si && isNew ? afterCreateText(type, capsOfType(type)) : '';
+          signNote.hidden = !note;
+          if (signNote.dataset.text !== note) {
+            signNote.dataset.text = note;
+            signNote.replaceChildren(...(note ? [icon('log-in', { size: 12 }), ' ', note] : []));
+          }
+          name.setAttribute('placeholder', t('settings.example', { value: (si && suggestedName(type)) || 'DeepSeek' }));
+        }
+        syncKind();
+        return form;
       },
       { wide: true, className: 'dlg-provider', confirmCancel: mayClose },
     ).then((res) => {
       if (!res || !alive) return;
+      noteProviders(); // oai-step5
       if (res.key_unprotected) toast(keyProblem(res), 'warn'); // sec3 L2
       if (isNew && res.id) {
-        toast(t('settings.provider.created', { name: res.name }), 'success');
+        // oai-step5: a sign-in provider lists its models once signed in
+        toast(signsIn(capsOf(res, ptypes)) ? createdText(res.type, capsOf(res, ptypes), res.name) : t('settings.provider.created', { name: res.name }), 'success');
         load().then(() => {
           const np = providerOf(res.id);
-          if (np) probe(np);
+          // oai-step5: a sign-in provider has no models to list before it
+          // signs in: its row and its sign-in button instead
+          if (np && signsIn(capsOf(np, ptypes))) focusSignIn(np);
+          else if (np) probe(np);
         });
       } else {
         toast(t('settings.provider.saved', { name: res.name || p.name }), 'success');
@@ -1923,7 +2752,7 @@ export function mountSettings(root, ctx, route) {
         h(
           'div',
           { class: 'rl' },
-          h('div', { class: 'rl-head', 'aria-hidden': 'true' }, ['role', 'provider', 'model', 'temperature', 'thinking', 'window'].map((c) => h('span', null, t(`settings.roles.col.${c}`)))),
+          h('div', { class: 'rl-head', 'aria-hidden': 'true' }, ['role', 'provider', 'model'].map((c) => h('span', null, t(`settings.roles.col.${c}`)))),
           data.roles.map(roleRow),
         ),
       ),
@@ -1955,10 +2784,12 @@ export function mountSettings(root, ctx, route) {
         dataset: fk('provider'),
         onchange: (e) => {
           const np = providerOf(e.target.value);
-          const keep = np && np.models.includes(v.model.trim()) ? v.model : '';
+          const keep = np && np.models.includes(v.model.trim()) && !riskOf(np, v.model) ? v.model : '';
           manualRoles.delete(r.role);
           // (thinking: a provider without it shows and saves "off", see thinkingOf)
-          setRoleDraft(r, { provider_id: e.target.value, model: keep }, true);
+          // oai-step5: the effort is the model's default on another
+          // provider (the saved one again: its saved effort)
+          setRoleDraft(r, { provider_id: e.target.value, model: keep, effort: e.target.value === r.provider_id ? r.effort || '' : '', fast_response: keep && fastResponseInfo(np, keep).available ? !!v.fast_response : false }, true);
         },
       },
       !v.provider_id ? h('option', { value: '', disabled: true, selected: true }, t('settings.roles.pick_provider')) : null,
@@ -1966,8 +2797,24 @@ export function mountSettings(root, ctx, route) {
       data.providers.map((p) => h('option', { value: p.id, selected: p.id === v.provider_id }, p.name)),
     );
 
+    // oai-step5: what the provider takes (its view's capabilities, else its
+    // type's); a sign-in provider's models come from the server's catalog
+    // (display name and id), its effort per model
+    const caps = capsOf(prov, ptypes);
+    const subProv = !!prov && signsIn(caps);
+    const cat = settingsCatalog(prov);
+    const perModel = caps.effort === 'per_model';
+    // a model chosen on a provider with an effort per model: the effort
+    // stays only when the new model offers it (the row is drawn again)
+    const modelPatch = (m) => {
+      if (!perModel) return { model: m, fast_response: fastResponseInfo(prov, m).available ? !!v.fast_response : false };
+      const lv = settingsEfforts(prov, m, r.effort_levels, r.model).levels;
+      const cur = String(v.effort || '').trim();
+      return { model: m, effort: cur && lv.includes(cur) ? cur : '', fast_response: fastResponseInfo(prov, m).available ? !!v.fast_response : false };
+    };
     // model: the probed list, or typed by hand
-    const models = prov ? prov.models : [];
+    const models = sortRiskModels(cat.length ? cat.map((c) => c.id) : prov ? prov.models : [], prov);
+    const modelText = (m) => (cat.length ? catalogLabel(catalogEntry(prov, m)) || m : m);
     const inList = models.includes(v.model.trim());
     // a model the provider no longer lists may have been retired (deepseek-chat):
     // a light warning on the row; nothing is said while the list is empty or not probed.
@@ -1985,7 +2832,7 @@ export function mountSettings(root, ctx, route) {
           class: 'select mono',
           'aria-label': t('settings.roles.model_label', { role: name }),
           dataset: fk('model'),
-          onchange: (e) => {
+          onchange: async (e) => {
             if (e.target.value === MANUAL) {
               manualRoles.add(r.role);
               renderBlock('roles');
@@ -1993,23 +2840,35 @@ export function mountSettings(root, ctx, route) {
               if (inp) inp.focus();
               return;
             }
-            setRoleDraft(r, { model: e.target.value });
+            if (riskOf(prov, e.target.value) && !(await confirmRiskModel(prov, e.target.value))) { e.target.value = v.model; return; }
+            setRoleDraft(r, modelPatch(e.target.value), true);
           },
         },
         !v.model ? h('option', { value: '', disabled: true, selected: true }, t('settings.roles.pick_model')) : null,
-        models.map((m) => h('option', { value: m, selected: m === v.model.trim() }, m)),
+        models.map((m) => h('option', { value: m, selected: m === v.model.trim() }, modelText(m))),
         h('option', { value: MANUAL }, t('settings.roles.manual')),
       );
     } else {
+      // (a sign-in provider: its catalog's first model as the example)
+      const example = subProv ? firstOrdinaryModel(cat.map((c) => c.id), prov) : prov && prov.type === 'anthropic' ? (r.role === 'glossary_janitor' ? 'claude-opus-5-5' : 'claude-sonnet-4-5') : 'deepseek-flash';
+      let originalModel = v.model;
+      let originalDraft = Object.hasOwn(drafts.roles, r.role) ? { ...drafts.roles[r.role] } : null;
       modelCtl = h('input', {
         class: 'input mono',
         value: v.model,
-        placeholder: t('settings.example', { value: prov && prov.type === 'anthropic' ? (r.role === 'glossary_janitor' ? 'claude-opus-5-5' : 'claude-sonnet-4-5') : 'deepseek-flash' }),
+        placeholder: example ? t('settings.example', { value: example }) : undefined,
         spellcheck: 'false',
         autocomplete: 'off',
         'aria-label': t('settings.roles.model_name_label', { role: name }),
         dataset: fk('model'),
-        oninput: (e) => setRoleDraft(r, { model: e.target.value }),
+        onfocus: () => { originalModel = roleVal(r).model; originalDraft = Object.hasOwn(drafts.roles, r.role) ? { ...drafts.roles[r.role] } : null; },
+        oninput: (e) => { if (!riskOf(prov, e.target.value)) setRoleDraft(r, { model: e.target.value }); },
+        onchange: async (e) => {
+          const proposed = e.target.value;
+          if (proposed !== originalModel && riskOf(prov, proposed) && !(await confirmRiskModel(prov, proposed))) { if (originalDraft) drafts.roles[r.role] = originalDraft; else delete drafts.roles[r.role]; renderBlock('roles'); const inp = shells.roles.querySelector(`[data-fkey="set:role:${r.role}:model"]`); if (inp) inp.focus(); return; }
+          setRoleDraft(r, modelPatch(proposed), true);
+          originalModel = proposed;
+        },
       });
     }
     let modelNote = null;
@@ -2036,6 +2895,18 @@ export function mountSettings(root, ctx, route) {
           t('settings.roles.from_list', { n: models.length }),
         ),
       );
+    } else if (subProv && !models.length) {
+      // oai-step5: the catalog comes once signed in ("update the model list")
+      const signedIn = !!prov.auth && prov.auth.state === 'signed_in';
+      modelNote = h(
+        'span',
+        { class: 'rl-sub' },
+        probing.has(prov.id)
+          ? [icon('loader-circle', { size: 12, class: 'spin' }), ' ', t('provider.sub.catalog.updating_line')]
+          : signedIn
+            ? [`${prov.models_error || prov.models_error_info ? t('settings.roles.probe_failed') : t('provider.sub.catalog.none_short')} · `, h('button', { type: 'button', class: 'set-link', dataset: fk('probe'), onclick: () => probe(prov) }, t('provider.sub.catalog.update'))]
+            : t('provider.sub.catalog.none_signed_out'),
+      );
     } else if (prov && !models.length) {
       modelNote = h(
         'span',
@@ -2052,9 +2923,12 @@ export function mountSettings(root, ctx, route) {
     // temperature
     const tVal = String(v.temperature);
     const anthropic = prov && prov.type === 'anthropic';
+    // oai-step5: a provider whose capabilities have no temperature: greyed
+    // out, said why, and not sent (saveRoles)
+    const noTemp = !!prov && caps.temperature === false;
     const range = h('input', {
       type: 'range',
-      class: 'set-range' + (anthropic ? ' is-muted' : ''),
+      class: 'set-range' + (anthropic || noTemp ? ' is-muted' : ''),
       min: '0',
       max: '2',
       step: '0.05',
@@ -2080,6 +2954,9 @@ export function mountSettings(root, ctx, route) {
         setRoleDraft(r, { temperature: e.target.value });
       },
     });
+    const tempCapId = `rl-${r.role}-temp_cap-hint`;
+    const tempNote = noTemp ? capHint(tNum, t('provider.sub.cap.temperature'), { id: tempCapId }) : null;
+    if (noTemp) capHint(range, '', { id: tempCapId });
 
     // thinking: off / low / high / max, on a provider that supports it
     // (supports_thinking); disabled with a hover note otherwise
@@ -2102,13 +2979,46 @@ export function mountSettings(root, ctx, route) {
       },
       U.THINKING_LEVELS.map((lv) => h('option', { value: lv, selected: lv === thinkVal }, thinkingName(lv))),
     );
-    const thinkCell = h(
+    let thinkCell = h(
       'div',
       { class: 'rl-cell rl-think' },
       h('span', { class: 'rl-cap' }, t('settings.roles.col.thinking')),
       h('span', { class: 'rl-think-ctl' + (canThink ? '' : ' tip is-off'), 'data-tip': thinkOffTip || undefined }, thinkSel),
       floorNote ? floorShort(r, floorNote) : null,
     );
+    // oai-step5: a provider with an effort per model (the catalog's levels
+    // of the model, the model's default first: "") or one whose support is
+    // not verified yet (only the model's default, greyed out, said why)
+    // has the reasoning effort in the thinking column
+    if (prov && (perModel || caps.effort === 'unverified')) {
+      const { levels, def } = perModel ? settingsEfforts(prov, v.model, r.effort_levels, r.model) : { levels: [], def: '' };
+      const saved = perModel ? String(v.effort || '').trim() : '';
+      // a saved level the model's catalog no longer lists would be refused:
+      // shown and sent as the model's default, said why; a level whose
+      // model's levels are not known stays as it is (and is sent)
+      const gone = !!saved && levels.length > 0 && !levels.includes(saved);
+      const cur = gone ? '' : saved;
+      const effSel = h(
+        'select',
+        {
+          class: 'select',
+          'aria-label': t('provider.sub.effort.label', { role: name }),
+          dataset: fk('effort'),
+          onchange: (e) => setRoleDraft(r, { effort: e.target.value }),
+        },
+        h('option', { value: '', selected: !cur }, effortDefaultLabel(def)),
+        levels.map((lv) => h('option', { value: lv, selected: lv === cur }, effortLabel(lv))),
+        cur && !levels.includes(cur) ? h('option', { value: cur, selected: true }, effortLabel(cur)) : null,
+      );
+      const goneId = `rl-${r.role}-effort_gone-hint`;
+      const effNote = perModel
+        ? gone
+          ? h('span', { class: 'rl-sub sub-cap-hint', id: goneId }, icon('info', { size: 12 }), ' ', t('provider.sub.effort.gone', { level: effortLabel(saved) }))
+          : null
+        : capHint(effSel, t('provider.sub.effort.unverified'), { id: `rl-${r.role}-effort-hint` });
+      if (gone) effSel.setAttribute('aria-describedby', goneId);
+      thinkCell = h('div', { class: 'rl-cell rl-think rl-effort' }, h('span', { class: 'rl-cap' }, t('provider.sub.effort.col')), h('span', { class: 'rl-think-ctl' }, effSel), effNote);
+    }
 
     // v3.2.x D1: the output limit; empty = automatic (by role and thinking level)
     const errField = rowErrorFields[r.role];
@@ -2128,7 +3038,7 @@ export function mountSettings(root, ctx, route) {
       value: v.max_tokens,
       placeholder: t('settings.roles.max_tokens_auto'),
       'aria-label': t('settings.roles.max_tokens_label', { role: name }),
-      'aria-describedby': errFirst('max_tokens', hintId('max_tokens')),
+      'aria-describedby': rowErr && errField === 'max_tokens' ? roleErrId(r.role) : undefined,
       'aria-invalid': errField === 'max_tokens' ? 'true' : undefined,
       dataset: fk('max_tokens'),
       oninput: (e) => setRoleDraft(r, { max_tokens: e.target.value }),
@@ -2139,9 +3049,29 @@ export function mountSettings(root, ctx, route) {
         { class: 'rl-extra-field' },
         h('span', { class: 'rl-extra-title' }, t('settings.roles.max_tokens')),
         maxIn,
-        h('span', { class: 'rl-sub', id: hintId('max_tokens') }, t('settings.roles.max_tokens_hint')),
+        // oai-step5: a provider without an output limit: greyed out, why, not sent
+        prov && caps.max_output_tokens === false ? capHint(maxIn, t('provider.sub.cap.max_tokens'), { id: hintId('max_cap') }) : null,
       ),
     ];
+    if (caps.fast_response === true) {
+      const fast = fastResponseInfo(prov, v.model);
+      const label = t('provider.sub.fast.label');
+      const hint = fast.available
+        ? t(fast.speed ? 'provider.sub.fast.speed' : 'provider.sub.fast.no_speed', { speed: fast.speed })
+        : t(fast.reason === 'unknown' ? 'provider.sub.fast.refresh' : 'provider.sub.fast.unsupported');
+      const sw = switchBtn(!!v.fast_response, label, () => {
+        if (fast.available || roleVal(r).fast_response) setRoleDraft(r, { fast_response: !roleVal(r).fast_response }, true);
+      }, `set:role:${r.role}:fast`);
+      sw.disabled = !fast.available && !v.fast_response;
+      const fastHintId = hintId('fast');
+      sw.setAttribute('aria-describedby', fastHintId);
+      extras.push(h('div', { class: 'rl-extra-field rl-fast' }, h('span', { class: 'rl-extra-title' }, label), sw, h('span', { class: 'rl-sub', id: fastHintId }, hint)));
+    }
+    // (its "empty = automatic" does not apply there)
+    if (prov && caps.max_output_tokens === false) {
+      // described by why it is greyed out, not by the hidden hint
+      maxIn.setAttribute('aria-describedby', errFirst('max_tokens', hintId('max_cap')));
+    }
     // v3.2.x P2: sentences per translate request. It is new and sits folded
     // away with an "experimental" chip (the value is kept and saved with the
     // role). Empty means the default of the provider and model
@@ -2237,9 +3167,44 @@ export function mountSettings(root, ctx, route) {
     else if (fallback) notes.push(h('p', { class: 'rl-msg' + (v.provider_id ? ' is-warn' : '') }, icon(v.provider_id ? 'triangle-alert' : 'info', { size: 13 }), v.provider_id && !prov ? t('settings.roles.provider_deleted_note', { note: optionalNote(r.role) }) : optionalNote(r.role)));
     if (advice) notes.push(h('p', { class: 'rl-msg rl-hint' }, icon('sparkles', { size: 13 }), advice));
     if (prov && needsKey(prov)) notes.push(h('p', { class: 'rl-msg is-warn' }, icon('key-round', { size: 13 }), t('settings.roles.provider_no_key', { name: prov.name })));
-    if (anthropic) notes.push(h('p', { class: 'rl-msg' }, icon('info', { size: 13 }), t('settings.roles.anthropic_temp_note')));
-    if (floorNote) notes.push(floorMsg(r, floorNote));
+    // oai-step5: a sign-in provider that cannot run now (not signed in, or
+    // its sign-in cannot be used)
+    if (usage.needsRiskAck(prov)) notes.push(h('p', { class: 'rl-msg is-warn' }, icon('lock', { size: 13 }), prov.name, ' · ', t('provider.sub.locked')));
+    else if (prov && needsSignIn(prov)) notes.push(h('p', { class: 'rl-msg is-warn' }, icon('log-in', { size: 13 }), t('provider.sub.role_sign_in', { name: prov.name })));
+    const cliHelp = prov ? cliRoleHelp(caps, r.role, cliHelpOpen) : null;
+    if (cliHelp) notes.push(cliHelp);
+    // These explanations remain available by keyboard and touch, without
+    // repeating them as permanent paragraphs for every role.
+    if (anthropic || floorNote) extraCell.append(h('details', { class: 'rl-help', onkeydown: closeHintOnEscape }, h('summary', null, t('settings.roles.col.temperature'), ' / ', t('settings.roles.col.thinking')), anthropic ? h('p', null, t('settings.roles.anthropic_temp_note')) : null, floorNote ? floorMsg(r, floorNote) : null));
+    const selectedRisk = riskOf(prov, v.model);
+    if (selectedRisk) notes.push(h('p', { class: 'rl-msg is-warn' }, icon('triangle-alert', { size: 13 }), t(`model_risk.${selectedRisk}.note`)));
 
+    const advancedNeedsAttention = () => roleDirty(r) || !!rowErrors[r.role] || !!serverErr || !!(prov && needsSignIn(prov)) || !!(prov && needsKey(prov));
+    const defaultTemp = r.role === 'repair' ? 0.1 : r.role === 'translate' ? 0.3 : 0.2;
+    const advancedNondefault = (Number(v.temperature) !== defaultTemp && !noTemp && !anthropic) || thinkVal !== 'off' || !!v.effort || !!v.max_tokens || (!!v.window && Number(v.window) !== 3) || !!v.batch || !!v.fast_response;
+    const advancedSummary = [
+      !noTemp && !anthropic ? `${t('settings.roles.col.temperature')} ${tVal}` : null,
+      canThink ? `${t('settings.roles.col.thinking')} ${thinkingName(thinkVal)}` : null,
+      `${t('settings.roles.max_tokens')} ${v.max_tokens || t('settings.roles.max_tokens_auto')}`,
+    ].filter(Boolean).join(' · ');
+    const advancedState = [isDirty ? t('settings.unsaved') : null, rowErr || serverErr ? t('settings.toc.err') : null].filter(Boolean).join(' · ');
+    const advanced = h('details', {
+      class: 'rl-advanced',
+      open: advancedNeedsAttention() || (roleAdvancedOpen.has(r.role) ? roleAdvancedOpen.get(r.role) : advancedNondefault || foldOpen(`role.${r.role}`)) || undefined,
+      dataset: { fold: `role.${r.role}` },
+      ontoggle: (e) => {
+        if (!e.target.isConnected) return;
+        if (navigationToggle(e)) return;
+        if (advancedNeedsAttention()) {
+          if (!e.target.open) e.target.open = true;
+          return;
+        }
+        roleAdvancedOpen.set(r.role, e.target.open);
+        if (!advancedNondefault) rememberFold(`role.${r.role}`, e.target.open);
+      },
+    }, h('summary', null, name, ' · ', advancedSummary, h('span', { class: 'rl-advanced-state' }, advancedState ? ` · ${advancedState}` : '')), h('div', { class: 'rl-advanced-body' },
+      h('div', { class: 'rl-cell rl-temp' }, h('span', { class: 'rl-cap' }, t('settings.roles.col.temperature')), h('span', { class: 'rl-temp-ctl' }, range, tNum), tempNote),
+      thinkCell, winCell, extraCell));
     return h(
       'div',
       { class: 'rl-row' + (serverErr || rowErr ? ' is-error' : '') + (isDirty ? ' is-dirty' : ''), role: 'group', 'aria-label': name, dataset: { role: r.role } },
@@ -2256,14 +3221,12 @@ export function mountSettings(root, ctx, route) {
           r.default && !isDirty ? h('span', { class: 'chip rl-default', title: t('settings.roles.default_tip') }, t('settings.roles.default_chip')) : null,
           unlisted ? h('span', { class: 'rl-unlisted tip', tabindex: '0', role: 'img', 'aria-label': unlistedTip, 'data-tip': unlistedTip, dataset: fk('unlisted') }, icon('triangle-alert', { size: 13 })) : null,
         ),
-        h('span', { class: 'rl-sub' }, roleHint(r.role)),
+        h('details', { class: 'rl-role-help', onkeydown: closeHintOnEscape }, h('summary', null, t('settings.roles.purpose')), h('p', null, roleHint(r.role))),
       ),
-      h('div', { class: 'rl-cell rl-prov' }, h('span', { class: 'rl-cap' }, t('settings.roles.col.provider')), provSel),
+      // oai-step5: the chosen provider's mark next to the select
+      h('div', { class: 'rl-cell rl-prov' }, h('span', { class: 'rl-cap' }, t('settings.roles.col.provider')), prov ? h('span', { class: 'rl-prov-ctl' }, h('span', { class: 'rl-prov-mark', 'aria-hidden': 'true' }, typeIcon(prov, { size: 16 })), provSel) : provSel),
       h('div', { class: 'rl-cell rl-model' }, h('span', { class: 'rl-cap' }, t('settings.roles.col.model')), modelCtl, modelNote),
-      h('div', { class: 'rl-cell rl-temp' }, h('span', { class: 'rl-cap' }, t('settings.roles.col.temperature')), h('span', { class: 'rl-temp-ctl' }, range, tNum)),
-      thinkCell,
-      winCell,
-      extraCell,
+      advanced,
       notes.length ? h('div', { class: 'rl-notes' }, notes) : null,
     );
   }
@@ -2294,7 +3257,8 @@ export function mountSettings(root, ctx, route) {
     if (!d.provider_id || !providerOf(d.provider_id)) return t('errors.settings.role_provider_missing', { role });
     if (!d.model.trim()) return t('errors.settings.role_model_missing', { role });
     const temp = num(d.temperature);
-    if (isNaN(temp) || temp < 0 || temp > 2) return t('errors.settings.temperature_invalid', { min: 0, max: 2 });
+    // oai-step5: (not checked where it is not sent)
+    if (roleCaps(d).temperature !== false && (isNaN(temp) || temp < 0 || temp > 2)) return t('errors.settings.temperature_invalid', { min: 0, max: 2 });
     if (r.role === 'translate') {
       const w = num(d.window);
       if (!isInt(w) || w < 0 || w > 10) return t('settings.roles.err.window');
@@ -2310,7 +3274,7 @@ export function mountSettings(root, ctx, route) {
     return Number.isNaN(parseMaxTokens(d.max_tokens, !!(inp && inp.validity && inp.validity.badInput)));
   }
   function validateRoleLimits(r, d) {
-    if (maxTokensBad(d, r)) return { msg: t('errors.settings.max_tokens_invalid', { min: 1, max: MAX_TOKENS_LIMIT }), field: 'max_tokens' };
+    if (roleCaps(d).max_output_tokens !== false && maxTokensBad(d, r)) return { msg: t('errors.settings.max_tokens_invalid', { min: 1, max: MAX_TOKENS_LIMIT }), field: 'max_tokens' };
     const b = String(d.batch || '').trim();
     if (r.role === 'translate' && b !== '' && (!isInt(num(b)) || num(b) < 1 || num(b) > MAX_BATCH)) return { msg: t('errors.settings.batch_invalid', { min: 1, max: MAX_BATCH }), field: 'batch' };
     return { msg: '', field: '' };
@@ -2341,6 +3305,16 @@ export function mountSettings(root, ctx, route) {
       // v3.2.x: an empty field is left out, which clears the value
       if (String(d.max_tokens || '').trim() !== '') params.max_tokens = num(d.max_tokens);
       if (r.role === 'translate' && String(d.batch || '').trim() !== '') params.batch = num(d.batch);
+      // oai-step5: what the provider does not take is not sent (the back
+      // end refuses it); the effort only where the provider takes one per
+      // model, "" (the model's default) left out
+      const caps = roleCaps(d);
+      if (caps.temperature === false) delete params.temperature;
+      if (caps.max_output_tokens === false) delete params.max_tokens;
+      if (caps.batch === false) delete params.batch;
+      const effort = effortToSend(caps, d.effort, settingsEfforts(providerOf(d.provider_id), d.model, r.effort_levels, r.model).levels);
+      if (effort) params.effort = effort;
+      params.fast_response = !!d.fast_response;
       try {
         const s = await api.setRole(r.role, d.provider_id, d.model.trim(), params);
         delete drafts.roles[r.role];
@@ -2363,6 +3337,7 @@ export function mountSettings(root, ctx, route) {
     pruneDrafts();
     render();
     if (!failed) toast(t('settings.roles.saved'), 'success');
+    noteProviders(); // oai-step5: the roles a provider is used by
   }
 
   // ---- transcription ----
@@ -2385,6 +3360,7 @@ export function mountSettings(root, ctx, route) {
   function formRow(label, control, hint, extra) {
     return h('div', { class: 'set-row' }, h('div', { class: 'set-row-label' }, h('span', { class: 'set-row-title' }, label), hint ? h('span', { class: 'set-row-hint' }, hint) : null), h('div', { class: 'set-row-ctl' }, control, extra));
   }
+  const longHint = (summaryKey, fullKey, params) => h('details', { class: 'set-long-hint', onkeydown: closeHintOnEscape }, h('summary', null, t(summaryKey, params)), h('p', null, t(fullKey, params)));
 
   // ---- transcription (SPEC-v2 I6-I9) ----
 
@@ -2476,7 +3452,7 @@ export function mountSettings(root, ctx, route) {
           h('span', { class: 'dim small' }, langName(a.language.trim())),
           h('datalist', { id: 'set-langs' }, LANGS.map((c) => h('option', { value: c }, langName(c)))),
         ),
-        t('settings.asr.language_hint'),
+        longHint('settings.asr.language_hint_summary', 'settings.asr.language_hint'),
       ),
       formRow(
         t('settings.asr.device_label'),
@@ -2490,17 +3466,17 @@ export function mountSettings(root, ctx, route) {
           setDeviceMode,
           t('settings.asr.device_label'),
         ),
-        batteryMachine() ? t('settings.asr.mode_hint_battery') : t('settings.asr.mode_hint_desktop'),
+        batteryMachine() ? longHint('settings.asr.mode_hint_battery', 'settings.asr.mode_hint_battery_detail') : t('settings.asr.mode_hint_desktop'),
         a.device_mode === MANUAL_MODE ? manualPicker(a) : null,
       ),
       formRow(
         t('settings.asr.multi_device'),
         switchBtn(a.multi_device, t('settings.asr.multi_device'), () => setASRDraft({ multi_device: !a.multi_device }, true), 'set:asr:multi'),
         // a laptop: one device at a time in automatic mode (devices.Place)
-        batteryMachine() ? t('settings.asr.multi_device_hint_battery') : t('settings.asr.multi_device_hint'),
+        batteryMachine() ? longHint('settings.asr.multi_device_summary_battery', 'settings.asr.multi_device_hint_battery') : t('settings.asr.multi_device_hint'),
       ),
       // the second decode of degenerate windows (worker/asr.py, faster-whisper and Colab)
-      formRow(t('settings.asr.redecode'), switchBtn(a.redecode, t('settings.asr.redecode'), () => setASRDraft({ redecode: !a.redecode }, true), 'set:asr:redecode'), t('settings.asr.redecode_hint')),
+      formRow(t('settings.asr.redecode'), switchBtn(a.redecode, t('settings.asr.redecode'), () => setASRDraft({ redecode: !a.redecode }, true), 'set:asr:redecode'), longHint('settings.asr.redecode_summary', 'settings.asr.redecode_hint')),
       // battery awareness: retired by power management (hidden; kept as it is)
       formRow(
         t('settings.asr.vram_reserve'),
@@ -2539,7 +3515,8 @@ export function mountSettings(root, ctx, route) {
   function asrBlock(shell) {
     clear(asrGlobal);
     asrGlobal.append(...asrGlobalRows().filter(Boolean));
-    shell.append(head('mic', t('settings.block.asr')), asrGlobal, foot('asr', saveASR), h('div', { class: 'card-bd dev-sec-bd' }, devUI.render(data.devices || [])));
+    const devices = data.devices || [];
+    shell.append(head('mic', t('settings.block.asr')), asrGlobal, foot('asr', saveASR), h('div', { class: 'card-bd dev-sec-bd' }, devUI.render(devices)));
   }
 
   async function saveASR() {
@@ -2647,21 +3624,24 @@ export function mountSettings(root, ctx, route) {
     );
   }
 
+  let budgetMigrationDismissed = false;
   function generalBlock(shell) {
     const g = generalVal();
+    const needsBudgetConfirmation = !g.daily_budgets_confirmed && g.daily_budget > 0;
+    const showBudgetMigration = needsBudgetConfirmation && !budgetMigrationDismissed;
     // A provider is priced by its own prices or by its tariff's model prices
     // (settings.HasAnyPrice, the backend's budget check; accept-320).
     const tariffModels = (p) => Object.values((p.tariff && typeof p.tariff === 'object' && p.tariff.models) || {});
-    const currencies = [
-      ...new Set(data.providers.flatMap((p) => (p.price_input != null && p.currency ? [p.currency] : tariffModels(p).map((m) => m && m.currency).filter(Boolean)))),
-    ];
+    const currencies = budgetCurrencies(g);
+    if (!currencies.length) currencies.push('CNY');
     const priced = data.providers.some((p) => (p.price_input != null && p.price_cache_hit != null && p.price_output != null) || tariffModels(p).length > 0);
     const res = ctx.resources();
-    const spent = {};
-    for (const p of (res && res.providers) || []) if (p.cost_today != null) spent[p.currency || ''] = (spent[p.currency || ''] || 0) + p.cost_today;
-    const spentText = Object.entries(spent)
-      .map(([c, v]) => U.fmtMoney(v, c))
-      .join(' · ');
+    const sys = ctx.system?.();
+    const today = sys?.usage_today;
+    let spentText = sys?.usage_today_available === false ? '' : usage.fmtSystemTodayCost(today, res);
+    if (!today && sys?.usage_today_available !== false) {
+      spentText = resourceSpend(res);
+    }
     const chaptersRole = data.roles.find((r) => r.role === 'chapters');
     const chaptersReady = !!(chaptersRole && chaptersRole.configured);
 
@@ -2687,15 +3667,17 @@ export function mountSettings(root, ctx, route) {
           h(
             'div',
             { class: 'set-inline' },
-            h('input', { class: 'input input-num set-w-sm', type: 'number', min: '0', step: 'any', value: g.daily_budget, 'aria-label': t('settings.general.budget'), dataset: { fkey: 'set:gen:budget' }, oninput: (e) => setGeneralDraft({ daily_budget: e.target.value }) }),
-            h('span', { class: 'dim small' }, currencies.length === 1 ? currencies[0] : currencies.length ? currencies.join(' + ') : ''),
-            num(g.daily_budget) === 0 ? h('span', { class: 'chip chip-quiet' }, t('settings.general.unlimited')) : null,
+            ...currencies.map((currency) => h('label', { class: 'set-inline' },
+              h('span', { class: 'dim small' }, currency),
+              h('input', { class: 'input input-num set-w-sm', type: 'number', min: '0', step: 'any', value: budgetAmount(g, currency), 'aria-label': `${t('settings.general.budget')} ${currency}`, dataset: { fkey: currency === 'CNY' ? 'set:gen:budget' : `set:gen:budget:${currency}` }, oninput: (e) => setBudgetDraft(currency, e.target.validity?.badInput ? NaN : e.target.value) }),
+              num(budgetAmount(g, currency)) === 0 ? h('span', { class: 'chip chip-quiet' }, t('settings.general.unlimited')) : null,
+            )),
           ),
           t('settings.general.budget_hint'),
           [
+            needsBudgetConfirmation ? h('div', { class: 'set-note' }, showBudgetMigration ? t('settings.general.budget_migration_notice') : null, showBudgetMigration ? h('button', { type: 'button', class: 'set-link', onclick: () => { budgetMigrationDismissed = true; renderBlock('general'); } }, t('common.close')) : null, btn(t('settings.general.confirm_budgets'), { size: 'sm', onclick: () => saveGeneral(true), fkey: 'set:gen:confirm_budget' })) : null,
             !priced ? h('p', { class: 'set-note is-warn' }, icon('triangle-alert', { size: 13 }), t('settings.general.no_prices')) : null,
-            currencies.length > 1 ? h('p', { class: 'set-note' }, icon('info', { size: 13 }), t('settings.general.mixed_currencies', { list: U.listJoin(currencies) })) : null,
-            spentText ? h('p', { class: 'set-note' }, icon('coins', { size: 13 }), t('settings.general.spent_today', { amount: spentText })) : null,
+            h('p', { class: 'set-note' }, icon('coins', { size: 13 }), t('settings.general.spent_today', { amount: spentText || t('system.usage.no_price') })),
           ],
         ),
         // v3.2.x P3: chapters after the first export (absent = on)
@@ -2728,19 +3710,25 @@ export function mountSettings(root, ctx, route) {
             h('span', { class: 'dim small' }, t('settings.general.idle_timeout_unit')),
             String(g.llm_idle_timeout_s).trim() !== '' && num(g.llm_idle_timeout_s) === 0 ? h('span', { class: 'chip chip-quiet' }, t('settings.general.idle_timeout_off')) : null,
           ),
-          t('settings.general.idle_timeout_hint', { n: DEFAULT_IDLE_TIMEOUT_S, min: MIN_IDLE_TIMEOUT_S, max: MAX_IDLE_TIMEOUT_S }),
+          longHint('settings.general.idle_timeout_summary', 'settings.general.idle_timeout_hint', { n: DEFAULT_IDLE_TIMEOUT_S, min: MIN_IDLE_TIMEOUT_S, max: MAX_IDLE_TIMEOUT_S }),
           fieldErrors.idle ? h('p', { class: 'set-note is-err', role: 'alert' }, icon('circle-alert', { size: 13 }), fieldErrors.idle) : null,
         ),
       ),
-      foot('general', saveGeneral),
+      foot('general', () => saveGeneral()),
     );
   }
 
-  async function saveGeneral() {
-    if (saving.has('general') || !dirty('general')) return;
-    const g = drafts.general;
+  async function saveGeneral(confirmBudgets = false) {
+    if (saving.has('general') || (!dirty('general') && !confirmBudgets)) return;
+    const g = generalVal();
     const b = num(g.daily_budget);
     if (isNaN(b) || b < 0) {
+      blockErrors.general = t('errors.settings.budget_invalid');
+      syncFoot('general');
+      return;
+    }
+    const budgets = Object.fromEntries(Object.entries(confirmBudgets ? g.daily_budgets : g.budgetEdits || {}).map(([c, v]) => [c, num(v)]));
+    if (Object.values(budgets).some((v) => !Number.isFinite(v) || v < 0)) {
       blockErrors.general = t('errors.settings.budget_invalid');
       syncFoot('general');
       return;
@@ -2758,7 +3746,7 @@ export function mountSettings(root, ctx, route) {
     const body = {};
     if (g.keep_original_media !== was.keep_original_media) body.keep_original_media = g.keep_original_media;
     if (g.notifications !== was.notifications) body.notifications = g.notifications;
-    if (b !== num(was.daily_budget)) body.daily_budget = b;
+    if (confirmBudgets || Object.keys(budgets).length) body.daily_budgets = budgets;
     if (g.auto_chapters !== was.auto_chapters) body.auto_chapters = g.auto_chapters;
     if (!sameOpt(idle, was.llm_idle_timeout_s)) body.llm_idle_timeout_s = idle === '' ? null : num(idle);
     saving.add('general');
@@ -2829,15 +3817,18 @@ export function mountSettings(root, ctx, route) {
             })
           : h('p', { class: 'set-note' }, t('settings.holidays.empty')),
         missing.map((y) => h('p', { class: 'set-note hol-missing' }, icon('info', { size: 13 }), t('settings.holidays.missing', { year: y }))),
-        h('p', { class: 'set-note' }, icon(hol.edited ? 'pencil' : 'file-text', { size: 13 }), hol.edited ? t('settings.holidays.source_user') : t('settings.holidays.source_builtin', { source: U.errorInfoText(hol.source_info, hol.source || '') })),
+        hol.edited
+          ? h('p', { class: 'set-note' }, icon('pencil', { size: 13 }), t('settings.holidays.source_user'))
+          : longHint('settings.holidays.source_summary', 'settings.holidays.source_builtin', { source: U.errorInfoText(hol.source_info, hol.source || '') }),
       );
     }
     shell.append(
-      head('calendar', t('settings.holidays.title'), hol && hol.edited ? h('span', { class: 'chip chip-quiet' }, t('settings.holidays.edited')) : null, tools),
+      head('calendar', t('settings.holidays.title'), hol && hol.edited ? h('span', { class: 'chip chip-quiet' }, t('settings.holidays.edited')) : null),
       h(
         'div',
         { class: 'card-bd' },
         h('p', { class: 'set-intro' }, t('settings.holidays.intro')),
+        tools ? h('div', { class: 'set-inline set-hol-tools' }, tools) : null,
         users.length ? h('p', { class: 'set-note' }, icon('server', { size: 13 }), t('settings.holidays.used_by', { names: users.map((p) => p.name).join(t('tariff.list_sep')) })) : h('p', { class: 'set-note' }, icon('info', { size: 13 }), t('settings.holidays.unused')),
         content,
       ),
@@ -3021,7 +4012,8 @@ export function mountSettings(root, ctx, route) {
           },
           h('span', { class: 'set-lang-mark' }, l.code === cur ? icon('check', { size: 14 }) : null),
           h('span', { class: 'set-lang-name', lang: langAttr(l.code) }, l.name),
-          l.code === 'zh-CN' ? null : h('span', { class: 'set-lang-tag' }, l.code === PSEUDO ? t('i18n.language.pseudo_tag') : t('i18n.language.ai_tag')),
+          l.code !== 'zh-CN' && l.code !== PSEUDO ? h('span', { class: 'set-lang-ai' }, t('i18n.language.ai_tag')) : null,
+          l.code === PSEUDO ? h('span', { class: 'set-lang-tag' }, t('i18n.language.pseudo_tag')) : null,
         ),
       ),
     );
@@ -3112,7 +4104,7 @@ export function mountSettings(root, ctx, route) {
             },
             t('settings.display.title_lang'),
           ),
-          t('settings.display.title_lang_hint'),
+          null,
           [preview, h('p', { class: 'set-note' }, icon('info', { size: 13 }), t('settings.display.local_note'))],
         ),
       ),
@@ -3133,6 +4125,7 @@ export function mountSettings(root, ctx, route) {
 
   render();
   load();
+  loadTypes(); // oai-step5
   loadHolidays();
   loadKinds();
   compUI.load();
@@ -3143,7 +4136,12 @@ export function mountSettings(root, ctx, route) {
   remoteUI.load();
   modeUI.load();
   return {
-    refresh: () => (loadHolidays(), load()),
+    async refresh() {
+      clearSignInErrors();
+      loadHolidays();
+      // The event stream reconnected: a provider_usage may have been lost.
+      if (await load()) planAccounts.refresh();
+    },
     onChanged(ev) {
       if (ev.kind === 'settings') {
         loadSoon();
@@ -3154,6 +4152,14 @@ export function mountSettings(root, ctx, route) {
         modeUI.load(); // ext-step1: the guide or another window may have changed it
       }
       if (ev.kind === 'devices') loadSoon(); // SPEC-v2 I6-I9: rows, pauses, tests, power
+      // oai-step5: a provider's sign-in moved on: follow it at once, and the
+      // views (auth, login) again
+      if (ev.kind === 'provider_usage') planAccounts.changed(ev.id);
+      if (ev.kind === 'system' && data?.providers.some((p) => p.capabilities?.auth === 'oauth_codex')) loadSoon();
+      if (ev.kind === 'provider_auth') {
+        signInChanged(ev);
+        loadSoon();
+      }
       appUI.onChanged(ev); // SPEC-v3 V8: "changed update" (the update status by the channel)
       colabUI.onChanged(ev); // 3.1.0: "changed colab" (the in-app Google sign-in)
       remoteUI.onChanged(ev); // ssh-1b: "changed devices" (a server's state)
@@ -3171,8 +4177,17 @@ export function mountSettings(root, ctx, route) {
     // provider list only when one of them changed.
     onResources(r) {
       if (!data) return;
+      const summary = shells.providers.querySelector('.set-budget-text');
+      if (summary) {
+        const text = budgetSummaryText(r);
+        if (summary.textContent !== text) summary.textContent = text;
+      }
       const sig = balanceSig();
+      // oai-step5: and the usage of a sign-in provider
       if (sig !== balanceKey) renderBlock('providers');
+      // the usage of a sign-in provider: only its cells, in place (the
+      // tokens move every few seconds while tasks run)
+      else if (subSig() !== subKey) refreshUsage();
       // the main switch of the resource panel (the device list's note)
       const paused = !!(r && r.gpu && r.gpu.paused);
       if (paused !== allPausedShown) {
@@ -3201,7 +4216,10 @@ export function mountSettings(root, ctx, route) {
       remoteUI.destroy();
       remoteUnsub();
       modeUI.destroy();
+      stopSignIns(); // oai-step5
+      planAccounts.clear();
       if (spy) spy.disconnect();
+      if (tocObserver) tocObserver.disconnect();
       window.removeEventListener('beforeunload', beforeUnload);
       window.removeEventListener('kindschange', onKinds);
       if (data && anyDirty()) toast(t('settings.leave_unsaved'), 'info');

@@ -52,6 +52,25 @@ func TestTestConnection(t *testing.T) {
 		t.Fatalf("no model at all: %+v", r)
 	}
 
+	// A connection test without a chosen model never silently picks a risk
+	// model, even when it is listed ahead of the ordinary one.
+	s.Reset()
+	s.SetModels([]string{"gpt-daybreak-blue-latest", "claude-mythos-5-2", "gpt-6-luna"})
+	if r := TestConnection(context.Background(), fakeProvider(s, model.ProviderOpenAI), ""); !r.OK {
+		t.Fatalf("ordinary model fallback: %+v", r)
+	}
+	if reqs := s.Requests(llmtest.RolePing); len(reqs) != 1 || reqs[0].Model != "gpt-6-luna" {
+		t.Fatalf("default picked a risk model: %+v", reqs)
+	}
+	s.Reset()
+	s.SetModels([]string{"gpt-daybreak-blue-latest", "claude-mythos-5-2"})
+	if r := TestConnection(context.Background(), fakeProvider(s, model.ProviderOpenAI), ""); r.OK || testCode(r) != CodeProbeNoModel || !strings.Contains(r.Error, "普通模型") {
+		t.Fatalf("only risk models should require manual choice: %+v", r)
+	}
+	if reqs := s.Requests(llmtest.RolePing); len(reqs) != 0 {
+		t.Fatalf("a risk model was pinged automatically: %+v", reqs)
+	}
+
 	// the server's error text, verbatim
 	s.SetError(http.StatusNotFound, "Model Not Exist")
 	r := TestConnection(context.Background(), fakeProvider(s, model.ProviderOpenAI), "nope")

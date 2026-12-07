@@ -73,7 +73,7 @@ func buildOldDB(t *testing.T, path string, upTo int) {
 		}
 	}
 	for _, q := range []string{
-		`INSERT INTO course (id, name, created_at) VALUES ('c1','CSC3631','2026-10-01T00:00:00Z')`,
+		`INSERT INTO course (id, name, created_at) VALUES ('c1','CSC1003','2026-10-01T00:00:00Z')`,
 		`INSERT INTO provider (id, name, type, base_url, api_key, created_at) VALUES ('p1','DeepSeek','openai','https://api.deepseek.com','` + upgKey + `','2026-10-01T00:00:00Z')`,
 		`INSERT INTO kv (key, value) VALUES ('colab.credential','{"refresh_token":"` + upgRefresh + `"}')`,
 	} {
@@ -1026,7 +1026,7 @@ func TestUpgradeFrom14BacksUpThenMarks(t *testing.T) {
 		d.QueryRow(`SELECT name FROM course WHERE id = 'c1'`).Scan(&name)
 		d.QueryRow(`SELECT COUNT(*) FROM provider`).Scan(&providers)
 		d.Close()
-		if name != "CSC3631" || providers != 1 {
+		if name != "CSC1003" || providers != 1 {
 			t.Fatalf("%s: course %q, %d providers", filepath.Base(f), name, providers)
 		}
 	}

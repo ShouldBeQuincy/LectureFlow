@@ -29,7 +29,7 @@ type EstimateDefaults struct {
 	SecPerAudioMin float64 `json:"sec_per_audio_min"`
 	// SecPerAudioMinBy: remote transcription seconds per audio minute per
 	// accelerator, measured on Colab (colab-prof §9.1, 2026-10-27:
-	// large-v3 float16, beam 5, VAD, 12-minute CSC3631 excerpts, one
+	// large-v3 float16, beam 5, VAD, 12-minute CSC1003 excerpts, one
 	// lecture at a time): T4 4.2, L4 3.1, A100 2.3, G4 1.8. The second
 	// decode of degenerate windows comes on top (none to 60 % more); the
 	// first measured lecture replaces these (Rate).

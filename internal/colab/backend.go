@@ -61,9 +61,9 @@ type Options struct {
 	AllowHTTP bool
 	// ChunkSize of uploads (0 = 4 MiB).
 	ChunkSize int
-	// Backoff while waiting for an accelerator (0 = 5 s doubling to 2 min:
-	// colab-prof R3, the user's "retrying is cheaper than waiting"; 412
-	// still backs off exponentially and the wait limit still holds).
+	// Backoff while waiting for an accelerator (zero fields: 5 s doubling to
+	// 2 min, colab-prof R3, the user's "retrying is cheaper than waiting";
+	// 3 s after a long-polled refusal, C214). The wait limit still holds.
 	Backoff Backoff
 	// BootTimeout for the runtime to answer after assignment (0 = 10 min).
 	BootTimeout time.Duration
@@ -97,8 +97,19 @@ type Options struct {
 	RuntimeTimeout time.Duration
 }
 
-// Backoff is the exponential back-off of the accelerator queue.
-type Backoff struct{ Initial, Max time.Duration }
+// Backoff paces the requests for an accelerator (acquire). A refusal that
+// came quickly (412, 429, a 5xx or a transport failure within
+// longPollMin), or whose GET got no answer, is asked again after Initial,
+// doubling up to Max (30 s at most while Colab asks for a reCAPTCHA). A
+// refusal whose POST Colab held for longPollMin or longer (it answers a 503
+// after about 30 s when it has no accelerator: it was looking for one all
+// along) is asked again after Requery, and the doubling starts again from
+// Initial.
+type Backoff struct {
+	Initial, Max time.Duration
+	// Requery: the pause after a long-polled refusal (0 = 3 s).
+	Requery time.Duration
+}
 
 // RemoteRequirements are pip-installed on the runtime: the versions of this
 // repository's .venv (faster-whisper 1.2.1 needs PyAV < 19, see
@@ -129,7 +140,8 @@ type Event struct {
 	// Fraction of the step (0..1; -1 unknown); Overall of the lecture.
 	Fraction float64 `json:"fraction"`
 	Overall  float64 `json:"overall"`
-	// WaitingFor is model.WaitRemoteQueue while Colab has no accelerator.
+	// WaitingFor is model.WaitRemoteQueue while Colab has no accelerator,
+	// model.WaitRemoteCaptcha while it asks for a reCAPTCHA first.
 	WaitingFor   string  `json:"waiting_for,omitempty"`
 	ETASec       float64 `json:"eta_sec"` // -1 unknown
 	SessionState string  `json:"session_state"`
@@ -353,6 +365,9 @@ func New(o Options) (*Backend, error) {
 	}
 	if o.Backoff.Max < o.Backoff.Initial {
 		o.Backoff.Max = max(o.Backoff.Initial, 2*time.Minute)
+	}
+	if o.Backoff.Requery <= 0 {
+		o.Backoff.Requery = 3 * time.Second
 	}
 	if o.BootTimeout <= 0 {
 		o.BootTimeout = 10 * time.Minute
@@ -639,7 +654,8 @@ func (b *Backend) Run(ctx context.Context) {
 // after-current, idle limit, window used up, credential about to end, a
 // finished lecture's file left on it),
 // stops a lecture whose credential is about to end (back to the queue),
-// and retries a failed release.
+// and retries a failed release (still failing releaseAwakeMax after it
+// began, the session becomes a lost runtime, awake.go).
 func (b *Backend) Tick(ctx context.Context) {
 	b.adoptRecord(ctx) // a leftover session record joins them
 	b.retryLost(ctx)   // runtimes no session stands for (lost.go)
@@ -649,8 +665,9 @@ func (b *Backend) Tick(ctx context.Context) {
 	drained, after := b.drained && len(b.queue) == 0, b.afterCurrent
 	var state, left string
 	var idleSince, requested time.Time
+	var retiring bool
 	if s != nil {
-		state, idleSince, requested, left = s.rec.State, s.lastJobEnd, s.rec.RequestedAt, s.leftFile
+		state, idleSince, requested, left, retiring = s.rec.State, s.lastJobEnd, s.rec.RequestedAt, s.leftFile, s.retiring
 		if idleSince.IsZero() {
 			idleSince = s.rec.ReadyAt
 		}
@@ -680,6 +697,10 @@ func (b *Backend) Tick(ctx context.Context) {
 		return
 	case authEnding:
 		reason = ReleaseAuthEnding
+	case retiring:
+		// the uploads failed for lectures in a row and the lectures that
+		// still ran there are over (normally their end released it already)
+		reason = ReleaseFailed
 	case left != "" && !windowUp:
 		// A finished lecture's file stayed and the lectures that kept the
 		// runtime are over (one that left before its end never released
@@ -702,7 +723,12 @@ func (b *Backend) Tick(ctx context.Context) {
 		// and the credential's end (later it could not be released at all)
 		// go as before.
 		idle := state != StateStopping && reason != ReleaseAuthEnding
-		_ = b.releaseWith(ctx, reason, releaseOpts{file: file, expect: s, ifIdle: idle}) // a stopping hand-back's own reason wins (releaseWith)
+		err := b.releaseWith(ctx, reason, releaseOpts{file: file, expect: s, ifIdle: idle}) // a stopping hand-back's own reason wins (releaseWith)
+		if err != nil && state == StateStopping {
+			// failing since releaseAwakeMax or longer: a lost runtime now,
+			// the machine may sleep (awake.go); a no-op before that
+			b.giveUpRelease(ctx, s, err)
+		}
 	}
 }
 
@@ -760,8 +786,10 @@ func (b *Backend) CanDispatch(ctx context.Context, lectureDurationSec float64) (
 		return false, model.WaitRemoteAuth
 	}
 	b.mu.Lock()
+	// busy too while a runtime given up in this run is not released yet
+	// (lostRuntime.blocking): no second runtime is borrowed meanwhile
 	busy := len(b.jobs) >= b.slotsLocked() || len(b.jobs) > 0 && b.afterCurrent ||
-		b.sess != nil && b.sess.rec.State != StateRunning
+		b.sess != nil && (b.sess.rec.State != StateRunning || b.sess.retiring) || b.sess == nil && b.lostBlocksLocked()
 	cooling := b.sess == nil && b.now().Before(b.cooldownUntil)
 	b.mu.Unlock()
 	if busy {
@@ -817,6 +845,7 @@ type Status struct {
 	PlanCostCU     float64   `json:"plan_cost_cu"`     // "本次预计消耗"
 	SessionSpentCU float64   `json:"session_spent_cu"` // since assignment, at CUPerHour
 	ShutdownAfter  bool      `json:"shutdown_after_current"`
+	Retiring       bool      `json:"retiring,omitempty"` // finishes current jobs before releasing the runtime
 	// CooldownUntil: no new session before this (after a window release).
 	CooldownUntil *time.Time       `json:"cooldown_until,omitempty"`
 	LastRelease   *ReleaseInfo     `json:"last_release,omitempty"`
@@ -869,6 +898,11 @@ type JobInfo struct {
 	// Reconnect: the runtime does not answer and the lecture is trying
 	// again in place (retry.go); nil otherwise.
 	Reconnect *remote.Reconnect `json:"reconnect,omitempty"`
+	// WaitingFor: while the lecture waits for an accelerator (Step
+	// wait_accelerator), why — model.WaitRemoteQueue, or
+	// model.WaitRemoteCaptcha while Colab asks for a reCAPTCHA; omitted
+	// otherwise (v3.3.x; the resource card's job says the same).
+	WaitingFor string `json:"waiting_for,omitempty"`
 }
 
 // Status returns the backend's state without contacting Colab (the balance
@@ -904,6 +938,7 @@ func (b *Backend) Status(ctx context.Context) Status {
 	}
 	if s := b.sess; s != nil {
 		st.State, st.Accelerator = s.rec.State, s.rec.Accelerator
+		st.Retiring = s.retiring && s.rec.State == StateRunning
 		st.WindowUsedSec = int64(in.UsedSec)
 		for _, u := range s.uploads {
 			if u.ok {
@@ -933,8 +968,12 @@ func (b *Backend) Status(ctx context.Context) Status {
 		st.LecturesLeft = ApproxLectures(in, TypicalLectureSec)
 	}
 	for _, j := range b.jobs {
-		st.Jobs = append(st.Jobs, JobInfo{ID: j.id, Step: j.ev.Step, Stage: j.ev.Stage, Fraction: j.ev.Fraction, Overall: j.ev.Overall,
-			ETASec: j.ev.ETASec, StartedAt: j.started, JobID: j.key, Split: j.split, Reconnect: j.reconnect})
+		info := JobInfo{ID: j.id, Step: j.ev.Step, Stage: j.ev.Stage, Fraction: j.ev.Fraction, Overall: j.ev.Overall,
+			ETASec: j.ev.ETASec, StartedAt: j.started, JobID: j.key, Split: j.split, Reconnect: j.reconnect}
+		if j.ev.Step == StepWaitAccelerator {
+			info.WaitingFor = j.ev.WaitingFor // the last event's: "" once assigned
+		}
+		st.Jobs = append(st.Jobs, info)
 	}
 	if len(st.Jobs) > 0 {
 		c := st.Jobs[0]
@@ -1045,6 +1084,11 @@ func (b *Backend) transcribe(ctx context.Context, job Job, progress func(Event))
 		b.log.Info("colab: other lectures still run on the remote runtime; the lecture goes back to the queue")
 		return "", busyErr(errors.New("another lecture is running on the remote runtime"))
 	}
+	if b.sess != nil && b.sess.retiring {
+		b.mu.Unlock()
+		b.log.Info("colab: the remote runtime takes no more lectures (its uploads failed); the lecture goes back to the queue")
+		return "", busyErr(errors.New("the remote runtime takes no more lectures"))
+	}
 	set := b.liveSettingsLocked()
 	j := &jobState{id: remoteJobID(job.ID), key: job.ID, audio: job.AudioPath, durSec: job.DurationSec, started: b.now(),
 		cancel: cancel, done: make(chan struct{})}
@@ -1065,9 +1109,11 @@ func (b *Backend) transcribe(ctx context.Context, job Job, progress func(Event))
 				break
 			}
 		}
+		cur := b.sess
 		b.mu.Unlock()
 		close(j.done)
 		b.kickPlan()
+		b.retireIdle(cur) // the last lecture on a runtime the uploads failed for: released now
 	}()
 	// R3: the FLAC encoding overlaps the wait for the accelerator (not
 	// needed when the audio went up ahead of the lecture's turn).
@@ -1087,7 +1133,7 @@ func (b *Backend) transcribe(ctx context.Context, job Job, progress func(Event))
 			b.mu.Lock()
 			prev := b.lastErr
 			b.mu.Unlock()
-			err = b.jobErr(ctx, jctx, nil, err) // no session of this lecture's
+			err = b.jobErr(ctx, jctx, nil, j, "account", err) // no session of this lecture's
 			b.mu.Lock()
 			if b.lastErr != prev {
 				// recorded just now (a cancel records nothing: an earlier
@@ -1113,16 +1159,16 @@ func (b *Backend) transcribe(ctx context.Context, job Job, progress func(Event))
 		return "", err
 	}
 	if err != nil {
-		return "", b.jobErr(ctx, jctx, s, err) // s: the session whose boot failed, or nil
+		return "", b.jobErr(ctx, jctx, s, j, "", err) // s: the session whose boot failed, or nil
 	}
 	// With the real session: check again (queue wait and boot count).
 	if set.Tier == TierPaid {
 		if err := b.refreshCCU(jctx); blockingRead(err) {
-			return "", b.jobErr(ctx, jctx, s, err)
+			return "", b.jobErr(ctx, jctx, s, j, "account", err)
 		}
 	}
 	if authLeft, err = b.auth.remaining(jctx); err != nil {
-		return "", b.jobErr(ctx, jctx, s, err)
+		return "", b.jobErr(ctx, jctx, s, j, "credential", err)
 	}
 	if d := Decide(b.dispatchInput(job.DurationSec, authLeft, true)); !d.Dispatch {
 		return "", decisionErr(d) // the runtime stays for a lecture that fits; Tick releases it when idle
@@ -1154,64 +1200,163 @@ func jobOnlyFailure(err error) bool {
 	return false
 }
 
+// uploadFailLimit: after this many lectures in a row whose upload to the
+// same runtime failed for good (CodeUploadFailed: the retries in place,
+// retry.go, used up), the runtime takes no more lectures and is released at
+// once instead of staying for the lectures planned for it (keepFor). One
+// audio upload that works, the lecture's own or one ahead of its turn
+// (noteUploadWorked), starts the count again; an upload ahead that fails is
+// not counted (the lecture uploads again, with retries, when it runs).
+const uploadFailLimit = 2
+
+// noteUploadFailed counts a lecture whose upload to session s failed for
+// good and returns the count (0 when s is not the backend's session any
+// more: nothing is released because of it).
+func (b *Backend) noteUploadFailed(s *liveSession) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.sess != s || s == nil {
+		return 0
+	}
+	s.uploadFails++
+	return s.uploadFails
+}
+
+// noteUploadWorked: an audio upload to session s went through; the count of
+// noteUploadFailed starts again.
+func (b *Backend) noteUploadWorked(s *liveSession) {
+	b.mu.Lock()
+	s.uploadFails = 0
+	b.mu.Unlock()
+}
+
+// retire stops session s from taking lectures once uploadFailLimit was
+// reached by lecture j, when another lecture still runs there (true): it
+// finishes, and the end of the last one releases the runtime (Transcribe,
+// retireIdle; Tick as a backstop). false: nothing else runs on s (or s is
+// not the backend's session any more) — the caller releases it now.
+func (b *Backend) retire(s *liveSession, j *jobState) bool {
+	b.mu.Lock()
+	ok := b.sess == s && s.rec.State == StateRunning && b.runningOthersLocked(j) > 0
+	if ok {
+		s.retiring = true
+	}
+	b.mu.Unlock()
+	if ok {
+		b.kickPlan() // the uploads ahead stop
+		b.changed()
+	}
+	return ok
+}
+
+// retireIdle releases the retiring session s once no lecture runs on it
+// any more (Transcribe's end of each lecture; Tick). Nothing can be
+// dispatched to it meanwhile, so the hand-back's release cannot hit a
+// lecture that came in between.
+func (b *Backend) retireIdle(s *liveSession) {
+	b.mu.Lock()
+	idle := s != nil && b.sess == s && s.retiring && s.rec.State == StateRunning && len(b.jobs) == 0
+	b.mu.Unlock()
+	if idle {
+		b.log.Info("colab: the last lecture on the runtime the uploads failed for has ended; releasing it")
+		b.handBack(s, "", ReleaseFailed)
+	}
+}
+
 // keepFor reports whether the runtime stays after lecture j stopped or
 // failed on its own: other lectures run there, are uploaded ahead or are
 // planned to be (colab-batch: "卡租到了就该打满"). Without any, a failure or
-// a cancel releases it at once as before (V14.3 step 5).
+// a cancel releases it at once as before (V14.3 step 5). A retiring runtime
+// stays only for lectures still running on it.
 func (b *Backend) keepFor(s *liveSession, j *jobState) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.sess == s && s.rec.State == StateRunning && !b.afterCurrent && b.othersLocked(s, j) > 0
+	if b.sess != s || s.rec.State != StateRunning || b.afterCurrent {
+		return false
+	}
+	if s.retiring {
+		return b.runningOthersLocked(j) > 0
+	}
+	return b.othersLocked(s, j) > 0
 }
 
 // lectureFailed handles a failure on the runtime (runJob): 立即关机 and an
 // ending credential release the runtime; a cancel or the lecture's own
 // failure deletes its remote files and keeps the runtime for the other
-// lectures (keepFor), else releases it; any other failure releases it.
+// lectures (keepFor), else releases it — but the uploadFailLimit-th lecture
+// in a row whose upload failed releases it all the same; any other failure
+// releases it.
 func (b *Backend) lectureFailed(ctx, jctx context.Context, s *liveSession, j *jobState, out runOutcome, err error) error {
 	cause := context.Cause(jctx)
 	stopped := errors.Is(cause, errShutdownNow) || errors.Is(cause, errAuthEnding)
+	if !stopped && ctx.Err() == nil && Code(err) == CodeUploadFailed {
+		if n := b.noteUploadFailed(s); n >= uploadFailLimit {
+			// The uploads to this runtime keep failing (production,
+			// 2026-11-18: four lectures in a row, then 13 minutes idle until
+			// the idle release): it takes no more lectures; the lecture goes
+			// back to the local devices.
+			if b.retire(s, j) {
+				// Another lecture, uploaded already, still transcribes there
+				// (two at once on the larger GPUs): it finishes, and its end
+				// releases the runtime (review R103: releasing now would throw
+				// its GPU time away).
+				b.log.Warn("colab: uploads to the runtime failed for lectures in a row; it takes no more lectures and is released once the lectures running on it end",
+					"lectures", n)
+				return b.keptFailure(s, j, out, err)
+			}
+			// Nothing else runs there: released now, as after a failure of
+			// the runtime itself.
+			b.log.Warn("colab: uploads to the runtime failed for lectures in a row; it takes no more lectures and is released now",
+				"lectures", n)
+			return b.failedErr(s, out.jobDir, j, "", err)
+		}
+	}
 	if !stopped && (ctx.Err() != nil || jobOnlyFailure(err)) && b.keepFor(s, j) {
-		switch {
-		case out.jobDir == "":
-		case ctx.Err() != nil:
+		if ctx.Err() == nil {
+			return b.keptFailure(s, j, out, err)
+		}
+		if out.jobDir != "" {
 			// retried (the runtime stays): a file that still cannot go
 			// releases the runtime once no other lecture runs on it
 			b.cleanupKept(context.WithoutCancel(jctx), s, out.jobDir)
-		default:
-			// a failure: the same, in the background (the lecture goes back
-			// now, v3.2.x)
-			b.markBusyDir(s, out.jobDir) // before the lecture can come back (T051)
-			b.handbackWG.Add(1)
-			go func() {
-				defer b.handbackWG.Done()
-				b.cleanupKept(b.bg, s, out.jobDir) // ends with the app (Close)
-			}()
 		}
-		if ctx.Err() != nil {
-			b.log.Info("colab: lecture cancelled; its files on the runtime were deleted, the runtime stays for the other lectures")
-			return newErr(CodeCancelled, nil, kindFallback, "", ctx.Err())
-		}
-		if Code(err) == "" {
-			err = fallbackErr(CodeUnavailable, map[string]any{"endpoint": "runtime"}, err)
-		}
-		b.mu.Lock()
-		b.noteErrLocked(infoOf(b.secrets.scrubErr(err)))
-		b.mu.Unlock()
-		b.log.Info("colab: lecture failed on Colab; back to the local devices (the runtime stays for the other lectures)",
-			"code", Code(err))
-		return err
+		b.log.Info("colab: lecture cancelled; its files on the runtime were deleted, the runtime stays for the other lectures")
+		return newErr(CodeCancelled, nil, kindFallback, "", ctx.Err())
 	}
 	if stopped || ctx.Err() != nil {
 		// 立即关机, an ending credential: released here, as before (their
 		// callers rely on the runtime being gone). The user's cancel: the
 		// release begins here and is waited for a few seconds at most
 		// (releaseCancelled).
-		return b.jobErr(ctx, jctx, s, err)
+		return b.jobErr(ctx, jctx, s, j, "", err)
 	}
 	// A failure: the lecture goes back now; its files (one attempt each)
 	// and the runtime go in the background (handBack).
-	return b.failedErr(s, out.jobDir, err)
+	return b.failedErr(s, out.jobDir, j, "", err)
+}
+
+// keptFailure is a lecture's failure on a runtime that stays for the other
+// lectures (keepFor, or retiring while another runs): its files are deleted
+// in the background (the lecture goes back now, v3.2.x) and the failure is
+// recorded as the last error.
+func (b *Backend) keptFailure(s *liveSession, j *jobState, out runOutcome, err error) error {
+	if out.jobDir != "" {
+		b.markBusyDir(s, out.jobDir) // before the lecture can come back (T051)
+		b.handbackWG.Add(1)
+		go func() {
+			defer b.handbackWG.Done()
+			b.cleanupKept(b.bg, s, out.jobDir) // ends with the app (Close)
+		}()
+	}
+	if Code(err) == "" {
+		err = fallbackErr(CodeUnavailable, map[string]any{"endpoint": "runtime"}, err)
+	}
+	b.mu.Lock()
+	b.noteErrLocked(infoOf(b.secrets.scrubErr(err)))
+	b.mu.Unlock()
+	b.log.Info("colab: lecture failed on Colab; back to the local devices (the runtime stays for the other lectures)",
+		append([]any{"code", Code(err), "lecture_step", b.stepOf(j)}, failFields(err)...)...)
+	return err
 }
 
 // failedErr classifies a failure of a lecture on Colab, records it as the
@@ -1219,8 +1364,11 @@ func (b *Backend) lectureFailed(ctx, jctx context.Context, s *liveSession, j *jo
 // it held one (V14.3 step 5: released at once — begun at once, not waited
 // for; v3.2.x). s nil: no session of this lecture's — nothing is released
 // (the session the backend has now is another lecture's: SEC2 H1, L3);
-// jobDir ("" = none) has its files deleted before the release.
-func (b *Backend) failedErr(s *liveSession, jobDir string, err error) error {
+// jobDir ("" = none) has its files deleted before the release. The log
+// line (faillog.go) says the lecture's step (lecture_step, j's hover-card
+// step), the operation that failed when it is not a step of the runtime
+// (op: "account", "credential"; step) and what the failed request got.
+func (b *Backend) failedErr(s *liveSession, jobDir string, j *jobState, op string, err error) error {
 	if st := statusOf(err); Code(err) == "" && (st == 401 || st == 403 || st == 404 || st == 410) && isRuntimeErr(err) {
 		err = fallbackErr(CodeSessionReclaimed, nil, err) // the runtime's Jupyter server is gone or refuses us
 	}
@@ -1237,7 +1385,11 @@ func (b *Backend) failedErr(s *liveSession, jobDir string, err error) error {
 	b.mu.Lock()
 	b.noteErrLocked(infoOf(b.secrets.scrubErr(err)))
 	b.mu.Unlock()
-	b.log.Info("colab: lecture failed on Colab; back to the local devices", "code", Code(err), "release", s != nil)
+	line := []any{"code", Code(err), "release", s != nil, "lecture_step", b.stepOf(j)}
+	if op != "" {
+		line = append(line, "step", op)
+	}
+	b.log.Info("colab: lecture failed on Colab; back to the local devices", append(line, failFields(err)...)...)
 	if s != nil {
 		b.handBack(s, jobDir, reason)
 	}
@@ -1278,8 +1430,8 @@ func decisionErr(d Decision) error {
 // background (failedErr). s nil: the lecture had no
 // session of its own (before or while borrowing): a cancel or a failure
 // releases nothing, since the session there may be another lecture's,
-// being borrowed (SEC2 L3).
-func (b *Backend) jobErr(ctx, jctx context.Context, s *liveSession, err error) error {
+// being borrowed (SEC2 L3). j and op are failedErr's.
+func (b *Backend) jobErr(ctx, jctx context.Context, s *liveSession, j *jobState, op string, err error) error {
 	cause := context.Cause(jctx)
 	switch {
 	case errors.Is(cause, errShutdownNow), errors.Is(cause, errAuthEnding):
@@ -1291,7 +1443,7 @@ func (b *Backend) jobErr(ctx, jctx context.Context, s *liveSession, err error) e
 		}
 		return newErr(CodeCancelled, nil, kindFallback, "", ctx.Err())
 	}
-	return b.failedErr(s, "", err)
+	return b.failedErr(s, "", j, op, err)
 }
 
 // stopReason is the release reason of a lecture whose context jctx was

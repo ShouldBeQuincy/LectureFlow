@@ -114,6 +114,12 @@ type Deps struct {
 	// follow Colab's card in Snapshot.Remotes; a running lecture without a
 	// title gets the one the device cards show.
 	RemoteCards func(ctx context.Context) []remote.Card
+
+	// PlanUsage is the account usage snapshot of a subscription provider
+	// (oai-step7: planusage.Service.Get; nil = none): the plan_usage of the
+	// provider rows whose capabilities.account_usage is plan_windows. It
+	// only reads memory; a snapshot never causes a query.
+	PlanUsage func(providerID string) (model.PlanUsage, bool)
 }
 
 // Service samples the GPU while front ends are connected (A10), caches
@@ -596,7 +602,7 @@ func (s *Service) build(ctx context.Context) Snapshot {
 		}
 	}
 	now := s.d.Now()
-	usage := s.usage(ctx, dayKey(now))
+	usage, usageAvailable := s.usage(ctx, ps)
 	holidays := s.holidays(ctx)
 	var devIn deviceInput
 	withDevices := s.devicesEnabled()
@@ -663,7 +669,8 @@ func (s *Service) build(ctx context.Context) Snapshot {
 		u := usage[p.ID]
 		row := Provider{
 			ID: p.ID, Name: p.Name,
-			Today: u.today, Total: u.total,
+			UsageTodayAvailable: &usageAvailable,
+			Today:               u.today, Total: u.total,
 			CacheHitRateToday: hitRate(u.today),
 			CacheHitRateTotal: hitRate(u.total),
 			Inflight:          pools[i].inflight,
@@ -673,9 +680,10 @@ func (s *Service) build(ctx context.Context) Snapshot {
 		// v2 P12.5: the accumulated per-request estimates, not today's tokens
 		// × a price (that would mix peak and off-peak usage); D3: null when
 		// every request of today was unpriced, the unpriced ones counted.
-		p := p
-		row.CostToday, row.CostUnpricedRequests = settings.DisplayCost(&p, u.today.Requests, u.unpricedToday, u.costToday)
-		row.Currency = settings.ProviderCurrency(p)
+		row.CostToday, row.Currency = u.cost.Scalar()
+		row.CostByCurrency, row.UnknownCosts = u.cost.ByCurrency, u.cost.Unknown
+		row.CostUnpricedRequests = u.cost.Unpriced
+		fillSubscription(&row, p, u.equivToday, s.d.PlanUsage) // oai-step5, oai-step7 (subscription.go)
 		s.fillBalance(&row, p)
 		snap.Providers = append(snap.Providers, row)
 	}
@@ -705,18 +713,20 @@ func (s *Service) fillBalance(row *Provider, p model.Provider) {
 }
 
 type usagePair struct {
-	today, total  Tokens
-	costToday     float64 // sum of today's usage_daily.estimated_cost
-	unpricedToday int64   // today's requests without a price (settings.UnpricedRequests)
+	today, total Tokens
+	cost         settings.DayCost
+	// equivToday: today's API-equivalent cost and requests without usage
+	// (subscription providers, oai-step5)
+	equivToday EquivTotal
 }
 
 // usage sums usage_daily per provider: today (local date) and all days.
-func (s *Service) usage(ctx context.Context, today string) map[string]usagePair {
+func (s *Service) usage(ctx context.Context, providers []model.Provider) (map[string]usagePair, bool) {
 	out := map[string]usagePair{}
 	if s.d.Store == nil {
-		return out
+		return nil, false
 	}
-	rows, err := s.d.Store.ListUsageDaily(ctx, "")
+	today, rows, costs, err := settings.ReadDailyUsage(ctx, s.d.Store, s.d.Now, true, providers)
 	s.mu.Lock()
 	prev := s.usageErr
 	if err != nil {
@@ -729,32 +739,23 @@ func (s *Service) usage(ctx context.Context, today string) map[string]usagePair 
 		if err.Error() != prev && ctx.Err() == nil {
 			slog.Error("resources: read usage_daily", "err", err)
 		}
-		return out
+		return nil, false
 	}
 	for _, r := range rows {
 		u := out[r.ProviderID]
 		addUsage(&u.total, r)
 		if r.Day == today {
 			addUsage(&u.today, r)
-			u.costToday += r.EstimatedCost
+			u.equivToday.Add(r)
 		}
 		out[r.ProviderID] = u
 	}
-	for id, u := range out {
-		if u.today.Requests == 0 {
-			continue
-		}
-		n, err := settings.UnpricedRequests(ctx, s.d.Store, id, today)
-		if err != nil {
-			if ctx.Err() == nil {
-				slog.Warn("resources: read unpriced requests", "provider", id, "err", err)
-			}
-			continue
-		}
-		u.unpricedToday = n
+	for id, cost := range costs {
+		u := out[id]
+		u.cost = cost
 		out[id] = u
 	}
-	return out
+	return out, true
 }
 
 func addUsage(t *Tokens, r model.UsageDaily) {
@@ -819,7 +820,6 @@ func TariffStateOf(p model.Provider, now time.Time, holidays tariff.HolidaySet) 
 }
 
 // dayKey is the local date of usage_daily.day (same as sched.Pool).
-func dayKey(now time.Time) string { return now.In(time.Local).Format("2006-01-02") }
 
 // resolveComputeType is SPEC §17.2 for the Backend text: auto → float16 at
 // ≥ 10 GB total VRAM, else int8_float16 (also when the total is unknown, as

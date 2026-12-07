@@ -110,6 +110,28 @@ type RemoteBatcher interface {
 	Slots() int
 }
 
+// RemoteAwaker is a RemoteBackend that may need the machine kept awake
+// beyond the scheduler's own runs (*colab.Backend.NeedsAwake: a runtime is
+// held — kept between lectures until its idle release is due, or being
+// released — for a bounded time; v3.3.x). The scheduler asks it at the end of every scan
+// and holds its power request (Options.KeepAwake) while it says so
+// (power.go). Without it nothing changes.
+type RemoteAwaker interface {
+	NeedsAwake() bool
+}
+
+// RemoteNeedsAwake reports whether the remote backend needs the machine
+// awake now (RemoteAwaker; false without a backend or without that method).
+// The desktop shell's own sleep blocker could ask it too (it follows
+// /api/app/activity, which does not say so yet).
+func (s *Scheduler) RemoteNeedsAwake() bool {
+	if s.remote == nil {
+		return false
+	}
+	a, ok := s.remote.(RemoteAwaker)
+	return ok && a.NeedsAwake()
+}
+
 // remoteOffloadHold: with local devices, Colab holds at most this many
 // lectures — one transcribing, one uploaded ahead (user decision
 // 2026-10-27 04:30).

@@ -234,6 +234,18 @@ const S = await import(new URL('view_system.js', base).href);
 const U = await import(new URL('util.js', base).href);
 await I.setLocale('zh-CN');
 
+// A09: a negative free-space sentinel remains unknown in diagnostic details.
+for (const loc of ['zh-CN', 'en']) {
+  await I.setLocale(loc);
+  const unknown = { code: 'components.disk_full', params: { required_mb: -1, free_mb: -1, id: 'asr-cuda' } };
+  assert.equal(S.checkText(unknown), U.errorInfoText(unknown), `${loc}: unknown free space`);
+  const known = { code: 'components.disk_full', params: { required_mb: 1024, free_mb: 300, id: 'asr-cuda' } };
+  assert.equal(S.checkText(known), U.errorInfoText({ ...known, params: { ...known.params, free_mb: U.fmtMB(300) } }), `${loc}: known free space`);
+  const zero = { code: 'components.disk_full', params: { required_mb: 1024, free_mb: 0, id: 'asr-cuda' } };
+  assert.equal(S.checkText(zero), U.errorInfoText({ ...zero, params: { ...zero.params, free_mb: U.fmtMB(0) } }), `${loc}: zero remains known`);
+}
+await I.setLocale('zh-CN');
+
 // ---- the table's wrapper: focusable, named, keeps the focus ----
 {
   const page = new El('div');

@@ -202,12 +202,20 @@
     "zh": "未检查",
     "params": []
   },
+  "check.api_skipped_budget": {
+    "zh": "今日预算已用完，已跳过连接检查。",
+    "params": []
+  },
   "check.api_skipped_deleted": {
     "zh": "未检查：提供商已删除",
     "params": []
   },
   "check.api_skipped_no_key": {
     "zh": "未检查：缺少 API key",
+    "params": []
+  },
+  "check.api_skipped_not_signed_in": {
+    "zh": "未检查：尚未登录",
     "params": []
   },
   "check.aria2c_external": {
@@ -244,6 +252,50 @@
       "version",
       "sha256"
     ]
+  },
+  "check.auth_expired": {
+    "zh": "登录已失效，需要重新登录",
+    "params": []
+  },
+  "check.auth_no_plan": {
+    "zh": "已登录，但这个账户没有允许 LectureFlow 使用 ChatGPT 套餐",
+    "params": []
+  },
+  "check.auth_not_acked": {
+    "zh": "尚未确认这种实验性接入的风险告知，暂不使用",
+    "params": []
+  },
+  "check.auth_not_installed": {
+    "zh": "没有找到所需的命令行工具",
+    "params": []
+  },
+  "check.auth_not_signed_in": {
+    "zh": "尚未登录",
+    "params": []
+  },
+  "check.auth_signed_in": {
+    "zh": "已登录",
+    "params": []
+  },
+  "check.auth_unavailable": {
+    "zh": "这个版本还不能使用这种登录",
+    "params": []
+  },
+  "check.auth_undecryptable": {
+    "zh": "保存的登录在这台电脑或这个系统用户下无法解密（数据目录可能来自别处），需要重新登录",
+    "params": []
+  },
+  "check.auth_unknown": {
+    "zh": "暂时无法确定登录状态",
+    "params": []
+  },
+  "check.auth_unreadable": {
+    "zh": "保存的登录现在读不出（没有退出登录）",
+    "params": []
+  },
+  "check.auth_wrong_billing": {
+    "zh": "命令行工具当前不是按订阅计费，暂不使用",
+    "params": []
   },
   "check.browser_ext_app_location": {
     "zh": "LectureFlow 正从磁盘映像或临时位置运行，关闭后浏览器扩展无法自动打开它",
@@ -578,6 +630,30 @@
   "check.hint_aria2c_dev": {
     "zh": "安装 aria2 并把 aria2c 加入 PATH，或在 config.toml 中设置 aria2c 的完整路径，然后点击“重新检查”",
     "params": []
+  },
+  "check.hint_auth_no_plan": {
+    "zh": "在设置页的“提供商”中为「{provider}」重新登录，并允许 LectureFlow 使用 ChatGPT 套餐",
+    "params": [
+      "provider"
+    ]
+  },
+  "check.hint_auth_restart": {
+    "zh": "重启 LectureFlow 后再看；仍读不出时，在设置页的“提供商”中为「{provider}」重新登录",
+    "params": [
+      "provider"
+    ]
+  },
+  "check.hint_auth_settings": {
+    "zh": "在设置页的“提供商”中为「{provider}」登录",
+    "params": [
+      "provider"
+    ]
+  },
+  "check.hint_auth_warning": {
+    "zh": "登录有一条提醒，请在设置页的“提供商”中查看「{provider}」",
+    "params": [
+      "provider"
+    ]
   },
   "check.hint_browser_ext_dev": {
     "zh": "开发版没有扩展宿主程序：先构建 lectureflow-nmhost（make.ps1 build），或安装 LectureFlow 桌面版",
@@ -1236,12 +1312,20 @@
       "path"
     ]
   },
+  "data_import.not_paused": {
+    "zh": "导入任务已经开始派发",
+    "params": []
+  },
   "data_import.outside_path": {
     "zh": "要导入的资料库里有 {count} 个文件路径指向资料库自己的文件夹之外，或指向另一条记录的文件（例如 {path}）。为了不让 LectureFlow 读取资料库之外的文件，不能导入",
     "params": [
       "count",
       "path"
     ]
+  },
+  "data_import.review_required": {
+    "zh": "导入来源已变化，或尚未确认服务商与服务器。请重新查看导入清单",
+    "params": []
   },
   "data_import.same_dir": {
     "zh": "这就是现在的数据目录（或与它重叠），请选择开发版的 data 文件夹",
@@ -1631,9 +1715,26 @@
     "zh": "未知的审阅操作，只支持 accept、reject、edit、reset",
     "params": []
   },
+  "provider.capability_unavailable": {
+    "zh": "提供商「{provider}」不支持这项操作（{capability}）",
+    "params": [
+      "provider",
+      "capability"
+    ]
+  },
+  "provider.cli_checking": {
+    "zh": "正在检测 Claude Code CLI，请稍候",
+    "params": []
+  },
   "provider.not_found": {
     "zh": "找不到这个提供商（可能已被删除），请刷新",
     "params": []
+  },
+  "provider.sign_in_required": {
+    "zh": "提供商「{provider}」尚未登录：请先在设置页的“提供商”中登录",
+    "params": [
+      "provider"
+    ]
   },
   "qa.empty": {
     "zh": "译文为空",
@@ -1788,6 +1889,18 @@
       "service"
     ]
   },
+  "settings.claude_cli_path_desktop_only": {
+    "zh": "只有 LectureFlow 桌面版可以指定 Claude Code CLI 的位置；这里请留空，让 LectureFlow 自动查找",
+    "params": []
+  },
+  "settings.claude_cli_path_invalid": {
+    "zh": "这个路径不是可用的 Claude Code 可执行文件：请选择这台电脑上原生安装版的 claude 可执行文件，或留空让 LectureFlow 自动查找",
+    "params": []
+  },
+  "settings.claude_cli_path_not_granted": {
+    "zh": "出于安全考虑，Claude Code CLI 的位置要在文件选择框里选中才能使用（之前的选择可能已失效，或应用重启过），请重新选择 claude 可执行文件",
+    "params": []
+  },
   "settings.message": {
     "zh": "{text}",
     "params": [
@@ -1813,6 +1926,10 @@
   },
   "state.conflict": {
     "zh": "当前状态不允许这个操作（状态可能刚刚变化），请刷新后再试",
+    "params": []
+  },
+  "subauth.login_changed": {
+    "zh": "登录状态已更改。请核对当前账户后再退出。",
     "params": []
   },
   "syllabus.bad_body": {

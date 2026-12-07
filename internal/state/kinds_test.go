@@ -12,6 +12,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -436,6 +437,146 @@ func TestInvalidateMaterialSetsUnknownBaseline(t *testing.T) {
 	// A deleted course is not an error.
 	if c, err := InvalidateCourseWith(f.ctx, f.st, hashers, "gone", StaleCause{Kind: StaleMaterials}); err != nil || len(c) != 0 {
 		t.Errorf("unknown course: %v %v", c, err)
+	}
+}
+
+func TestInvalidateMaterialSetsRebindRefreshesReason(t *testing.T) {
+	f := newFixture(t)
+	var calls atomic.Int64
+	hashers := slidesHashers(f.st, &calls, nil)
+	l, other := f.lecture(), f.lecture()
+	m := f.boundMaterial("slides.pdf", &l.ID, nil)
+	f.allDone(l.ID)
+	f.recordHashes(hashers, l.ID)
+	run := func() {
+		t.Helper()
+		if _, err := InvalidateCourseWith(f.ctx, f.st, hashers, f.course.ID, StaleCause{Kind: StaleMaterials}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run() // Establish the material-set baseline.
+	if err := f.st.SetMaterialLecture(f.ctx, m.ID, &other.ID); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	if got := reasonOf(f.lj(l.ID, model.StageSummary)); got != rMaterials(nil, []string{"slides.pdf"}) {
+		t.Fatalf("after unbind: %s", got)
+	}
+	if err := f.st.SetMaterialLecture(f.ctx, m.ID, &l.ID); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	for _, stage := range []string{model.StageSummary, model.StageTranslate} {
+		j := f.lj(l.ID, stage)
+		if j.Status != model.StatusStale || reasonOf(j) != rMaterials(nil, nil) {
+			t.Errorf("after rebind %s: %s %s", stage, j.Status, reasonOf(j))
+		}
+	}
+}
+
+func TestInvalidateMaterialSetsMissingBaselineKeepsReason(t *testing.T) {
+	f := newFixture(t)
+	var calls atomic.Int64
+	hashers := slidesHashers(f.st, &calls, nil)
+	l, other := f.lecture(), f.lecture()
+	m := f.boundMaterial("slides.pdf", &l.ID, nil)
+	f.allDone(l.ID)
+	f.recordHashes(hashers, l.ID)
+	run := func() {
+		t.Helper()
+		if _, err := InvalidateCourseWith(f.ctx, f.st, hashers, f.course.ID, StaleCause{Kind: StaleMaterials}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run()
+	if err := f.st.SetMaterialLecture(f.ctx, m.ID, &other.ID); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	want := rMaterials(nil, []string{"slides.pdf"})
+	base, ok, err := loadBaseline(f.ctx, f.st, f.course.ID)
+	if err != nil || !ok {
+		t.Fatalf("baseline: %v, %v", ok, err)
+	}
+	base.Lectures = map[string][]materialSeen{}
+	raw, err := json.Marshal(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.SetKV(f.ctx, model.KVMaterialSetsPrefix+f.course.ID, string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	f.boundMaterial("extra.pdf", &l.ID, nil)
+	run()
+	if got := reasonOf(f.lj(l.ID, model.StageSummary)); got != want {
+		t.Errorf("missing lecture baseline: reason = %s, want %s", got, want)
+	}
+	if err := f.st.SetKV(f.ctx, model.KVMaterialSetsPrefix+f.course.ID, "not json"); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	if got := reasonOf(f.lj(l.ID, model.StageSummary)); got != want {
+		t.Errorf("reason = %s, want %s", got, want)
+	}
+}
+
+func TestInvalidateMaterialSetsReasonUsesRecordedBaseline(t *testing.T) {
+	f := newFixture(t)
+	var calls atomic.Int64
+	hashers := slidesHashers(f.st, &calls, nil)
+	l, other := f.lecture(), f.lecture()
+	m := f.boundMaterial("slides.pdf", &l.ID, nil)
+	f.allDone(l.ID)
+	f.recordHashes(hashers, l.ID)
+	run := func() {
+		t.Helper()
+		if _, err := InvalidateCourseWith(f.ctx, f.st, hashers, f.course.ID, StaleCause{Kind: StaleMaterials}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run()
+	if err := f.st.SetMaterialLecture(f.ctx, m.ID, &other.ID); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	f.boundMaterial("extra.pdf", &l.ID, nil)
+	run()
+	want := rMaterials([]string{"extra.pdf"}, []string{"slides.pdf"})
+	for _, stage := range []string{model.StageSummary, model.StageTranslate} {
+		if got := reasonOf(f.lj(l.ID, stage)); got != want {
+			t.Errorf("%s reason = %s, want %s", stage, got, want)
+		}
+	}
+}
+
+func TestInvalidateMaterialSetsTrackedReasonKeepsOtherCause(t *testing.T) {
+	f := newFixture(t)
+	var calls atomic.Int64
+	hashers := slidesHashers(f.st, &calls, nil)
+	l, other := f.lecture(), f.lecture()
+	m := f.boundMaterial("slides.pdf", &l.ID, nil)
+	f.allDone(l.ID)
+	f.recordHashes(hashers, l.ID)
+	run := func() {
+		t.Helper()
+		if _, err := InvalidateCourseWith(f.ctx, f.st, hashers, f.course.ID, StaleCause{Kind: StaleMaterials}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run()
+	if err := f.st.SetMaterialLecture(f.ctx, m.ID, &other.ID); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	j := f.lj(l.ID, model.StageSummary)
+	otherReason := rGlossary(nil, 2)
+	if _, err := f.st.SetStaleReason(f.ctx, j.ID, otherReason); err != nil {
+		t.Fatal(err)
+	}
+	f.boundMaterial("extra.pdf", &l.ID, nil)
+	run()
+	if got := reasonOf(f.lj(l.ID, model.StageSummary)); got != otherReason {
+		t.Errorf("reason = %s, want %s", got, otherReason)
 	}
 }
 

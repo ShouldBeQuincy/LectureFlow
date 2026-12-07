@@ -81,6 +81,7 @@ func TestPowerSelfTestYieldsToSingleActiveDevice(t *testing.T) {
 	// CUDA idle: the test starts over from the first candidate.
 	de.asr.release(l.ID)
 	de.waitStatus(l.ID, model.StageASR, model.StatusDone)
+	de.s.Kick()
 	select {
 	case <-ft.started:
 	case <-time.After(5 * time.Second):
@@ -313,6 +314,7 @@ func TestPowerWorkerMemoryBudgetCountsSelfTests(t *testing.T) {
 	}
 	de.asr.release(l2.ID)
 	de.waitStatus(l2.ID, model.StageASR, model.StatusDone)
+	de.s.Kick()
 	select {
 	case <-mt.started:
 	case <-time.After(5 * time.Second):

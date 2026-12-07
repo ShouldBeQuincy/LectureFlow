@@ -48,7 +48,7 @@ import (
 
 // selftestScale multiplies the simulated self-test durations (tests make it
 // small; 1 = a test of about half a minute).
-var selftestScale = 1.0
+var selftestScale = newRaceConfig(1.0)
 
 const (
 	labelCUDA  = "NVIDIA GeForce RTX 5070 Ti Laptop GPU"
@@ -91,7 +91,7 @@ type testSeg struct {
 	phase string // waiting | clip | preparing_model | compiling_model | transcribing
 	step  int    // 1-based candidate, 0 before the first
 	cand  devices.Candidate
-	dur   float64 // seconds (before selftestScale)
+	dur   float64 // seconds (before selftestScale.Load())
 	end   float64 // cumulative end, seconds (scaled)
 }
 
@@ -175,6 +175,7 @@ func igpuBenchmark(s *store, now time.Time) *model.DeviceBenchmark {
 
 // noSampleFlag simulates a build without the bundled sample lecture.
 var noSampleFlag = flag.Bool("no-sample", false, "no bundled sample lecture: without a repaired lecture the device self-test is blocked (devices.go)")
+var noSampleTestOverride = newRaceConfig(false)
 
 // The bundled sample as the self-test records it (assets/sample: 65.5 s,
 // 174 reference words).
@@ -195,7 +196,7 @@ func (s *store) clipSource() (model.BenchmarkAudio, bool) {
 		start := (mid - 60000) / 1000 * 1000
 		return model.BenchmarkAudio{Source: model.BenchmarkSourceLec, LectureID: l.ID, StartMS: start + 1400, EndMS: start + 121800, ReferenceWords: 312}, true
 	}
-	if !*noSampleFlag {
+	if !*noSampleFlag && !noSampleTestOverride.Load() {
 		return bundledAudio, true
 	}
 	return model.BenchmarkAudio{}, false
@@ -344,7 +345,7 @@ func (s *store) planTest(d *mockDevice, now time.Time, hasRunning bool) *mockTes
 		if n := len(t.plan); n > 0 {
 			end = t.plan[n-1].end
 		}
-		seg.end = end + seg.dur*selftestScale
+		seg.end = end + seg.dur*selftestScale.Load()
 		t.plan = append(t.plan, seg)
 	}
 	if hasRunning {
@@ -781,7 +782,7 @@ func (m *mock) listDevices(w http.ResponseWriter, r *http.Request, s *store) {
 }
 
 func (m *mock) detectDevices(w http.ResponseWriter, r *http.Request, s *store) {
-	if !sleepCtx(r, settingsLatency) {
+	if !sleepCtx(r, settingsLatency.Load()) {
 		return
 	}
 	withStore(w, s, func(now time.Time) (int, any, error) {

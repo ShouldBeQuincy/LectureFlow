@@ -34,13 +34,13 @@ import (
 // The simulated copy: copyDuration for the bytes, then verifying, then a
 // restart during which /api/health does not answer.
 var (
-	setCopyDuration   = 8 * time.Second
-	setVerifyDuration = 1500 * time.Millisecond
-	setRestartGap     = 2 * time.Second
+	setCopyDuration   = newRaceConfig(8 * time.Second)
+	setVerifyDuration = newRaceConfig(1500 * time.Millisecond)
+	setRestartGap     = newRaceConfig(2 * time.Second)
 	// setNow is the clock of the simulated move (a test steps it instead of
 	// racing the wall clock: a busy machine could otherwise poll past the
 	// short verifying / restart windows and never see them).
-	setNow = time.Now
+	setNow = newRaceConfig(time.Now)
 )
 
 const (
@@ -185,9 +185,9 @@ func (st *setState) status(now time.Time) (api.DataDirStatus, bool) {
 		out.Error = &model.ErrorInfo{Code: "data_dir.copy_failed", Params: map[string]any{"path": mv.path + `\lectures\01JD3631\media.mp4`}}
 	case frac < 1:
 		out.State, out.CopiedBytes = "copying", int64(frac*float64(mv.total))
-	case el < mv.copyDur+setVerifyDuration:
+	case el < mv.copyDur+setVerifyDuration.Load():
 		out.State, out.CopiedBytes = "verifying", mv.total
-	case el < mv.copyDur+setVerifyDuration+setRestartGap:
+	case el < mv.copyDur+setVerifyDuration.Load()+setRestartGap.Load():
 		out.State, out.CopiedBytes = "done", mv.total
 		return out, false // restarting
 	default: // the restarted server
@@ -202,7 +202,7 @@ func (st *setState) status(now time.Time) (api.DataDirStatus, bool) {
 func (m *mock) setDataDirStatus(w http.ResponseWriter, r *http.Request, _ *store) {
 	st := m.appSet()
 	st.mu.Lock()
-	out, up := st.status(setNow())
+	out, up := st.status(setNow.Load()())
 	st.mu.Unlock()
 	if !up {
 		codedError(w, http.StatusServiceUnavailable, "server.unavailable", map[string]any{"service": "restart"})
@@ -215,7 +215,7 @@ func (m *mock) setDataDirStatus(w http.ResponseWriter, r *http.Request, _ *store
 func (m *mock) setHealth(w http.ResponseWriter, r *http.Request, _ *store) {
 	st := m.appSet()
 	st.mu.Lock()
-	_, up := st.status(setNow())
+	_, up := st.status(setNow.Load()())
 	st.mu.Unlock()
 	if !up {
 		codedError(w, http.StatusServiceUnavailable, "server.unavailable", map[string]any{"service": "restart"})
@@ -240,13 +240,13 @@ func (m *mock) setMove(w http.ResponseWriter, r *http.Request, _ *store) {
 		writeJSON(w, status, api.ErrorBody{Error: *info})
 		return
 	}
-	mv := &setMoveRun{path: p, started: setNow(), fail: strings.Contains(strings.ToLower(p), "fail"), total: setDataSize, copyDur: setCopyDuration}
+	mv := &setMoveRun{path: p, started: setNow.Load()(), fail: strings.Contains(strings.ToLower(p), "fail"), total: setDataSize, copyDur: setCopyDuration.Load()}
 	if strings.HasPrefix(scenario(r), "ob_") {
 		// the onboarding's move: a fresh install has hardly any data
 		mv.total, mv.copyDur = setFreshSize, setFreshCopy
 	}
 	st.move = mv
-	out, _ := st.status(setNow())
+	out, _ := st.status(setNow.Load()())
 	writeJSON(w, http.StatusAccepted, out)
 }
 
@@ -264,7 +264,7 @@ func (st *setState) checkTarget(p string) (int, *model.ErrorInfo) {
 	case strings.Contains(lp, "notempty"):
 		return http.StatusConflict, &model.ErrorInfo{Code: "data_dir.target_not_empty", Params: map[string]any{"path": p}}
 	}
-	if cur, _ := st.status(setNow()); cur.State == "copying" || cur.State == "verifying" {
+	if cur, _ := st.status(setNow.Load()()); cur.State == "copying" || cur.State == "verifying" {
 		return http.StatusConflict, &model.ErrorInfo{Code: "data_dir.in_progress"}
 	}
 	if strings.EqualFold(p, st.dataDir) {

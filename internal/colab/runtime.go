@@ -124,8 +124,8 @@ func (r *runtimeClient) requestLimit(hc *http.Client, ctx context.Context, metho
 	if err != nil {
 		return 0, nil, err
 	}
+	start := time.Now()
 	if r.slow != nil && len(body) < 64<<10 { // an audio chunk is as slow as the uplink
-		start := time.Now()
 		defer func() {
 			if took := time.Since(start); took >= slowRequest {
 				r.slow(method, endpointName(path), took)
@@ -145,12 +145,14 @@ func (r *runtimeClient) requestLimit(hc *http.Client, ctx context.Context, metho
 			// not transient: the same request is redirected the same way
 			return 0, nil, apiChanged(endpointName(path), rr.Error())
 		}
-		return 0, nil, netError{text: fmt.Sprintf("%s %s: %s", method, endpointName(path), netErrText(err))}
+		return 0, nil, netError{text: fmt.Sprintf("%s %s: %s", method, endpointName(path), netErrText(err)), kind: netErrKind(err),
+			endpoint: endpointName(path), method: method, took: time.Since(start)}
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return 0, nil, netError{text: fmt.Sprintf("%s %s: reading the answer: %s", method, endpointName(path), netErrText(err))}
+		return 0, nil, netError{text: fmt.Sprintf("%s %s: reading the answer: %s", method, endpointName(path), netErrText(err)),
+			kind: netErrKind(err), endpoint: endpointName(path), method: method, took: time.Since(start)}
 	}
 	if int64(len(b)) > limit {
 		// the default limit too: a truncated answer is never passed on
@@ -172,14 +174,13 @@ func endpointName(path string) string {
 	return "runtime"
 }
 
-func runtimeStatusErr(ep string, status int) error {
+// runtimeStatusErr is the error of a runtime request's unexpected status;
+// method and took (since start, how long the request took) go to the log
+// only (faillog.go).
+func runtimeStatusErr(ep, method string, status int, start time.Time) error {
 	switch {
-	case status == 401 || status == 403:
-		return &httpError{endpoint: ep, status: status}
-	case status == 404 || status == 410:
-		return &httpError{endpoint: ep, status: status}
-	case status == 429 || status >= 500:
-		return &httpError{endpoint: ep, status: status}
+	case status == 401 || status == 403, status == 404 || status == 410, status == 429 || status >= 500:
+		return &httpError{endpoint: ep, status: status, method: method, took: time.Since(start)}
 	}
 	return apiChanged(ep, "HTTP "+strconv.Itoa(status))
 }
@@ -199,12 +200,13 @@ func (r *runtimeClient) kernelHeaders() http.Header {
 // listKernels is GET /api/kernels: the readiness probe while booting.
 func (r *runtimeClient) listKernels(ctx context.Context) ([]string, error) {
 	const ep = "api/kernels"
+	start := time.Now()
 	st, b, err := r.request(ctx, http.MethodGet, "/api/kernels", nil, r.kernelHeaders(), nil, r.to())
 	if err != nil {
 		return nil, err
 	}
 	if st != http.StatusOK {
-		return nil, runtimeStatusErr(ep, st)
+		return nil, runtimeStatusErr(ep, http.MethodGet, st, start)
 	}
 	var list []map[string]json.RawMessage
 	if json.Unmarshal(b, &list) != nil {
@@ -225,12 +227,13 @@ func (r *runtimeClient) listKernels(ctx context.Context) ([]string, error) {
 // (jupyter-kernel-client KernelClient.start default name).
 func (r *runtimeClient) startKernel(ctx context.Context) (string, error) {
 	const ep = "api/kernels"
+	start := time.Now()
 	st, b, err := r.request(ctx, http.MethodPost, "/api/kernels", nil, r.kernelHeaders(), []byte(`{"name":"python3","path":null}`), r.to())
 	if err != nil {
 		return "", err
 	}
 	if st != http.StatusOK && st != http.StatusCreated {
-		return "", runtimeStatusErr(ep, st)
+		return "", runtimeStatusErr(ep, http.MethodPost, st, start)
 	}
 	var m map[string]json.RawMessage
 	if json.Unmarshal(b, &m) != nil || m == nil {
@@ -248,6 +251,7 @@ func (r *runtimeClient) startKernel(ctx context.Context) (string, error) {
 
 // deleteKernel is DELETE /api/kernels/{id}; 404/410 count as done.
 func (r *runtimeClient) deleteKernel(ctx context.Context, id string) error {
+	start := time.Now()
 	st, _, err := r.request(ctx, http.MethodDelete, "/api/kernels/"+url.PathEscape(id), nil, r.kernelHeaders(), nil, r.to())
 	if err != nil {
 		return err
@@ -255,7 +259,7 @@ func (r *runtimeClient) deleteKernel(ctx context.Context, id string) error {
 	if st == http.StatusNoContent || st == http.StatusOK || st == 404 || st == 410 {
 		return nil
 	}
-	return runtimeStatusErr("api/kernels", st)
+	return runtimeStatusErr("api/kernels", http.MethodDelete, st, start)
 }
 
 // ---- contents ----
@@ -283,6 +287,7 @@ var jsonHeader = http.Header{"Content-Type": {"application/json"}}
 func (r *runtimeClient) mkdir(ctx context.Context, path string) error {
 	const ep = "api/contents"
 	body, _ := json.Marshal(map[string]any{"type": "directory"})
+	start := time.Now()
 	st, _, err := r.request(ctx, http.MethodPut, contentsPath(path), r.contentsQuery(nil), jsonHeader, body, r.to())
 	if err != nil {
 		return err
@@ -290,7 +295,7 @@ func (r *runtimeClient) mkdir(ctx context.Context, path string) error {
 	if st == http.StatusOK || st == http.StatusCreated {
 		return nil
 	}
-	return runtimeStatusErr(ep, st)
+	return runtimeStatusErr(ep, http.MethodPut, st, start)
 }
 
 // upload writes data to path in chunks (upstream ContentsClient.upload
@@ -319,12 +324,13 @@ func (r *runtimeClient) upload(ctx context.Context, path string, data []byte, ch
 		if r.up != nil && len(body) >= bulkBody {
 			hc = r.up
 		}
+		start := time.Now()
 		st, _, err := r.requestWith(hc, ctx, http.MethodPut, contentsPath(path), r.contentsQuery(nil), jsonHeader, body, 3*r.to())
 		if err != nil {
 			return err
 		}
 		if st != http.StatusOK && st != http.StatusCreated {
-			return runtimeStatusErr(ep, st)
+			return runtimeStatusErr(ep, http.MethodPut, st, start)
 		}
 		if progress != nil {
 			progress(min(total, int64((i+1)*chunkSize)), total)
@@ -340,12 +346,13 @@ func (r *runtimeClient) upload(ctx context.Context, path string, data []byte, ch
 func (r *runtimeClient) download(ctx context.Context, path string) ([]byte, error) {
 	const ep = "api/contents"
 	q := r.contentsQuery(url.Values{"content": {"1"}, "format": {"base64"}, "type": {"file"}})
+	start := time.Now()
 	st, b, err := r.requestLimit(r.hc, ctx, http.MethodGet, contentsPath(path), q, nil, nil, 3*r.to(), maxResultAnswer)
 	if err != nil {
 		return nil, err
 	}
 	if st != http.StatusOK {
-		return nil, runtimeStatusErr(ep, st)
+		return nil, runtimeStatusErr(ep, http.MethodGet, st, start)
 	}
 	var m map[string]json.RawMessage
 	if json.Unmarshal(b, &m) != nil || m == nil {
@@ -382,6 +389,7 @@ func (r *runtimeClient) download(ctx context.Context, path string) ([]byte, erro
 
 // remove deletes a file or an empty directory; a missing one is fine.
 func (r *runtimeClient) remove(ctx context.Context, path string) error {
+	start := time.Now()
 	st, _, err := r.request(ctx, http.MethodDelete, contentsPath(path), r.contentsQuery(nil), nil, nil, r.to())
 	if err != nil {
 		return err
@@ -389,7 +397,7 @@ func (r *runtimeClient) remove(ctx context.Context, path string) error {
 	if st == http.StatusNoContent || st == http.StatusOK || st == 404 {
 		return nil
 	}
-	return runtimeStatusErr("api/contents", st)
+	return runtimeStatusErr("api/contents", http.MethodDelete, st, start)
 }
 
 // ---- kernel channels ----

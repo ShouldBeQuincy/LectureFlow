@@ -26,6 +26,14 @@ test('pickFiles: defaults and accepted options', () => {
   );
 });
 
+test('pickFiles: executable purpose is only for a single file', () => {
+  assert.equal(v.validatePickFiles([{ multiple: false, purpose: 'executable' }]).purpose, 'executable');
+  for (const opts of [{ purpose: 'executable' }, { multiple: true, purpose: 'executable' }, { multiple: false, purpose: 'folder' },
+    { multiple: false, purpose: null }, { multiple: false, purpose: 1 }]) {
+    rejects(() => v.validatePickFiles([opts]), /purpose/);
+  }
+});
+
 test('pickFiles: rejects wrong types, unknown keys and over-long values', () => {
   rejects(() => v.validatePickFiles(['x']), /object/);
   rejects(() => v.validatePickFiles([[]]), /object/);

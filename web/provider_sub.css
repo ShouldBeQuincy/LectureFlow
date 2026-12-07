@@ -1,0 +1,165 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (C) 2026 LectureFlow contributors. Licensed under the GNU AGPL v3 or later; see LICENSE. */
+/* The subscription providers' shared parts (provider_sub.js) and the
+   OpenAI family's own (provider_openai.js), oai-step5. Colours are the
+   tokens of style.css, except OpenAI's sign-in button: white with the black
+   ChatGPT mark on both themes, as OpenAI shows it. */
+
+/* ---- marks ---- */
+
+.sub-mark { display: inline-grid; place-items: center; flex: none; color: var(--text-2); line-height: 1; }
+.sub-mark .sub-line { display: block; }
+/* an official mark keeps its own proportions inside the box: never
+   stretched, recoloured or cropped */
+.sub-mark .sub-brand { display: block; width: 100%; height: 100%; object-fit: contain; }
+.sub-mark .sub-brand-on-dark { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .sub-mark .sub-brand-on-light { display: none; }
+  :root:not([data-theme="light"]) .sub-mark .sub-brand-on-dark { display: block; }
+}
+:root[data-theme="dark"] .sub-mark .sub-brand-on-light { display: none; }
+:root[data-theme="dark"] .sub-mark .sub-brand-on-dark { display: block; }
+.sub-mark-letter { font-family: var(--font-display); font-size: 15px; font-weight: 650; }
+
+/* the provider row's mark (36px box of the letter avatars) */
+.pv-avatar.pv-avatar-mark { color: var(--text-2); }
+
+/* ---- the dialog's "family → option" ---- */
+
+.sub-fam { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.sub-fam-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.sub-fam-tab { position: relative; display: inline-flex; cursor: pointer; }
+.sub-fam-tab input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.sub-fam-tab-face {
+  display: inline-flex; align-items: center; gap: 7px; min-height: 34px; padding: 0 12px;
+  border: 1px solid var(--border-2); border-radius: var(--r-md); background: var(--bg-card);
+  color: var(--text-2); font-size: var(--fs-md); font-weight: 500; white-space: nowrap;
+  transition: border-color var(--dur), background-color var(--dur), color var(--dur);
+}
+.sub-fam-tab:hover .sub-fam-tab-face { border-color: var(--border-3); color: var(--text-1); }
+.sub-fam-tab input:checked + .sub-fam-tab-face { border-color: var(--accent); background: var(--accent-soft); color: var(--text-1); font-weight: 600; }
+.sub-fam-tab input:focus-visible + .sub-fam-tab-face { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+
+.sub-opts { display: flex; flex-direction: column; gap: 8px; }
+.sub-opt {
+  display: flex; flex-direction: column; gap: 6px; padding: 10px 12px;
+  border: 1px solid var(--border-2); border-radius: var(--r-md); background: var(--bg-card);
+  transition: border-color var(--dur), background-color var(--dur);
+}
+.sub-opt:hover { border-color: var(--border-3); }
+.sub-opt.is-checked { border-color: var(--accent); background: var(--accent-soft); }
+.sub-opt.is-locked { border-style: dashed; background: var(--bg-sunken); }
+.sub-opt-main { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; min-width: 0; }
+.sub-opt-main input { margin-top: 3px; flex: none; }
+.sub-opt.is-locked .sub-opt-main { cursor: default; }
+.sub-opt-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.sub-opt-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.sub-opt-title .icon { color: var(--text-3); }
+.sub-opt-label { font-weight: 600; color: var(--text-1); }
+.sub-opt-hint { font-size: var(--fs-sm); color: var(--text-2); line-height: 1.5; overflow-wrap: anywhere; }
+.sub-opt-action { padding-left: 23px; }
+.sub-fam-single { margin: 0; display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 6px; line-height: 1.5; }
+.sub-fam-single strong { color: var(--text-1); font-weight: 600; }
+.sub-badge { height: 18px; padding: 0 6px; }
+
+/* Credit-first */
+.sub-credit {
+  display: flex; align-items: flex-start; gap: 8px; padding: 9px 12px;
+  border-radius: var(--r-md); background: var(--bg-sunken); color: var(--text-2);
+  font-size: var(--fs-sm); line-height: 1.5;
+}
+.sub-credit .icon { margin-top: 2px; flex: none; color: var(--text-3); }
+.sub-credit-title { color: var(--text-1); font-weight: 600; }
+.sub-credit-body { margin: 2px 0 0; }
+
+/* the provider dialog hides the fields a sign-in type does not take (and
+   its own notes) with the hidden attribute; a field's display: flex must
+   not show it again */
+.dlg-provider [hidden], .pv-sub [hidden] { display: none !important; }
+
+/* a sign-in type's fields in the dialog */
+.sub-dlg-note { margin: 0 0 12px; }
+.sub-overage { display: flex; align-items: flex-start; gap: 10px; }
+.sub-overage .dlg-hint { display: block; }
+.set-dlg-type-static { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+
+/* ---- capabilities ---- */
+
+.sub-cap-hint { display: inline-flex; align-items: flex-start; gap: 4px; }
+.sub-cap-hint .icon { margin-top: 2px; flex: none; color: var(--text-3); }
+.is-cap-off:disabled { opacity: 0.6; cursor: not-allowed; }
+/* a greyed-out slider in the disabled colours (its thumb is not the accent) */
+.set-range.is-cap-off:disabled::-webkit-slider-thumb { border-color: var(--border-3); background: var(--bg-sunken); transform: none; }
+.set-range.is-cap-off:disabled::-moz-range-thumb { border-color: var(--border-3); background: var(--bg-sunken); }
+.set-range.is-cap-off:disabled { cursor: not-allowed; }
+
+/* the role's provider with its mark inside the field: the select keeps
+   the cell's width and left edge, as the model's next to it */
+.rl-prov-ctl { position: relative; display: block; min-width: 0; }
+.rl-prov-ctl > .select { width: 100%; padding-left: 32px; }
+.rl-prov-mark { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); display: inline-grid; place-items: center; width: 18px; height: 18px; pointer-events: none; }
+.rl-row .sub-cap-hint { margin-top: 4px; }
+.rl-extra [hidden] { display: none !important; }
+.rl-fast { max-width: 100%; }
+.rl-fast .rl-sub { min-width: 0; overflow-wrap: anywhere; }
+
+/* ---- sign-in ---- */
+
+.sub-signin { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.sub-status, .sub-account, .sub-lead, .sub-hint { margin: 0; }
+.sub-status { display: flex; align-items: flex-start; gap: 6px; font-size: var(--fs-sm); line-height: 1.5; overflow-wrap: anywhere; }
+.sub-status .icon { margin-top: 3px; flex: none; }
+.sub-status-link { margin: 0; padding-left: 20px; font-size: var(--fs-sm); }
+.sub-status-link .set-link { margin: 0; }
+.sub-account { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; font-size: var(--fs-sm); color: var(--text-1); }
+.sub-account > .icon { flex: none; color: var(--ok); }
+.sub-account-label { font-weight: 500; overflow-wrap: anywhere; }
+.sub-lead { font-size: var(--fs-sm); color: var(--text-2); line-height: 1.5; }
+.sub-hint { line-height: 1.5; }
+.sub-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+
+/* the sign-in area of a provider row */
+.pv-sub { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; padding: 10px 12px; border: 1px solid var(--border-1); border-radius: var(--r-md); background: var(--bg-sunken); }
+.pv-plan-account { display: grid; min-width: 0; gap: 8px; }
+.pv-plan-account .btn, .pv-sub-locked .btn, .pv-sub:has(.pv-plan-account) .sub-account .btn { max-width: 100%; height: auto; min-height: 28px; white-space: normal; overflow-wrap: anywhere; }
+.pv-sub-usage { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.pv-sub-usage-fold > summary { cursor: pointer; min-height: 28px; padding: 4px 6px; border-radius: var(--r-xs); font-size: var(--fs-xs); color: var(--text-2); overflow-wrap: anywhere; }
+.pv-sub-usage-fold > summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+@media (max-width: 420px) {
+  .pv-sub-usage { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .pv-sub-usage > * { min-width: 0; }
+  .pv-sub-usage .pu-cell { grid-template-columns: minmax(0, 1fr); }
+  .pv-sub-usage .pu-v { justify-self: start; justify-content: flex-start; text-align: left; }
+  .pv-sub .btn { max-width: 100%; height: auto; min-height: 28px; white-space: normal; overflow-wrap: anywhere; }
+}
+.pv-sub-usage:empty, .pv-sub-wait:empty { display: none; }
+.pv-sub-locked { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+
+/* ---- the risk notice ---- */
+
+.dlg-sub-risk { width: min(580px, calc(100vw - 32px)); }
+.sub-risk-badge { margin: 0 0 10px; }
+.sub-risk-p { margin: 0 0 10px; line-height: 1.65; color: var(--text-1); }
+.sub-risk-confirm {
+  display: flex; align-items: flex-start; gap: 10px; margin: 6px 0 4px; padding: 10px 12px;
+  border: 1px solid var(--border-2); border-radius: var(--r-md); cursor: pointer; line-height: 1.5;
+}
+.sub-risk-confirm input { margin-top: 3px; flex: none; }
+
+/* ---- OpenAI (provider_openai.js) ---- */
+
+/* "Continue with ChatGPT": OpenAI's white button with the black ChatGPT
+   mark, the same on both themes (user 2026-11-23); the app's shape */
+.btn.oai-continue { background: #ffffff; color: #0d0d0d; border-color: light-dark(#d4d6db, #ffffff); box-shadow: var(--shadow-xs); }
+.btn.oai-continue:hover:not(:disabled) { background: #f2f3f5; border-color: light-dark(#c3c6cc, #f2f3f5); }
+.btn.oai-continue .oai-continue-mark { display: block; flex: none; width: 16px; height: 16px; }
+.btn.oai-continue[aria-disabled="true"]:focus-visible { background: #ffffff; color: #0d0d0d; }
+.oai-plan-badge { font-weight: 600; }
+.dlg-oai-welcome { width: min(440px, calc(100vw - 32px)); }
+
+@media (max-width: 960px) {
+  .sub-fam-tab-face { padding: 0 10px; }
+  .sub-opt-action { padding-left: 0; }
+}
+/* Risk notice paragraphs wrap on narrow dialogs without horizontal overflow. */
+.model-risk-body { min-width: 0; overflow-wrap: anywhere; }

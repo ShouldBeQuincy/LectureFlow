@@ -37,6 +37,7 @@ func newEnv(t *testing.T, sample string, mods ...func(*Options)) *testEnv {
 	rs := newReplay(t, sample)
 	kv := newDiskKV()
 	clk := newFakeClock()
+	rs.advance = clk.Advance
 	lg, lb := newTestLogger()
 	o := Options{KV: kv, ColabURL: rs.colabURL(), TokenURL: rs.tokenURL(), RevokeURL: rs.revokeURL(),
 		WorkerDir: workerDir(t), FFmpeg: "ffmpeg", RunFFmpeg: fakeFFmpeg(300), Logger: lg, Now: clk.Now, Sleep: clk.Sleep,

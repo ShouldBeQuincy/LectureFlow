@@ -394,24 +394,34 @@ func TestReplayFreeAccount(t *testing.T) {
 	e.checkClean(t)
 }
 
-// GET /tun/m/assign's "p" (Colab wants a reCAPTCHA) is logged; the borrowing
-// goes on as Colab decides.
+// GET /tun/m/assign's "p" (Colab wants a reCAPTCHA) is returned by getAssign
+// and logged by the borrowing (C214: once when it turns true, not by
+// getAssign itself, which the release paths call too); the borrowing goes
+// on as Colab decides.
 func TestAssignRecaptchaFlagLogged(t *testing.T) {
 	e := newFakeEnv(t, t4())
 	ctx := context.Background()
-	if _, _, _, err := e.b.tun.getAssign(ctx, newNotebookHash(), "T4", "", true); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(e.log.String(), "reCAPTCHA") {
-		t.Errorf("logged without p: %s", e.log.String())
+	if g, err := e.b.tun.getAssign(ctx, newNotebookHash(), "T4", "", true); err != nil || g.captcha {
+		t.Fatalf("p absent or false: captcha %v, err %v", g.captcha, err)
 	}
 	e.f.mu.Lock()
 	e.f.assignP = true
 	e.f.mu.Unlock()
-	if _, _, _, err := e.b.tun.getAssign(ctx, newNotebookHash(), "T4", "", true); err != nil {
+	if g, err := e.b.tun.getAssign(ctx, newNotebookHash(), "T4", "", true); err != nil || !g.captcha {
+		t.Fatalf("p=true: captcha %v, err %v", g.captcha, err)
+	}
+	if strings.Contains(e.log.String(), "reCAPTCHA") {
+		t.Errorf("getAssign logged p itself: %s", e.log.String())
+	}
+	// The borrowing logs it (the fake assigns at once all the same).
+	jp := &jobProgress{b: e.b, out: func(Event) {}, est: -1, j: &jobState{started: e.clk.Now()}}
+	if _, err := e.b.acquire(ctx, e.b.Settings(), jp); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(e.log.String(), "asks for a reCAPTCHA") {
-		t.Errorf("p=true not logged: %s", e.log.String())
+	if n := strings.Count(e.log.String(), "asks for a reCAPTCHA"); n != 1 {
+		t.Errorf("p=true logged %d times: %s", n, e.log.String())
+	}
+	if err := e.b.release(ctx, ReleaseQueueEmpty); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -29,8 +31,10 @@ import (
 	"lectureflow/internal/devices"
 	"lectureflow/internal/dirperm"
 	"lectureflow/internal/hwdetect"
+	"lectureflow/internal/llm"
 	"lectureflow/internal/model"
 	"lectureflow/internal/pyenv"
+	"lectureflow/internal/sched"
 	"lectureflow/internal/settings"
 )
 
@@ -56,8 +60,9 @@ type diagnostics struct {
 	// was made; mac-opti M3): macOS checks MLX instead of faster-whisper
 	// and CUDA. desktop: the server was made in desktop mode (the hints
 	// point to the Components page, desktopDiag).
-	goos    string
-	desktop bool
+	goos       string
+	desktop    atomic.Bool
+	installDir string
 
 	mu     sync.Mutex
 	checks []SystemCheck
@@ -100,12 +105,13 @@ type diagnostics struct {
 
 func newDiagnostics(s *Server) *diagnostics {
 	d := &diagnostics{
-		s:       s,
-		goos:    devices.GOOS,
-		desktop: s.desktop != nil,
-		ready:   make(chan struct{}),
-		kept:    map[string]SystemCheck{},
+		s:          s,
+		goos:       devices.GOOS,
+		installDir: s.installDir(),
+		ready:      make(chan struct{}),
+		kept:       map[string]SystemCheck{},
 	}
+	d.desktop.Store(s.desktop != nil)
 	for _, n := range selftestChecks {
 		d.kept[n] = checkWith(SystemCheck{Name: n, Status: statusWarn}, "check.not_run", nil)
 	}
@@ -276,9 +282,16 @@ func (d *diagnostics) specs(env diagEnv, withSelftest bool) []checkSpec {
 	}
 	providers := s.diagProviders()
 	for _, p := range providers {
+		if s.signsIn(p.id) { // oai-step5: the sign-in state, no key row (system_subscription.go)
+			specs = append(specs, checkSpec{checkAuthPrefix + p.name, func(ctx context.Context) SystemCheck { return s.checkAuth(ctx, p) }})
+			continue
+		}
 		specs = append(specs, checkSpec{"api_key:" + p.name, func(context.Context) SystemCheck { return s.checkAPIKey(p) }})
 	}
 	for _, p := range providers {
+		if !s.startupPing(p.id) { // oai-step5: no request on the user's plan
+			continue
+		}
 		specs = append(specs, checkSpec{"api:" + p.name, func(ctx context.Context) SystemCheck { return s.checkAPI(ctx, p) }})
 	}
 	return specs
@@ -998,12 +1011,28 @@ func (s *Server) checkAPI(ctx context.Context, dp diagProvider) SystemCheck {
 			c.setDetail("check.api_skipped_deleted", nil)
 			return c
 		}
-		if p.APIKey == "" && !settings.IsLocal(p.BaseURL) {
+		// oai-step5: whether it has its credential, by its capabilities
+		// (settings.CredentialReady: for an API-key type a key or a local
+		// address, as before)
+		if !s.set.CredentialReady(ctx, p) {
 			c.Status = statusWarn
-			c.setDetail("check.api_skipped_no_key", nil)
+			if p.Caps().Auth == model.AuthAPIKey {
+				c.setDetail("check.api_skipped_no_key", nil)
+			} else {
+				c.setDetail(codeAPISkippedNotSignedIn, nil)
+			}
 			return c
 		}
-		res := s.testConn(ctx, p, s.set.TestModel(ctx, p.ID))
+		var budget llm.ProbeBudget
+		if s.sc != nil {
+			budget = s.sc.Pool().BudgetExceededForModel
+		}
+		res := s.testConn(ctx, p, s.set.TestModel(ctx, p.ID), budget)
+		if res.SkippedBudget {
+			c.Status = statusWarn
+			c.setDetail("check.api_skipped_budget", nil)
+			return c
+		}
 		if !res.OK {
 			c.Status = statusWarn
 			c.setDetail("check.api_failed", map[string]any{"error": res.Error})
@@ -1022,6 +1051,11 @@ func (s *Server) checkAPI(ctx context.Context, dp diagProvider) SystemCheck {
 	if s.llm == nil {
 		c.Status = statusWarn
 		c.setDetail("check.api_skipped", nil)
+		return c
+	}
+	if s.sc != nil && s.sc.Pool().BudgetExceededFor(ctx, dp.id) {
+		c.Status = statusWarn
+		c.setDetail("check.api_skipped_budget", nil)
 		return c
 	}
 	t0 := time.Now()
@@ -1127,7 +1161,7 @@ func (d *diagnostics) mac() bool { return d.goos == "darwin" }
 // mode when the server was made: tests switch s.desktop later).
 func (s *Server) desktopDiag() bool {
 	if s.diag != nil {
-		return s.diag.desktop
+		return s.diag.desktop.Load()
 	}
 	return s.desktop != nil
 }
@@ -1350,6 +1384,41 @@ func (s *Server) mlxModelCheck() SystemCheck {
 
 // ---- handlers ----
 
+// The pool exposes the total unpriced count but keeps its currency breakdown
+// private. Only an unpriced day needs the additional ledger read. If the
+// sample changed, the client treats the missing attribution as unknown.
+func (s *Server) unpricedByCurrency(ctx context.Context, usage sched.Usage) map[string]int64 {
+	if s.set == nil {
+		// The legacy config-only recorder denominates its requests in CNY.
+		return map[string]int64{"CNY": usage.Unpriced}
+	}
+	day, rows, costs, err := settings.ReadDailyUsage(ctx, s.st, s.now, false, nil)
+	if err != nil {
+		return nil
+	}
+	result := map[string]int64{}
+	totals := map[string]float64{}
+	var requests, unpriced int64
+	for _, row := range rows {
+		cost, ok := costs[row.ProviderID]
+		if row.Day != day || !ok || cost.Subscription {
+			continue
+		}
+		requests += row.Requests
+		unpriced += cost.Unpriced
+		for currency, n := range cost.UnpricedByCurrency {
+			result[currency] += n
+		}
+		for currency, amount := range cost.ByCurrency {
+			totals[currency] += amount
+		}
+	}
+	if requests != usage.BudgetRequests || unpriced != usage.Unpriced || !maps.Equal(totals, usage.CostByCurrency) {
+		return nil
+	}
+	return result
+}
+
 // systemView is GET /api/system. ext-step1: nvidia-smi is read (the GPU
 // card) only with an NVIDIA GPU; only Colab (remote) has no device, power
 // or OpenVINO block, and without an NVIDIA GPU the device table leaves out
@@ -1377,11 +1446,15 @@ func (s *Server) systemView(ctx context.Context) System {
 			v.API[name] = APIInfo{Inflight: a.Inflight, Max: a.Max, RPMLimit: a.RPM}
 		}
 		if u, err := s.sc.UsageToday(ctx); err == nil {
-			v.UsageToday = UsageStats{PromptTokens: u.PromptTokens, CacheHitTokens: u.CacheHitTokens, CompletionTokens: u.CompletionTokens, EstimatedCost: u.EstimatedCost}
+			v.UsageTodayAvailable = true
+			v.BudgetHit = s.sc.Pool().UsageBudgetHit(u)
+			v.UsageToday = UsageStats{PromptTokens: u.PromptTokens, CacheHitTokens: u.CacheHitTokens, CompletionTokens: u.CompletionTokens, EstimatedCost: u.EstimatedCost, CostByCurrency: u.CostByCurrency, UnknownCosts: u.UnknownCosts, BudgetRequests: &u.BudgetRequests, UnpricedRequests: u.Unpriced}
+			if u.Unpriced > 0 {
+				v.UsageToday.UnpricedByCurrency = s.unpricedByCurrency(ctx, u)
+			}
 		} else {
 			slog.Warn("usage today", "err", err)
 		}
-		v.BudgetHit = s.sc.BudgetHit(ctx)
 	}
 	if free, err := s.freeSpace(s.dataDir); err == nil {
 		v.Disk.FreeMB = free >> 20
@@ -1599,7 +1672,7 @@ func (s *Server) configViewFor(env diagEnv) any {
 		"worker_dir": s.cfg.WorkerDir, "log_level": s.cfg.LogLevel,
 		"asr": asr,
 		"general": map[string]any{
-			"keep_original_media": g.KeepOriginalMedia, "notifications": g.Notifications, "daily_budget": g.DailyBudget,
+			"keep_original_media": g.KeepOriginalMedia, "notifications": g.Notifications, "daily_budget": g.DailyBudget, "daily_budgets": g.DailyBudgets,
 		},
 	}
 	if nvidia {

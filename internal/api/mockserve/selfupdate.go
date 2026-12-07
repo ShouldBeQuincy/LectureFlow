@@ -86,6 +86,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"lectureflow/internal/api"
@@ -94,12 +95,15 @@ import (
 )
 
 // The mock's timing (tests shorten it).
-var (
-	suCheckDur    = 1200 * time.Millisecond
-	suDownloadDur = 8 * time.Second
-	suImportDur   = 1500 * time.Millisecond
-	suTickEvery   = time.Second
-)
+type selfUpdateTiming struct {
+	checkDur, downloadDur, importDur, tickEvery time.Duration
+}
+
+var suTiming atomic.Pointer[selfUpdateTiming]
+
+func init() {
+	suTiming.Store(&selfUpdateTiming{1200 * time.Millisecond, 8 * time.Second, 1500 * time.Millisecond, time.Second})
+}
 
 const (
 	suCurrent    = "3.1.0"
@@ -287,7 +291,7 @@ func (st *suState) progress(now time.Time) int64 {
 		return 0
 	}
 	total := st.avail.Size
-	el := now.Sub(st.dlStart).Seconds() / suDownloadDur.Seconds()
+	el := now.Sub(st.dlStart).Seconds() / suTiming.Load().downloadDur.Seconds()
 	done := st.dlFrom + int64(float64(total-st.dlFrom)*el)
 	if done > total {
 		done = total
@@ -460,7 +464,7 @@ func (m *mock) suCheck(w http.ResponseWriter, r *http.Request, s *store) {
 	}
 	st.mu.Unlock()
 	suChanged(s)
-	suSleep(r.Context(), suCheckDur)
+	suSleep(r.Context(), suTiming.Load().checkDur)
 
 	now := time.Now()
 	st.mu.Lock()
@@ -549,7 +553,7 @@ func (m *mock) suEnsureTick(st *suState, s *store) {
 // suTick sends changed {kind: selfupdate} every suTickEvery while the
 // download runs, and once more when it ends by itself.
 func (m *mock) suTick(st *suState, s *store) {
-	tk := time.NewTicker(suTickEvery)
+	tk := time.NewTicker(suTiming.Load().tickEvery)
 	defer tk.Stop()
 	for range tk.C {
 		st.mu.Lock()
@@ -712,7 +716,7 @@ func (m *mock) suImport(w http.ResponseWriter, r *http.Request, s *store) {
 	}
 	st.mu.Unlock()
 	suChanged(s)
-	suSleep(r.Context(), suImportDur)
+	suSleep(r.Context(), suTiming.Load().importDur)
 
 	status, code, params := suImportCheck(names)
 	now := time.Now()

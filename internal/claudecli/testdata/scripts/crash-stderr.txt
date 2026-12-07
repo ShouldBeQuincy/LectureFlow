@@ -1,0 +1,10 @@
+# Constructed from the documentation, not a real recording (依据文档构造，非真实录制).
+# The CLI crashes after its init event: no result, exit code 3, stderr with
+# things that must be redacted from the detail (made-up values).
+stdout {"type":"system","subtype":"init","cwd":"C:\\Users\\user\\cwd","session_id":"00000000-0000-4000-8000-000000000001","tools":[],"mcp_servers":[],"model":"claude-sonnet-5-5","permissionMode":"default","slash_commands":[],"apiKeySource":"none","claude_code_version":"2.1.330","output_style":"default"}
+stderr panic: the CLI fell over (example)
+stderr using key sk-ant-api03-FAKEFAKEFAKEFAKE for nothing
+stderr Authorization: Bearer fake.token.value
+stderr jwt eyJhbGciOiJub25lIn0.eyJmYWtlIjp0cnVlfQ.c2ln
+stderr request 0123456789abcdef0123456789abcdef0123
+exit 3

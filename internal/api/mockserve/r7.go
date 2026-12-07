@@ -26,7 +26,7 @@ func seedHistory(s *store) {
 	for _, l := range s.lectures {
 		if l.OriginalFilename == historyLectureFile {
 			cost := 0.1842
-			s.history[l.ID] = api.UsageStats{PromptTokens: 1_118_400, CacheHitTokens: 806_200, CompletionTokens: 23_650, EstimatedCost: &cost}
+			s.history[l.ID] = api.UsageStats{PromptTokens: 1_118_400, CacheHitTokens: 806_200, CompletionTokens: 23_650, EstimatedCost: &cost, CostByCurrency: map[string]float64{"CNY": cost}}
 		}
 	}
 }
@@ -44,17 +44,9 @@ func (s *store) retireUsage(lectureID string, u api.UsageStats) {
 }
 
 func addUsageStats(a, b api.UsageStats) api.UsageStats {
-	out := api.UsageStats{PromptTokens: a.PromptTokens + b.PromptTokens, CacheHitTokens: a.CacheHitTokens + b.CacheHitTokens,
-		CompletionTokens: a.CompletionTokens + b.CompletionTokens}
-	if a.EstimatedCost != nil || b.EstimatedCost != nil {
-		c := 0.0
-		for _, p := range []*float64{a.EstimatedCost, b.EstimatedCost} {
-			if p != nil {
-				c += *p
-			}
-		}
-		out.EstimatedCost = &c
-	}
+	var out api.UsageStats
+	out.Add(a)
+	out.Add(b)
 	return out
 }
 

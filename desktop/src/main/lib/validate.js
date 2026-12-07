@@ -69,7 +69,7 @@ function validateNoArgs(args) {
 
 /**
  * validatePickFiles: pickFiles(opts?) with
- *   opts = { title?: string, multiple?: boolean,
+ *   opts = { title?: string, multiple?: boolean, purpose?: 'executable',
  *            filters?: [{ name: string, extensions: string[] }] }
  * Extensions are letters and digits only ("mp4", "pdf") or "*".
  */
@@ -79,7 +79,13 @@ function validatePickFiles(args) {
   const out = { title: undefined, multiple: false, filters: [] };
   if (opts === undefined || opts === null) return out;
   if (!isPlainObject(opts)) fail('pickFiles: options must be an object');
-  checkKeys(opts, ['title', 'multiple', 'filters'], 'pickFiles');
+  checkKeys(opts, ['title', 'multiple', 'filters', 'purpose'], 'pickFiles');
+  if (opts.purpose !== undefined) {
+    if (opts.purpose !== 'executable' || opts.multiple !== false) {
+      fail('pickFiles.purpose: executable requires a single-file pick (multiple: false)');
+    }
+    out.purpose = opts.purpose;
+  }
   if (opts.title !== undefined) out.title = checkString(opts.title, 'pickFiles.title', { min: 1, max: LIMITS.title });
   if (opts.multiple !== undefined) {
     if (typeof opts.multiple !== 'boolean') fail('pickFiles.multiple: expected a boolean');

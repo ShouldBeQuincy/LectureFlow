@@ -32,7 +32,8 @@ type StageView struct {
 	WarningInfo    *model.ErrorInfo `json:"warning_info,omitempty"`
 	AllowedActions []string         `json:"allowed_actions"`
 	// WaitingFor is set only for pending/queued stages (SPEC §9.5).
-	WaitingFor *string `json:"waiting_for,omitempty"`
+	WaitingFor     *string `json:"waiting_for,omitempty"`
+	BudgetCurrency string  `json:"budget_currency,omitempty"`
 	// Note: human-readable reason shown in the hover card, e.g.
 	// "首次运行，正在下载模型" (SPEC §17.2) or why rerun is unavailable (SPEC §17.5).
 	Note       *string    `json:"note,omitempty"`
@@ -70,10 +71,16 @@ type ASRCheckpointView struct {
 }
 
 type UsageStats struct {
-	PromptTokens     int64    `json:"prompt_tokens"`
-	CacheHitTokens   int64    `json:"cache_hit_tokens"`
-	CompletionTokens int64    `json:"completion_tokens"`
-	EstimatedCost    *float64 `json:"estimated_cost"` // null when no price configured
+	BudgetRequests     *int64             `json:"budget_requests,omitempty"`
+	UnpricedRequests   int64              `json:"cost_unpriced_requests,omitempty"`
+	UnpricedByCurrency map[string]int64   `json:"cost_unpriced_by_currency,omitempty"`
+	PromptTokens       int64              `json:"prompt_tokens"`
+	CacheHitTokens     int64              `json:"cache_hit_tokens"`
+	CompletionTokens   int64              `json:"completion_tokens"`
+	EstimatedCost      *float64           `json:"estimated_cost"` // null without a price or when currencies mix
+	CostByCurrency     map[string]float64 `json:"cost_by_currency,omitempty"`
+	UnknownCosts       []float64          `json:"unknown_costs,omitempty"`
+	Currency           string             `json:"currency,omitempty"`
 	// Remote (stage views only): the sub-step of an asr job running on
 	// colab:remote (SPEC-v3 V14.5 hover card); omitted otherwise.
 	Remote *model.RemoteStats `json:"remote,omitempty"`
@@ -391,13 +398,14 @@ type DiskInfo struct {
 
 // System is GET /api/system.
 type System struct {
-	Checks     []SystemCheck      `json:"checks"`
-	GPU        GPUInfo            `json:"gpu"`
-	API        map[string]APIInfo `json:"api"`
-	UsageToday UsageStats         `json:"usage_today"`
-	BudgetHit  bool               `json:"budget_hit"`
-	Disk       DiskInfo           `json:"disk"`
-	Config     any                `json:"config"` // read-only, API keys masked
+	Checks              []SystemCheck      `json:"checks"`
+	GPU                 GPUInfo            `json:"gpu"`
+	API                 map[string]APIInfo `json:"api"`
+	UsageToday          UsageStats         `json:"usage_today"`
+	UsageTodayAvailable bool               `json:"usage_today_available"`
+	BudgetHit           bool               `json:"budget_hit"`
+	Disk                DiskInfo           `json:"disk"`
+	Config              any                `json:"config"` // read-only, API keys masked
 
 	// SPEC-v2 I10 (phase 3b freeze, types_intel.go): the devices table, the
 	// power state and the OpenVINO environment. Omitted by builds before

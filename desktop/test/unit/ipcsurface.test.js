@@ -57,7 +57,7 @@ function loadPreload() {
  * stand-in electron module; handlers[channel](event, ...args) runs like
  * ipcMain.handle, shown lists the notifications shown.
  */
-function loadIpc() {
+function loadIpc(grantPaths = async () => true) {
   const handled = [];
   const listened = [];
   const handlers = {};
@@ -105,7 +105,7 @@ function loadIpc() {
     onOpenLogs: () => {},
     onRestoreDefault: () => {},
     openExternalLimit: () => true,
-    grantPaths: async () => true,
+    grantPaths,
     log,
   });
   return { handled: handled.sort(), listened: listened.sort(), handlers, shown, logs };
@@ -128,6 +128,15 @@ test('window.lectureflow exposes exactly the whitelist', () => {
   assert.deepEqual(Object.keys(exposed), ['lectureflow']);
   assert.deepEqual(Object.keys(exposed.lectureflow).sort(), WHITELIST);
   assert.deepEqual(Object.keys(exposed.lectureflow.components), ['importFile']);
+});
+
+test('a drop can register only a file, not an executable pick', async () => {
+  const grants = [];
+  const { handlers } = loadIpc(async (paths, kind = 'file') => grants.push({ paths, kind }));
+  const paths = ['C:/fixture/tools/claude.exe'];
+  await handlers['lf:grant-dropped'](appEvent, paths);
+  await assert.rejects(handlers['lf:grant-dropped'](appEvent, paths, 'executable'), /arguments/);
+  assert.deepEqual(grants, [{ paths, kind: 'file' }]);
 });
 
 test('the main process answers exactly these channels', () => {

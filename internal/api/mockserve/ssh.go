@@ -48,7 +48,7 @@ import (
 
 // sshInstallScale multiplies the simulated install (tests make it small; 1
 // = about 9 seconds).
-var sshInstallScale = 1.0
+var sshInstallScale = newRaceConfig(1.0)
 
 const (
 	sshHostKeyFP = "SHA256:k3mOckH0stKeyF1ngerprintOnlyF0rPreview00"
@@ -289,7 +289,7 @@ func (srv *sshSrv) advance(now time.Time) {
 	if srv.installAt.IsZero() {
 		return
 	}
-	if now.Sub(srv.installAt).Seconds() >= 9*sshInstallScale {
+	if now.Sub(srv.installAt).Seconds() >= 9*sshInstallScale.Load() {
 		srv.installAt = time.Time{}
 		srv.kitReady, srv.agent, srv.state, srv.lastErr = true, sshMockApp, sshremote.StateReady, nil
 	}
@@ -299,7 +299,7 @@ func (srv *sshSrv) installView(now time.Time) *sshremote.InstallView {
 	if srv.installAt.IsZero() {
 		return nil
 	}
-	e := now.Sub(srv.installAt).Seconds() / sshInstallScale
+	e := now.Sub(srv.installAt).Seconds() / sshInstallScale.Load()
 	switch {
 	case e < 1:
 		return &sshremote.InstallView{Step: "python", Fraction: round2(e)}

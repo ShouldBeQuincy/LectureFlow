@@ -231,7 +231,7 @@ func HasAnyPrice(p model.Provider) bool {
 // by model name that names a currency); nil when none is known.
 func ProviderCurrency(p model.Provider) *string {
 	if p.Currency != nil && strings.TrimSpace(*p.Currency) != "" {
-		c := *p.Currency
+		c := NormalizeCurrency(*p.Currency)
 		return &c
 	}
 	tf := parseProviderTariff(p.Tariff)
@@ -245,8 +245,23 @@ func ProviderCurrency(p model.Provider) *string {
 	sort.Strings(names)
 	for _, n := range names {
 		if c := strings.TrimSpace(tf.Models[n].Currency); c != "" {
+			c = NormalizeCurrency(c)
 			return &c
 		}
+	}
+	return nil
+}
+
+// EffectiveProviderCurrency preserves the old DeepSeek convention: a priced
+// provider that is still present but has no currency is counted as CNY.
+// An orphan historical amount has no such provider and remains unknown.
+func EffectiveProviderCurrency(p model.Provider) *string {
+	if c := ProviderCurrency(p); c != nil {
+		return c
+	}
+	if HasAnyPrice(p) {
+		c := "CNY"
+		return &c
 	}
 	return nil
 }
@@ -265,18 +280,36 @@ func (s *Service) RequestCost(providerID, modelName string, start time.Time, pro
 		return 0, "", false
 	}
 	var cfg *tariff.Tariff
-	peak := false
 	if hasTariff {
 		cfg = &tf
-		if len(tf.PeakWindows) > 0 {
-			peak, _ = tariff.State(start, tf, hol)
-		}
+	}
+	return requestCost(p, cfg, hol, modelName, start, promptTokens, cacheHitTokens, completionTokens)
+}
+
+func requestCost(p model.Provider, cfg *tariff.Tariff, hol tariff.HolidaySet, modelName string, start time.Time, promptTokens, cacheHitTokens, completionTokens int64) (cost float64, currency string, ok bool) {
+	peak := false
+	if cfg != nil && len(cfg.PeakWindows) > 0 {
+		peak, _ = tariff.State(start, *cfg, hol)
 	}
 	cost, currency, ok = tariff.Cost(cfg, FallbackPrice(p), strings.TrimSpace(modelName), peak, promptTokens, cacheHitTokens, completionTokens)
-	if ok && currency == "" && p.Currency != nil {
-		currency = *p.Currency
+	if ok {
+		currency = priceCurrency(p, currency)
 	}
 	return cost, currency, ok
+}
+
+// priceCurrency is the denomination used by a priced request: model,
+// provider, then the legacy default.
+func priceCurrency(p model.Provider, currency string) string {
+	if c := NormalizeCurrency(currency); c != "" {
+		return c
+	}
+	if p.Currency != nil {
+		if c := NormalizeCurrency(*p.Currency); c != "" {
+			return c
+		}
+	}
+	return "CNY"
 }
 
 // PeakState is P12.3 for a provider: whether now is in a peak window of its
@@ -486,6 +519,7 @@ func (s *Service) ApplyPhase2Defaults(ctx context.Context) (presetProviders []st
 		return presetProviders, 0, fmt.Errorf("补算已有用量的估算金额失败: %w", err)
 	}
 	if pricedRows > 0 {
+		s.changed()
 		slog.Info("usage_daily estimated_cost backfilled (SPEC-v2 P12.5, one time)", "rows", pricedRows)
 	}
 	return presetProviders, pricedRows, nil
@@ -513,7 +547,13 @@ func (s *Service) applyTariffPreset(ctx context.Context) ([]string, error) {
 				continue
 			}
 			v := preset
+			old := p
 			p.Tariff = &v
+			if dayCostBoundaryChanged(old, p) {
+				if err := freezeDayCost(ctx, tx, old, time.Now().Local().Format(time.DateOnly)); err != nil {
+					return err
+				}
+			}
 			if err := tx.UpdateProvider(ctx, p); err != nil {
 				return err
 			}
@@ -551,7 +591,19 @@ func (s *Service) backfillUsageCost(ctx context.Context) (int, error) {
 				continue
 			}
 			p, ok := findProvider(provs, r.ProviderID)
-			if !ok {
+			if !ok || !p.Caps().DailyBudget {
+				continue
+			}
+			// The backfill predates per-request bookkeeping. Replaying it on a
+			// frozen or partly unpriced row would charge the same tokens twice.
+			if _, frozen, err := tx.GetKV(ctx, frozenCostPrefix+r.Day+":"+r.ProviderID); err != nil {
+				return err
+			} else if frozen {
+				continue
+			}
+			if n, err := UnpricedRequests(ctx, tx, p.ID, r.Day); err != nil {
+				return err
+			} else if n > 0 {
 				continue
 			}
 			c, ok := p.EstimateCost(r.PromptTokens, r.CacheHitTokens, r.CompletionTokens)

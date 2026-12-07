@@ -50,6 +50,9 @@ const (
 
 // KV keys added in v2.
 const (
+	// Version still awaiting an input-hash check, one marker per course and cause.
+	KVPendingGlossaryPrefix = "pending_glossary_check:"
+	KVPendingJanitorPrefix  = "pending_janitor_check:"
 	// janitor_report:{course_id}:{glossary_version} → JSON JanitorReport (G3.3).
 	KVJanitorReportPrefix = "janitor_report:"
 	// janitor_report_latest:{course_id} → the glossary_version of the latest report.

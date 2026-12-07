@@ -45,6 +45,7 @@ import * as U from './util.js';
 import { appRequest } from './settings_app.js';
 import { createColabLogin } from './colab_login.js';
 import { keepChildren } from './components_ui.js';
+import { openExternal } from './onboarding_api.js';
 
 // ---- shared state: the resource snapshot's "remote" ----
 
@@ -408,6 +409,96 @@ export function leftoverText(lo) {
   return infoText({ code: lo.code, params: { accelerator: acc } });
 }
 
+// ---- C214: Colab asks for a reCAPTCHA (waiting_for remote_captcha) ----
+//
+// While Colab wants a reCAPTCHA it refuses every request for a runtime at
+// once; the user opens Colab once in a browser with the same Google account
+// and the borrowing goes on by itself. The workbench's Colab warning and the
+// resource panel's Colab card say it (captchaWaiting), with the way to
+// answer it (openColabButton: a click of the user's opens Colab's site).
+// Where it is known from:
+//   - the device card's entry of the lecture (remotes[].jobs[].waiting_for,
+//     or the Colab status's jobs[].waiting_for without a card; lead freeze
+//     2026-11-23: an optional string, at the wait step only, e.g.
+//     remote_queue or remote_captcha): an entry that has it says it;
+//   - else (a back end without the field) the lecture whose asr stage waits
+//     for its runtime (U.colabCaptchaWait: stats.remote.waiting_for), in the
+//     lecture views and in the job events that carry statistics (v3.2.x
+//     P1-c), noted here by lecture (noteCaptchaStage, noteCaptchaEvent) and
+//     held while the snapshot still has the session waiting for its runtime.
+
+export const COLAB_SITE = 'https://colab.research.google.com/';
+const captchaLectures = new Set(); // lecture ids last seen waiting for a reCAPTCHA
+const captchaListeners = new Set();
+
+function setCaptcha(id, on) {
+  if (!id || on === captchaLectures.has(id)) return;
+  if (on) captchaLectures.add(id);
+  else captchaLectures.delete(id);
+  for (const fn of [...captchaListeners]) fn();
+}
+
+/** A lecture's stage as read or merged (StageView): its asr stage says whether it waits for Colab's reCAPTCHA. */
+export function noteCaptchaStage(lectureId, st) {
+  if (st && st.stage === 'asr') setCaptcha(lectureId, U.colabCaptchaWait(st, null));
+}
+
+/**
+ * A job event: a lecture's asr stage that no longer runs does not wait; a
+ * running one's statistics say whether it does (an event without them
+ * changes nothing).
+ */
+export function noteCaptchaEvent(ev) {
+  if (!ev || ev.scope !== 'lecture' || ev.stage !== 'asr') return;
+  if (ev.status !== 'running') setCaptcha(ev.scope_id, false);
+  else if (ev.stats) noteCaptchaStage(ev.scope_id, { stage: 'asr', status: 'running', stats: ev.stats });
+}
+
+/** The event stream came back: what was noted may be out of date (the views read again and note anew). */
+export function forgetCaptcha() {
+  if (!captchaLectures.size) return;
+  captchaLectures.clear();
+  for (const fn of [...captchaListeners]) fn();
+}
+
+/** Calls fn when what is noted changes; returns the function that stops it. */
+export function onCaptchaChange(fn) {
+  captchaListeners.add(fn);
+  return () => captchaListeners.delete(fn);
+}
+
+const WAIT_CAPTCHA = 'remote_captcha';
+const saysWait = (j) => !!j && typeof j.waiting_for === 'string';
+
+/**
+ * Whether Colab asks for a reCAPTCHA now (res: a resources snapshot). An
+ * entry of the device card (else of the Colab status) with waiting_for says
+ * it itself: remote_captcha is a yes. Otherwise a lecture noted waiting for
+ * one counts while the session waits for its runtime (queued) and Colab's
+ * card, when it lists that lecture, has it at the wait step without a
+ * waiting_for of its own.
+ */
+export function captchaWaiting(res) {
+  const c = colabCard(res);
+  if (!c) return false;
+  const card = Array.isArray(res.remotes) ? res.remotes.find((x) => x && x.kind === 'colab') : null;
+  const listed = card && Array.isArray(card.jobs) ? card.jobs : [];
+  const own = card ? listed : Array.isArray(c.st.jobs) ? c.st.jobs : c.st.current ? [c.st.current] : [];
+  if (own.some((j) => saysWait(j) && j.waiting_for === WAIT_CAPTCHA)) return true;
+  if (!captchaLectures.size || c.st.state !== 'queued') return false;
+  for (const id of captchaLectures) {
+    const j = listed.find((x) => x && x.lecture_id === id);
+    if (!j) return true;
+    if (!saysWait(j) && (!j.stage || j.stage === 'wait')) return true;
+  }
+  return false;
+}
+
+/** "打开 Colab": opens Colab's site in the browser (the desktop shell's openExternal, else a new tab) when the user clicks it. */
+export function openColabButton(fkey, o = {}) {
+  return btn(t('resources.remote.open_colab'), { size: 'sm', icon: 'external-link', kind: o.kind, fkey, fnext: o.fnext, onclick: () => openExternal(COLAB_SITE) });
+}
+
 // RAM segment kinds left to right (internal/remote SegRAMDisk …); "used"
 // alone when the remote reports total and free only.
 export const SEG_KINDS = ['ramdisk', 'whisper', 'system', 'data', 'used'];
@@ -458,7 +549,8 @@ export function railColab(c) {
     const value = u && typeof u.gpu_util_pct === 'number' ? U.fmtPercent(u.gpu_util_pct / 100, 0) : '--';
     const lay = u ? ramSegments(u) : null;
     const title = [t('resources.remote.service', { accelerator: accel }), t('resources.rail.gpu', { value }), lay ? t('resources.remote.ram_free', { free: U.fmtMB(lay.free), total: U.fmtMB(lay.total) }) : ''];
-    return { value, sub: (c.machine && c.machine.requested) || accel, title: title.filter(Boolean).join(' · '), warn: false, mini: lay };
+    if (r.retiring) title.push(t('resources.remote.retiring'));
+    return { value, sub: (c.machine && c.machine.requested) || accel, title: title.filter(Boolean).join(' · '), warn: !!r.retiring, mini: lay };
   }
   const paid = a ? paidBalance(a) : typeof r.balance_cu === 'number' ? r.balance_cu : null;
   const left = paid != null && paid > 0 ? paid : freeQuota(a) || paid;
@@ -590,6 +682,9 @@ export function createColabSection(ui) {
   // WV-10: kept across redraws (render, appLoginBlock)
   let headEl = null;
   let formEl = null;
+  let foldEl = null;
+  let foldSessionOpen = false;
+  let foldForced = false;
   let loginEl = null;
   const redraw = () => alive && ui.rerender();
   // 3.1.0: the in-app sign-in (the gcloud component, then the Google sign-in)
@@ -807,7 +902,7 @@ export function createColabSection(ui) {
       'div',
       { class: 'colab-privacy', role: 'note' },
       icon('shield-check', { size: 16 }),
-      h('div', { class: 'colab-privacy-text' }, h('strong', null, t('settings.colab.privacy_title')), h('p', null, t('settings.colab.privacy')), h('p', { class: 'dim' }, t('settings.colab.fair_note'))),
+      h('div', { class: 'colab-privacy-text' }, h('strong', null, t('settings.colab.privacy_title')), h('p', null, t('settings.colab.privacy'))),
     );
   }
 
@@ -1018,7 +1113,12 @@ export function createColabSection(ui) {
     return ui.formRow(
       t('settings.colab.accel_label'),
       h('ul', { class: 'acc-list', role: 'radiogroup', 'aria-label': t('settings.colab.accel_label') }, list.map((x) => accelItem(x, eff, a))),
-      t('settings.colab.accel_measured_hint'),
+      h('details', { class: 'set-long-hint', onkeydown: (e) => {
+        if (e.key !== 'Escape' || !e.currentTarget?.open) return;
+        e.currentTarget.open = false;
+        e.currentTarget.querySelector('summary')?.focus();
+        e.stopPropagation();
+      } }, h('summary', null, t('settings.colab.accel_measured_summary')), h('p', null, t('settings.colab.accel_measured_hint'))),
       [
         chosenLock ? note('info', t('settings.colab.locked_note', { accelerator: s.accelerator, reason: lockText(chosenLock) })) : null,
         s.accelerator_chosen ? null : note('info', t('settings.colab.accel_default_account')),
@@ -1088,7 +1188,12 @@ export function createColabSection(ui) {
     return ui.formRow(
       t('settings.colab.fast_label'),
       ui.switchBtn(!!s.fast_mode, t('settings.colab.fast_label'), () => save('fast', { fast_mode: !s.fast_mode }), 'set:colab:fast'),
-      t('settings.colab.fast_hint'),
+      h('details', { class: 'set-long-hint', onkeydown: (e) => {
+        if (e.key !== 'Escape' || !e.currentTarget?.open) return;
+        e.currentTarget.open = false;
+        e.currentTarget.querySelector('summary')?.focus();
+        e.stopPropagation();
+      } }, h('summary', null, t('settings.colab.fast_summary')), h('p', null, t('settings.colab.fast_hint'))),
       [s.fast_mode && !effective ? note('info', t('settings.colab.fast_no_effect', { accelerator: accel })) : null, savingNote('fast')],
     );
   }
@@ -1122,7 +1227,7 @@ export function createColabSection(ui) {
     return ui.formRow(
       t('settings.colab.model_label'),
       h('div', { class: 'set-inline colab-model-line' }, inp, h('datalist', { id: 'colab-models' }, MODELS.map((m) => h('option', { value: m }))), prec),
-      t('settings.colab.model_hint'),
+      null,
       savingNote('model'),
     );
   }
@@ -1210,6 +1315,7 @@ export function createColabSection(ui) {
     if (!formEl) formEl = h('div', { class: 'card-bd set-form colab-form' });
     keepChildren(formEl, [
       privacyBlock(),
+      h('p', { class: 'set-note' }, t('settings.colab.fair_note')),
       saveError ? h('p', { class: 'set-note is-warn', role: 'alert' }, icon('circle-alert', { size: 13 }), h('span', null, saveError)) : null,
       h('h3', { class: 'colab-sub' }, t('settings.colab.auth_title')),
       authed ? null : appLoginBlock(),
@@ -1225,7 +1331,19 @@ export function createColabSection(ui) {
       waitRow(),
       batteryRow(),
     ]);
-    keepChildren(shell, [headEl, formEl]);
+    const stateText = !authed ? t('settings.colab.status_none') : t(view.settings.enabled ? 'settings.switch.on' : 'settings.switch.off');
+    if (!foldEl) foldEl = h('details', { class: 'set-section-fold set-colab-fold', dataset: { fold: 'colab' }, ontoggle: (e) => {
+      if (!e.target.isConnected) return;
+      if (e.target.dataset.navigationOpen === '1') delete e.target.dataset.navigationOpen;
+      if (e.target.open) foldSessionOpen = true;
+      else if (foldForced || foldSessionOpen) e.target.open = true;
+    } }, h('summary'));
+    foldEl.querySelector('summary').textContent = t('settings.summary_value', { label: t('settings.colab.privacy_title'), value: stateText });
+    foldForced = !!(saveError || view.held || (authed && view.settings.enabled));
+    if (foldForced) foldSessionOpen = true;
+    foldEl.open = foldForced || foldSessionOpen;
+    if (formEl.parentNode !== foldEl) foldEl.append(formEl);
+    keepChildren(shell, [headEl, foldEl]);
   }
 
   function retry() {

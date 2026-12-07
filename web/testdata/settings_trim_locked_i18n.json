@@ -1,0 +1,17 @@
+{
+  "baseline": "159e3d1a",
+  "key_pattern": "^(provider\\.openai\\.risk\\.|provider\\.sub\\.locked$|provider\\.openai\\.option\\.codex\\.locked$|provider\\.openai\\.codex\\.(reack|turn_off_message(_none)?|reset_credits(_named)?)$|model_risk\\.|provider\\.sub\\.fast\\.|provider\\.anthropic\\.notice\\.|provider\\.[a-z_]+\\.overage\\.|provider\\.anthropic\\.check_note$|settings\\.colab\\.(privacy_title|privacy|status_none_hint|enabled_hint|battery_hint|memory_hint|fair_note)$|provider\\.sub\\.usage\\.|provider\\.anthropic\\.usage\\.|settings\\.general\\.(keep_media_hint|budget_hint|mixed_currencies|budget_migration_notice|confirm_budgets|no_prices)$|settings\\.provider\\.(currency_legacy_note|prices_hint)$|waiting\\.plan_limit|provider\\.anthropic\\.state\\.(plan_limit|overage)\\.|errors\\.llm\\.(sub|cli)\\.plan_limit|provider\\.codex\\.credits\\.|settings\\.app\\.diag_privacy$|(settings\\.about|onboarding\\.privacy)\\.no_telemetry$|provider\\.openai\\.(option\\.)?plan\\.hint$|provider\\.openai\\.plan\\.lead$|errors\\.codexusage\\.blocked$|errors\\.subauth\\.|settings\\.downloads\\.connections_cap$|settings\\.about\\.license_text$|onboarding\\.import\\.confirm|dashboard\\.import_paused$)",
+  "excluded_keys": [
+    "provider.anthropic.usage.empty"
+  ],
+  "line_count": 198,
+  "sha256": {
+    "zh-CN": "5673543ff63217f45b64be9392bf32034c1946c90a954931de2c2e0230096223",
+    "en": "150e91e5ff757a3233489b351b5b1457adbb575b11a0ff21b6e38f212c0b16b8",
+    "zh-TW": "bcc0ba7fdd238bb85e3f0942404acaadfde560dd178e28d5eeb4c30352ec6894",
+    "yue-Hant-HK": "65068320aefa19d39694d61be2c94441ccb106eaf2e2950952ecae15abc32dc5",
+    "ru": "fb3996709477dbb5887997a20589b7d5600a725adf16fdf824afb82d821d28e2",
+    "hi": "5c626357c64dd63799dc931f2c38202f1cc0ed4945036ef3091ca39b090dffcd",
+    "context": "1d42154c0c78e82bf7bbe3193d81d6dd03c8a4332dd6848cbf19a8059ada17da"
+  }
+}

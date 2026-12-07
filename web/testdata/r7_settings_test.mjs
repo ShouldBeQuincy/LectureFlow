@@ -1000,6 +1000,17 @@ const settingsCtx = { resources: () => null, system: () => null, subscribe: () =
   await closePreset(dlg);
   assert.equal(roleWrites().length, 0, 'still no role written');
   clearToasts();
+  // Configured service, but every offered model is a risk model: the key is
+  // present, so the message must say that no ordinary model is available.
+  routes['GET /api/components/presets'].tiers[0].roles.repair.model = 'claude-mythos-5-2';
+  solo.models = ['claude-mythos-5-2'];
+  dlg = await openPreset();
+  dlg.querySelector('[data-fkey="set:preset:roles"]').click();
+  await settle(80);
+  assert.equal(open().length, 1, 'no confirmation without an ordinary model');
+  assert.deepEqual(toastTexts(), [t('settings.provider.preset_roles_no_model')], 'no ordinary model: said accurately');
+  await closePreset(dlg);
+  clearToasts();
   view.destroy();
   page.remove();
 }

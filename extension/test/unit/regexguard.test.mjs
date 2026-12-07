@@ -248,7 +248,8 @@ const ALLOWED = [
   ['lib/redact.js', 'const IDENTITY_FIELD = new RegExp('], // fixed patterns of the redactor
   ['lib/redact.js', 'const SEGMENT_RE = new RegExp('],
   ['lib/redact.js', "if (new RegExp(UUID_RE).test(m)) return '';"],
-  ['lib/redact.js', "if (new RegExp(`^${UUID_RE}$`).test(v)) cls = 'uuid';"],
+  ['lib/redact.js', 'const WHOLE_UUID = new RegExp(`^${UUID_RE}$`);'],
+  ['lib/redact.js', "segmentTemplates.set(source, { pattern: new RegExp(parts.join('(' + escaped + ')'), 'd'), id });"], // validated DASH pattern with captures around escaped literal ids
   ['lib/dash.js', 're = new RegExp(source);'], // DASH segment templates, not a profile; built linear (SEC18 低-9)
   ['lib/profile.js', "new RegExp(src, 'i'); // compiles only"], // checkProfile: compiles, never runs
   // classic scripts: their own copy of the guard; the compiled regex runs only in guardedTest (below)

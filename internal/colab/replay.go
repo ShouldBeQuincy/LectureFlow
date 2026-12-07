@@ -71,12 +71,16 @@ type ReplayRequest struct {
 
 // ReplayResponse is the answer. Body is sent as is; otherwise JSON is
 // marshalled, prefixed with the XSSI guard ")]}'\n" when XSSI is set.
+// HeldSec: the service held the request this long before it answered
+// (Colab's assign long poll, C214); the replay advances the test's fake
+// clock by it instead of waiting.
 type ReplayResponse struct {
 	Status  int               `json:"status"`
 	Headers map[string]string `json:"headers,omitempty"`
 	Body    string            `json:"body,omitempty"`
 	JSON    any               `json:"json,omitempty"`
 	XSSI    bool              `json:"xssi,omitempty"`
+	HeldSec float64           `json:"held_sec,omitempty"`
 }
 
 // ReplayWS is a kernel channels connection and its script.

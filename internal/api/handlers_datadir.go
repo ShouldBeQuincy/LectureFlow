@@ -20,6 +20,9 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -41,10 +44,42 @@ func init() {
 		h("POST /api/app/data-dir/check", s.postDataDirCheck)
 		h("GET /api/app/import", s.getDataDirStatus)
 		h("POST /api/app/import", s.postImport)
+		h("POST /api/app/import-preview", s.postImportPreview)
+		h("GET /api/app/import-pause", s.getImportPause)
+		h("POST /api/app/import-start", s.postImportStart)
 		h("DELETE /api/app/folder-pick", s.deleteFolderPick)
 		h("GET /api/app/old-data-dir", s.getOldDataDir)
 		h("DELETE /api/app/old-data-dir", s.deleteOldDataDir)
 	})
+}
+
+func (s *Server) getImportPause(w http.ResponseWriter, r *http.Request) {
+	v, _, err := s.kvGet(r.Context(), relocate.KVImportDispatchPaused)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"paused": v == "1"})
+}
+
+func (s *Server) postImportStart(w http.ResponseWriter, r *http.Request) {
+	v, _, err := s.kvGet(r.Context(), relocate.KVImportDispatchPaused)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if v != "1" {
+		writeError(w, http.StatusConflict, "data_import.not_paused", nil)
+		return
+	}
+	if err := s.st.SetKV(r.Context(), relocate.KVImportDispatchPaused, "0"); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if s.sc != nil {
+		s.sc.Kick()
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"paused": false})
 }
 
 // RelocateHooks connect the data directory move to other parts of the
@@ -153,7 +188,7 @@ func relocateStatus(code string) int {
 		return http.StatusForbidden
 	case relocate.CodeNotFresh, relocate.CodeSourceChanged, "data_dir.busy", "data_dir.in_progress", "data_dir.env_override":
 		return http.StatusConflict
-	case relocate.CodePathInvalid, relocate.CodePathTooLong, relocate.CodeSameDir, relocate.CodeTargetNotEmpty, relocate.CodeTargetInside,
+	case "data_import.review_required", relocate.CodePathInvalid, relocate.CodePathTooLong, relocate.CodeSameDir, relocate.CodeTargetNotEmpty, relocate.CodeTargetInside,
 		relocate.CodeTargetContains, relocate.CodeTargetNotWritable, relocate.CodeNotLectureFlow, relocate.CodeTooNew,
 		relocate.CodeImportSameDir, codeImportNetworkPath, relocate.CodeOutsidePath, relocate.CodeModified:
 		return http.StatusBadRequest
@@ -350,7 +385,40 @@ func (s *Server) getDataDirStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 type pathBody struct {
-	Path string `json:"path"`
+	Path   string `json:"path"`
+	Review string `json:"review,omitempty"`
+}
+
+func importReview(info relocate.SourceInfo) string {
+	b, _ := json.Marshal(struct {
+		Dir                        string
+		Version, Courses, Lectures int
+		Destinations               relocate.ImportDestinations
+		ReviewFingerprint          string
+	}{info.Dir, info.Version, info.Courses, info.Lectures, info.Destinations, info.ReviewFingerprint})
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
+func (s *Server) postImportPreview(w http.ResponseWriter, r *http.Request) {
+	if !s.desktopOnly(w, r) {
+		return
+	}
+	var in pathBody
+	if err := decodeJSON(r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if err := s.folderRefused(r.Context(), in.Path, false); err != nil {
+		s.writeRelocateError(w, r, err)
+		return
+	}
+	info, err := s.checkImportSource(r.Context(), in.Path)
+	if err != nil {
+		s.writeRelocateError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"destinations": info.Destinations, "review": importReview(info)})
 }
 
 // beginRun claims the run (409 data_dir.in_progress when one is going on or
@@ -645,13 +713,17 @@ func (s *Server) postImport(w http.ResponseWriter, r *http.Request) {
 		refuse(err)
 		return
 	}
+	if in.Review == "" || in.Review != importReview(info) {
+		refuse(model.Errorf("data_import.review_required", nil, nil))
+		return
+	}
 	progress := run.start("import", info.Dir, info.Bytes)
 	run.mu.Lock()
 	stage := run.stage
 	run.mu.Unlock()
 	go func() {
 		err := stage(context.Background(), relocate.ImportOptions{
-			Src: info.Dir, DataDir: dataDir, Fresh: s.libraryFresh, Progress: progress,
+			Src: info.Dir, DataDir: dataDir, Fresh: s.libraryFresh, Progress: progress, Reviewed: &info.Destinations,
 		})
 		if err == nil {
 			err = checkStagedPaths(context.Background(), dataDir)

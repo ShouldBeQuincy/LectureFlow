@@ -143,6 +143,9 @@ func (s *glossaryReviewStage) Run(ctx context.Context, courseID string, progress
 		return ctx.Err()
 	}
 	if err != nil {
+		if sched.IsLoginChangedRequeue(err) {
+			return err
+		}
 		if sched.IsPermanent(err) {
 			// Appendix D2: the janitor cannot be used (no provider, key
 			// refused, no credit, output cut off even for small batches).
@@ -170,7 +173,7 @@ func (s *glossaryReviewStage) Run(ctx context.Context, courseID string, progress
 		return err
 	}
 	if res.changed {
-		d.invalidate(ctx, courseID, state.StaleCause{Kind: state.StaleJanitor})
+		d.checkPendingGlossary(ctx, courseID, state.StaleJanitor)
 	}
 	d.events().Changed("terms", courseID)
 	d.events().Changed("course", courseID)
@@ -216,7 +219,7 @@ func (s *glossaryReviewStage) fallback(ctx context.Context, courseID string, cau
 			fmt.Errorf("术语表清道夫调用失败（%s），按常用词规则整理也失败：%w", detailOf(cause), err))
 	}
 	if changed {
-		d.invalidate(ctx, courseID, state.StaleCause{Kind: state.StaleJanitor})
+		d.checkPendingGlossary(ctx, courseID, state.StaleJanitor)
 	}
 	d.events().Changed("terms", courseID)
 	d.events().Changed("course", courseID)
@@ -561,7 +564,7 @@ func applyJanitor(ctx context.Context, st db.Store, courseID string, acts []jani
 		}
 		rep.Note, rep.NoteInfo = strings.Join(notes, "；"), noteInfo(append(parts, runParts...)...)
 		if len(items) > 0 {
-			if rep.Version, err = tx.BumpGlossaryVersion(ctx, courseID); err != nil {
+			if rep.Version, err = state.BumpGlossaryForCheck(ctx, tx, courseID, state.StaleJanitor); err != nil {
 				return err
 			}
 			changed = true

@@ -27,7 +27,7 @@ func TestMigration011Upgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := New(d)
-	c := model.Course{ID: NewID(), Name: "CSC3631"}
+	c := model.Course{ID: NewID(), Name: "CSC1003"}
 	if err := old.CreateCourse(ctx, c); err != nil {
 		t.Fatal(err)
 	}

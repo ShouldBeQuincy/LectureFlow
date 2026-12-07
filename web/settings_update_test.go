@@ -258,7 +258,7 @@ func TestSelfUpdateMirrorLimit(t *testing.T) {
 
 func TestSelfUpdateMounted(t *testing.T) {
 	app := readWeb(t, "settings_app.js")
-	for _, want := range []string{"import { createUpdateSection } from './settings_update.js';", "const updUI = createUpdateSection(ui);", "updUI.load();", "channelRow(),\n        updUI.rows(),", "updUI.onSettingsChanged();", "updUI.onChanged(ev);", "updUI.destroy();"} {
+	for _, want := range []string{"import { createUpdateSection } from './settings_update.js';", "const updUI = createUpdateSection(ui);", "updUI.load();", "desktop() ? channelRow() : null,\n        desktop() ? updUI.rows() : null,", "updUI.onSettingsChanged();", "updUI.onChanged(ev);", "updUI.destroy();"} {
 		if !strings.Contains(app, want) {
 			t.Errorf("settings_app.js does not mount the update rows: %q missing", want)
 		}

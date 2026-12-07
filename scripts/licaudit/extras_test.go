@@ -158,6 +158,7 @@ func refEntry(r *repo) ReferenceEntry {
 		Changes: "Reimplemented in Go; no code copied.", Details: "internal/thing/UPSTREAM.md",
 		LicenseText: "packaging/licenses/texts/up-1.0.LICENSE", LicenseTextSHA256: r.sum("packaging/licenses/texts/up-1.0.LICENSE"),
 		LicenseTextSource: "LICENSE in the wheel",
+		Note:              "Not a way of connecting that Example Corp supports.",
 	}
 }
 
@@ -175,6 +176,7 @@ func TestReferencesRenderedIntoNotices(t *testing.T) {
 		"### upstream-cli 1.0", "- License: Apache-2.0", "- Copyright 2026 Example Corp",
 		"- Referenced for: the wire protocol", "- Changes: Reimplemented in Go; no code copied.",
 		"- Details: `internal/thing/UPSTREAM.md`",
+		"- Note: Not a way of connecting that Example Corp supports.",
 		"Used by: upstream-cli 1.0 (LICENSE, copy in packaging/licenses/texts/up-1.0.LICENSE)",
 		"Apache License",
 	} {

@@ -351,7 +351,11 @@ func (c *conn) writeLoop() {
 			if !ok {
 				break
 			}
-			c.nc.SetWriteDeadline(time.Now().Add(c.s.writeTimeout))
+			if err := c.nc.SetWriteDeadline(time.Now().Add(c.s.writeTimeout)); err != nil {
+				c.s.log.Warn("nm: cannot set write deadline; closing the connection", "err", errText(err))
+				c.shutdown()
+				return
+			}
 			if err := bridge.WriteFrame(c.nc, b, bridge.MaxToBrowser); err != nil {
 				if c.ctx.Err() == nil {
 					c.s.log.Warn("nm: write failed; closing the connection", "err", errText(err))

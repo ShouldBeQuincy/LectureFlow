@@ -21,6 +21,9 @@ const (
 	CodeNoAPIKey                = "llm.no_api_key"                // provider
 	CodeUnknownRole             = "llm.unknown_role"              // role (config.toml only)
 	CodeProviderNotConfigured   = "llm.provider_not_configured"   // role, provider (config.toml only)
+	// CodeWireUnavailable: the provider's type speaks a wire (model.Wire*)
+	// this build cannot send yet.
+	CodeWireUnavailable = "llm.wire_unavailable" // provider
 
 	// the last failure of a request (SPEC §12, §17.6, appendix D2); every
 	// one has role and retries (transport retries made), some more
@@ -50,15 +53,49 @@ const (
 	CodeProbeNoAPIKey      = "llm.probe.no_api_key"           // provider
 	// CodeProbeFailed: a failed probe whose error has no code of its own.
 	CodeProbeFailed = "llm.probe.failed"
+
+	// the Claude Code CLI (model.WireCLIStream, cli.go); a rate limit, an
+	// overload, a time-out, a refusal and a truncation keep the codes above
+	CodeCLINotInstalled    = "llm.cli.not_installed"     // provider; extra CodeCLINpmShim when only an npm launcher was found
+	CodeCLINpmShim         = "llm.cli.npm_shim"          // (an extra sentence of CodeCLINotInstalled)
+	CodeCLITooOld          = "llm.cli.too_old"           // provider, version, min_version
+	CodeCLIIncompatible    = "llm.cli.incompatible"      // provider, version ("" = not known)
+	CodeCLISignedOut       = "llm.cli.signed_out"        // provider, expired
+	CodeCLIWrongBilling    = "llm.cli.wrong_billing"     // provider, auth_method ("unknown" = not known), vars (the billing variables of the environment; [] = none); extra CodeCLIBillingVars, CodeCLIAuthMethod
+	CodeCLIBillingVars     = "llm.cli.billing_vars"      // vars (an extra sentence of CodeCLIWrongBilling)
+	CodeCLIAuthMethod      = "llm.cli.auth_method"       // auth_method (an extra sentence of CodeCLIWrongBilling)
+	CodeCLIPlanLimit       = "llm.cli.plan_limit"        // provider, resets_at (RFC 3339, "" = not given), reason ("" | "overage"); extra CodeCLIPlanResets, CodeCLIOverage
+	CodeCLIPlanResets      = "llm.cli.plan_limit_resets" // resets_at (an extra sentence of CodeCLIPlanLimit)
+	CodeCLIOverage         = "llm.cli.overage"           // (an extra sentence of CodeCLIPlanLimit, reason overage)
+	CodeCLIBadModel        = "llm.cli.bad_model"         // role, retries, provider, model
+	CodeCLIUnexpectedAgent = "llm.cli.unexpected_agent"  // role, retries, provider
+	CodeCLIHooksActive     = "llm.cli.hooks_active"      // role, retries, provider (a Claude Code hook ran; the detail names its event)
+	CodeCLIBadOutput       = "llm.cli.bad_output"        // role, retries, provider
+	CodeCLICrashed         = "llm.cli.crashed"           // role ("" outside a request), retries, provider
+
+	// CodeCLIModelNeedsCredits: the model needs paid usage credits on the
+	// user's Claude plan (permanent: another model, or credits turned on).
+	CodeCLIModelNeedsCredits = "llm.cli.model_needs_credits" // role, retries, provider, model
 )
 
-// ErrorCodes lists the codes this package defines.
+// ErrorCodes lists the codes this package defines: the Claude Code CLI
+// wire's (cli_errors.go) and the Codex dialect's (codex_codes.go) after the
+// last failures of a request, the subscription wires' (subscription_codes.go)
+// last, so that the probe codes, the llm.sub.* codes and llm.sub.time_limit
+// keep their places (a test pins them).
 var ErrorCodes = []string{
-	CodeSnapshotProviderDeleted, CodeNoModel, CodeNoAPIKey, CodeUnknownRole, CodeProviderNotConfigured,
+	CodeSnapshotProviderDeleted, CodeNoModel, CodeNoAPIKey, CodeUnknownRole, CodeProviderNotConfigured, CodeWireUnavailable,
 	CodeTruncated, CodeRefusal, CodeNetwork, CodeTimeout, CodeIdleTimeout, CodeTimeLimit, CodeBadResponse, CodeRejected, CodeNoBalance,
 	CodeRateLimited, CodeOverloaded, CodeServerError, CodeRequestFailed,
+	CodeCLINotInstalled, CodeCLINpmShim, CodeCLITooOld, CodeCLIIncompatible, CodeCLISignedOut, CodeCLIWrongBilling,
+	CodeCLIBillingVars, CodeCLIAuthMethod, CodeCLIPlanLimit, CodeCLIPlanResets, CodeCLIOverage, CodeCLIBadModel, CodeCLIUnexpectedAgent,
+	CodeCLIHooksActive, CodeCLIBadOutput, CodeCLICrashed, CodeCLIModelNeedsCredits,
+	CodeCodexUsageLimit, CodeCodexQuotaExhausted, CodeCodexNotIncluded, CodeCodexWorkspaceDenied, CodeCodexBlocked, CodeCodexRejected,
 	CodeProbeNoModel, CodeProbeNoModelNoList, CodeProbeBadBaseURL, CodeProbeTimeout, CodeProbeNetwork,
 	CodeProbeHTTP, CodeProbeNotJSON, CodeProbeBadModelList, CodeProbeNoAPIKey, CodeProbeFailed,
+	CodeSubSignInNeeded, CodeSubTokenUnavailable, CodeSubPlanLimit, CodeSubUnsupportedField,
+	CodeSubNotEligible, CodeSubRejected, CodeSubEffortUnsupported, CodeSubFastResponseUnavailable, CodeSubInvalidRequest,
+	CodeSubTimeLimit,
 }
 
 // probeError is an error of TestConnection / ProbeModels: its text is the

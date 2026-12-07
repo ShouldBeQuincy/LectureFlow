@@ -4,6 +4,7 @@
 package stages
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +25,80 @@ import (
 	"lectureflow/internal/settings"
 	"lectureflow/internal/state"
 )
+
+type loginChangedJanitor struct{ calls int }
+
+func (j *loginChangedJanitor) Complete(context.Context, string, string, string, bool) (llm.Result, error) {
+	j.calls++
+	if j.calls == 1 {
+		return llm.Result{}, sched.LoginChangedRequeue(sched.ProviderAuth("deepseek", errors.New("sign-in changed")))
+	}
+	return llm.Result{Text: `{"actions":[]}`}, nil
+}
+
+func TestGlossaryReviewLoginChangeKeepsModelReview(t *testing.T) {
+	e := newEnv(t)
+	d := e.janitorDeps()
+	j := &loginChangedJanitor{}
+	d.LLM = j
+	e.term2("public", "公钥", model.SourceMaterial, nil)
+	e.enqueueReview()
+	s := e.stage(d, model.StageGlossaryReview)
+	if err := s.Run(e.ctx, e.course.ID, func(float64) {}); !sched.IsLoginChangedRequeue(err) {
+		t.Fatalf("first review error = %v, want a requeueable wait", err)
+	}
+	if _, err := glossary.LastRun(e.ctx, e.st, e.course.ID); !errors.Is(err, db.ErrNotFound) {
+		t.Fatalf("login change ran fallback: %v", err)
+	}
+	if err := s.Run(e.ctx, e.course.ID, func(float64) {}); err != nil {
+		t.Fatalf("review after re-admission: %v", err)
+	}
+	if j.calls != 2 {
+		t.Fatalf("model calls = %d, want 2", j.calls)
+	}
+	if report, err := glossary.LatestReport(e.ctx, e.st, e.course.ID); err == nil && report.Fallback {
+		t.Fatalf("review ran fallback after a current sign-in: %+v", report)
+	}
+}
+
+func TestGlossaryReviewLoginChangeRequeuesThroughScheduler(t *testing.T) {
+	e := newEnv(t)
+	d := e.janitorDeps()
+	j := &loginChangedJanitor{}
+	d.LLM = j
+	e.term2("public", "公钥", model.SourceMaterial, nil)
+	e.enqueueReview()
+	review := e.stage(d, model.StageGlossaryReview)
+	s, err := sched.New(sched.Options{Store: e.st, Config: e.cfg, Settings: d.Settings,
+		Stages: map[string]sched.Stage{review.Name(): review}, ScanInterval: 10 * time.Millisecond})
+	e.must(err)
+	ctx, cancel := context.WithCancel(e.ctx)
+	defer cancel()
+	e.must(s.Start(ctx))
+	defer s.Stop()
+	s.Kick()
+	deadline := time.After(5 * time.Second)
+	for {
+		job := e.job(model.ScopeCourse, e.course.ID, model.StageGlossaryReview)
+		if job.Status == model.StatusDone {
+			if j.calls != 2 || job.Attempt != 0 || len(s.ProviderWaits()) != 0 {
+				t.Fatalf("review after login change: calls=%d attempt=%d holds=%v", j.calls, job.Attempt, s.ProviderWaits())
+			}
+			if report, err := glossary.LatestReport(e.ctx, e.st, e.course.ID); err == nil && report.Fallback {
+				t.Fatalf("review used fallback: %+v", report)
+			}
+			return
+		}
+		if job.Status == model.StatusFailed {
+			t.Fatalf("review failed after login change: %+v", job)
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("review did not resume: status=%s calls=%d", job.Status, j.calls)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
 
 // ---------- helpers (pipeline-A, SPEC-v2 G1–G6) ----------
 
@@ -1146,4 +1221,62 @@ func TestGlossaryReviewNoOpsAndFixZh(t *testing.T) {
 		fmt.Sprint(extraCodes(n)) != "["+NoteJanitorNoops+"]" || !paramsMatch(&extras(n)[0], "n", 5) {
 		t.Errorf("note %+v", n)
 	}
+}
+
+func TestJanitorChangesLeaveRecoverableChecks(t *testing.T) {
+	e := newEnv(t)
+	c := e.course.ID
+	public := e.term2("public", "", model.SourceMaterial, nil)
+	other := e.term2("Ada Lovelace", "", model.SourceMaterial, nil)
+	check := func(version int) {
+		t.Helper()
+		want := ""
+		if version > 0 {
+			want = fmt.Sprint(version)
+		}
+		key := model.KVPendingJanitorPrefix + c
+		if got, _, err := e.st.GetKV(e.ctx, key); err != nil || got != want {
+			t.Fatalf("marker after commit = %q, want %q: %v", got, want, err)
+		}
+		calls := 0
+		for range 2 {
+			e.must(state.ResumeGlossaryChecks(e.ctx, e.st, func(ctx context.Context, id string, cause state.StaleCause) error {
+				calls++
+				if id != c || cause.Kind != state.StaleJanitor {
+					t.Fatalf("unexpected check for %s: %+v", id, cause)
+				}
+				return nil
+			}))
+		}
+		wantCalls := 0
+		if version > 0 {
+			wantCalls = 1
+		}
+		if calls != wantCalls {
+			t.Fatalf("%d replay calls, want %d", calls, wantCalls)
+		}
+	}
+	now := time.Now()
+	rep, changed, err := glossary.RunFallback(e.ctx, e.st, c, now)
+	e.must(err)
+	if !changed {
+		t.Fatal("fallback did not change a term")
+	}
+	check(rep.Version)
+	_, changed, err = glossary.RunFallback(e.ctx, e.st, c, now)
+	e.must(err)
+	if changed {
+		t.Fatal("fallback repeated")
+	}
+	check(0)
+	_, err = glossary.Undo(e.ctx, e.st, c, rep.Version, public.ID, now)
+	e.must(err)
+	check(rep.Version + 1)
+	actions := []janitorAction{{ID: other.ID, Action: model.JanitorDisable, Reason: "test"}}
+	applied, err := applyJanitor(e.ctx, e.st, c, actions, "test", "test", now, "", nil)
+	e.must(err)
+	if !applied.changed {
+		t.Fatal("review did not change a term")
+	}
+	check(rep.Version + 2)
 }

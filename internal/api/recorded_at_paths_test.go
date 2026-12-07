@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -44,13 +46,23 @@ func TestRecordedAtSameForUploadAndDownload(t *testing.T) {
 	}
 	for _, zone := range []string{"America/Los_Angeles", "Australia/Sydney"} {
 		t.Run(zone, func(t *testing.T) {
+			if os.Getenv("LECTUREFLOW_API_TZ_CHILD") != "1" {
+				cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.v", "-test.run=^TestRecordedAtSameForUploadAndDownload/"+zone+"$")
+				cmd.Env = append(os.Environ(), "TZ="+zone, "LECTUREFLOW_API_TZ_CHILD=1")
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("zone %s: %v\n%s", zone, err, out)
+				}
+				if !strings.Contains(string(out), "--- PASS: TestRecordedAtSameForUploadAndDownload/"+zone+" ") {
+					t.Fatalf("zone %s test did not execute:\n%s", zone, out)
+				}
+				return
+			}
 			loc, err := time.LoadLocation(zone)
 			if err != nil {
 				t.Fatal(err)
 			}
-			old := time.Local
 			time.Local = loc
-			t.Cleanup(func() { time.Local = old })
 
 			e := newEnv(t)
 			ctx := context.Background()

@@ -93,7 +93,7 @@ func (s *sqlStore) SetStaleReason(ctx context.Context, jobID, reason string) (bo
 
 // ---------- provider ----------
 
-const providerCols = `id, name, type, base_url, api_key, max_concurrency, rpm, balance_api, price_input, price_cache_hit, price_output, currency, created_at, tariff, offpeak_only`
+const providerCols = `id, name, type, base_url, api_key, max_concurrency, rpm, balance_api, price_input, price_cache_hit, price_output, currency, created_at, tariff, offpeak_only, allow_overage`
 
 func nullFloat(p *float64) any {
 	if p == nil {
@@ -114,15 +114,16 @@ func scanProvider(sc interface{ Scan(...any) error }) (model.Provider, error) {
 	var p model.Provider
 	var in, hit, out sql.NullFloat64
 	var cur, tariff sql.NullString
-	var offpeak int
+	var offpeak, overage int
 	var key string
 	err := sc.Scan(&p.ID, &p.Name, &p.Type, &p.BaseURL, &key, &p.MaxConcurrency, &p.RPM, &p.BalanceAPI,
-		&in, &hit, &out, &cur, &p.CreatedAt, &tariff, &offpeak)
+		&in, &hit, &out, &cur, &p.CreatedAt, &tariff, &offpeak, &overage)
 	// cred-enc (sealed.go): the plain key; "" when no key opens it for this
 	// provider and the origin of its base_url (sec3 L3)
 	p.APIKey = openProviderKey(p.ID, p.BaseURL, key)
 	p.PriceInput, p.PriceCacheHit, p.PriceOutput, p.Currency = floatPtr(in), floatPtr(hit), floatPtr(out), strPtr(cur)
 	p.Tariff, p.OffpeakOnly = strPtr(tariff), offpeak != 0
+	p.AllowOverage = overage != 0 // migration 016
 	return p, err
 }
 
@@ -156,10 +157,10 @@ func (s *sqlStore) InsertProvider(ctx context.Context, p model.Provider) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.q.ExecContext(ctx, `INSERT INTO provider (`+providerCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err = s.q.ExecContext(ctx, `INSERT INTO provider (`+providerCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		p.ID, p.Name, p.Type, p.BaseURL, key, p.MaxConcurrency, p.RPM, p.BalanceAPI,
 		nullFloat(p.PriceInput), nullFloat(p.PriceCacheHit), nullFloat(p.PriceOutput), nullStr(p.Currency), p.CreatedAt,
-		nullStr(p.Tariff), boolInt(p.OffpeakOnly))
+		nullStr(p.Tariff), boolInt(p.OffpeakOnly), boolInt(p.AllowOverage))
 	return duplicate(err)
 }
 
@@ -175,19 +176,19 @@ func (s *sqlStore) storedProviderKey(ctx context.Context, id string) (key, baseU
 
 const updateProviderSet = `UPDATE provider SET name = ?, type = ?, base_url = ?, max_concurrency = ?,
 		rpm = ?, balance_api = ?, price_input = ?, price_cache_hit = ?, price_output = ?, currency = ?,
-		tariff = ?, offpeak_only = ?`
+		tariff = ?, offpeak_only = ?, allow_overage = ?`
 
 func updateProviderArgs(p model.Provider) []any {
 	return []any{p.Name, p.Type, p.BaseURL, p.MaxConcurrency, p.RPM, p.BalanceAPI,
 		nullFloat(p.PriceInput), nullFloat(p.PriceCacheHit), nullFloat(p.PriceOutput), nullStr(p.Currency),
-		nullStr(p.Tariff), boolInt(p.OffpeakOnly)}
+		nullStr(p.Tariff), boolInt(p.OffpeakOnly), boolInt(p.AllowOverage)}
 }
 
 // UpdateProvider writes p. cred-enc / sec2-app L5: an unchanged key keeps
 // its stored (sealed) value; a key that changes, or is removed, replaces
 // the old one on the secure path (secure_delete, VACUUM, TRUNCATE
 // checkpoint), so the old key leaves no copy in free pages or the WAL.
-// Inside a transaction (VACUUM cannot run there) it is a plain UPDATE.
+// Inside a transaction the clean-up runs after commit.
 //
 // sec3 I4: an empty APIKey never removes a stored key that cannot be
 // decrypted here (the provider was read with "" for it): it stays as it
@@ -225,11 +226,16 @@ func (s *sqlStore) UpdateProvider(ctx context.Context, p model.Provider) error {
 }
 
 // writeProvider writes p's columns and api_key = key; secure: the old key
-// leaves the database (secure path unless inside a transaction).
+// leaves the database (after commit for a transaction).
 func (s *sqlStore) writeProvider(ctx context.Context, p model.Provider, key string, secure bool) error {
 	args := append(updateProviderArgs(p), key, p.ID)
 	q := updateProviderSet + `, api_key = ? WHERE id = ?`
 	if !secure || s.tx != nil {
+		if secure {
+			if err := s.markSecretCleanup(ctx); err != nil {
+				return err
+			}
+		}
 		res, err := s.q.ExecContext(ctx, q, args...)
 		return affectedOrNotFound(res, duplicate(err))
 	}
@@ -267,8 +273,7 @@ type ProviderKeyKeeper interface {
 
 // UpdateProviderClearKey writes p except its key and removes the stored
 // key, whatever it is (plain, sealed, or one that cannot be decrypted
-// here), in the same statement, on the secure path (inside a transaction
-// a plain UPDATE: the caller runs ScrubFreedSecrets after it). sec3 I4:
+// here), in the same statement, on the secure path. sec3 I4:
 // the explicit "clear the key" (settings: base_url moved to another
 // origin, sec2-app L2), since UpdateProvider keeps an unreadable key.
 func (s *sqlStore) UpdateProviderClearKey(ctx context.Context, p model.Provider) error {
@@ -284,15 +289,36 @@ type ProviderKeyClearer interface {
 	UpdateProviderClearKey(ctx context.Context, p model.Provider) error
 }
 
-// DeleteProvider deletes the provider; one with a key on the secure path
-// (L5) unless inside a transaction (the caller then runs
-// ScrubFreedSecrets after it).
+// markSecretCleanup records the recovery obligation in the deleting transaction.
+func (s *sqlStore) markSecretCleanup(ctx context.Context) error {
+	if s.scrubAfterCommit {
+		return nil
+	}
+	if err := s.SetKV(ctx, kvScrubPending, "1"); err != nil {
+		return err
+	}
+	s.scrubAfterCommit = true
+	return nil
+}
+
+// DeleteProvider deletes the provider; one with a key or an OAuth
+// credential (deleted with it: ON DELETE CASCADE, oauth_credential.go) on
+// the secure path (L5), including cleanup after a transaction commits.
 func (s *sqlStore) DeleteProvider(ctx context.Context, id string) error {
 	old, _, err := s.storedProviderKey(ctx, id)
 	if err != nil {
 		return err
 	}
-	if old == "" || s.tx != nil {
+	oauth, err := s.HasOAuthCredential(ctx, id)
+	if err != nil {
+		return err
+	}
+	if s.tx != nil && (old != "" || oauth) {
+		if err := s.markSecretCleanup(ctx); err != nil {
+			return err
+		}
+	}
+	if (old == "" && !oauth) || s.tx != nil {
 		return affectedOrNotFound(s.q.ExecContext(ctx, `DELETE FROM provider WHERE id = ?`, id))
 	}
 	var res sql.Result
@@ -305,7 +331,7 @@ func (s *sqlStore) DeleteProvider(ctx context.Context, id string) error {
 		return err
 	}
 	if compactErr != nil {
-		slog.Warn("db: the deleted API key may remain in the database's WAL until the next checkpoint", "provider", id, "err", compactErr)
+		slog.Warn("db: the deleted provider's credentials may remain in the database's WAL until the next checkpoint", "provider", id, "err", compactErr)
 	}
 	return affectedOrNotFound(res, nil)
 }
@@ -354,7 +380,8 @@ func (s *sqlStore) AddUsageDaily(ctx context.Context, u model.UsageDaily) error 
 }
 
 func (s *sqlStore) ListUsageDaily(ctx context.Context, sinceDay string) ([]model.UsageDaily, error) {
-	rows, err := s.q.QueryContext(ctx, `SELECT provider_id, day, requests, prompt_tokens, cache_hit_tokens, completion_tokens, estimated_cost
+	rows, err := s.q.QueryContext(ctx, `SELECT provider_id, day, requests, prompt_tokens, cache_hit_tokens, completion_tokens, estimated_cost,
+		equiv_cost, equiv_currency, usage_missing_requests, equiv_unpriced_requests
 		FROM usage_daily WHERE day >= ? ORDER BY day, provider_id`, sinceDay)
 	if err != nil {
 		return nil, err
@@ -363,8 +390,14 @@ func (s *sqlStore) ListUsageDaily(ctx context.Context, sinceDay string) ([]model
 	var out []model.UsageDaily
 	for rows.Next() {
 		var u model.UsageDaily
-		if err := rows.Scan(&u.ProviderID, &u.Day, &u.Requests, &u.PromptTokens, &u.CacheHitTokens, &u.CompletionTokens, &u.EstimatedCost); err != nil {
+		var equiv sql.NullFloat64
+		if err := rows.Scan(&u.ProviderID, &u.Day, &u.Requests, &u.PromptTokens, &u.CacheHitTokens, &u.CompletionTokens, &u.EstimatedCost,
+			&equiv, &u.EquivCurrency, &u.UsageMissingRequests, &u.EquivUnpricedRequests); err != nil {
 			return nil, err
+		}
+		if equiv.Valid {
+			v := equiv.Float64
+			u.EquivCost = &v
 		}
 		out = append(out, u)
 	}

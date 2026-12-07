@@ -45,6 +45,15 @@
 // where the job files live, the CPU and GPU sparklines, the same segmented
 // memory bar as Colab, the GPU memory used and the lectures running there;
 // not connected, one line (name and state).
+// oai-step5: a subscription provider's row (its usage row carries
+// equiv_partial and plan_usage) shows no balance: its sign-in state (the
+// family's words: "正在使用 ChatGPT 套餐"), the tokens LectureFlow recorded,
+// the API-equivalent cost with the sentence that it is not what the user
+// pays (and, where the capabilities have them, the usage the service
+// reports and "实际费用 不可用"), why it waits with what to do about it, and
+// "管理用量"; capabilities, sign-in and wait come from the provider views
+// (provider_usage.js), read again on the server's changes. The collapsed
+// rail's API cell is as before.
 
 import { h, clear, iconBtn, errorBlock, skeleton, preserveFocus, toast } from './dom.js';
 import { icon } from './icons.js';
@@ -53,6 +62,9 @@ import { t, has } from './i18n.js';
 import { tariffTag, updateTariffTag, hasPeaks } from './tariff_ui.js';
 import * as C from './settings_colab.js';
 import * as R from './settings_remote.js';
+import * as PU from './provider_usage.js';
+import { subApi } from './provider_sub.js';
+import { pageVisible } from './api.js';
 
 const NA = '--';
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -147,6 +159,7 @@ function balanceErrorText(p) {
 // subscribe(fn) (the app's job events)}
 export function mountInspector(el, opts) {
   let res = null;
+  let snapshotGenerations = PU.usageGenerations();
   let error = '';
   let loading = true;
   // stream-parallel: lecture id → progress of each playback file being made
@@ -155,9 +168,16 @@ export function mountInspector(el, opts) {
   const bgStreams = new Map();
   if (opts.subscribe) {
     opts.subscribe((type, ev) => {
+      // oai-step5: the subscription providers' views are read again when
+      // the server says they may have changed (provider_usage.js reads them
+      // only while a row needs them), and their rows follow
+      if (type === 'changed' && ev) PU.noteProvidersChanged(ev.kind);
+      else if (type === 'reconnected') PU.noteProvidersChanged('reconnected');
       const had = bgStreams.size;
-      if (type === 'reconnected') bgStreams.clear();
-      else if (type === 'job' && ev && ev.stage === 'stream') {
+      if (type === 'reconnected') {
+        bgStreams.clear();
+        C.forgetCaptcha(); // C214: the views read again and note it anew
+      } else if (type === 'job' && ev && ev.stage === 'stream') {
         if (ev.status === 'running') bgStreams.set(ev.scope_id, ev.progress || 0);
         else bgStreams.delete(ev.scope_id);
       } else return;
@@ -169,6 +189,10 @@ export function mountInspector(el, opts) {
       }
     });
   }
+  // oai-step5: the views read again (above): the subscription providers' rows follow
+  PU.onProviderViews(() => {
+    if (el.isConnected && parts && !parts.rail && res && parts.prov) updateProviders();
+  });
   // While the full panel is shown: {sw (GPU switch, kept), gpuBody, prov,
   // foot, provKey}; while collapsed: {rail: {k: value element}}. Updates
   // every 2 s change values in place — interactive elements are never
@@ -189,7 +213,11 @@ export function mountInspector(el, opts) {
     }
   }
 
-  function setResources(r) {
+  function setResources(r, atRead = PU.usageGenerations()) {
+    // GET and SSE deliver complete snapshots independently. Equal sample
+    // times are valid (provider counters may change between hardware ticks).
+    if (Date.parse(r?.sampled_at) < Date.parse(res?.sampled_at)) return false;
+    snapshotGenerations = atRead;
     const fresh = loading || !!error || offline;
     C.noteRemote(r && r.remote);
     pushHistory(r);
@@ -229,35 +257,86 @@ export function mountInspector(el, opts) {
       parts.gpuBody.replaceWith(g);
       parts.gpuBody = g;
     }
+    updateProviders();
+    parts.foot.textContent = t('resources.sampled_at', { time: timeOf(res.sampled_at) });
+  }
+
+  // Ask for the account once when the panel opens (or the signed-in
+  // account changes), never for every resource sample. The resulting
+  // provider_usage event refreshes the local snapshot; that snapshot
+  // remains the source of the resource row's figures.
+  const openedAccounts = new Map();
+  function readVisibleAccounts() {
+    if (!pageVisible() || el.closest('.is-player') || el.closest('.is-onboarding')) {
+      openedAccounts.clear();
+      return;
+    }
+    const keep = new Set();
+    for (const row of res.providers || []) {
+      if (!PU.isSubscriptionRow(row)) continue;
+      const v = PU.providerView(row.id);
+      if (!PU.canReadPlanAccount(v)) continue;
+      keep.add(row.id);
+      const identity = PU.planIdentity(v.auth);
+      if (openedAccounts.get(row.id) === identity) continue;
+      openedAccounts.set(row.id, identity);
+      subApi.account(row.id).catch((e) => {
+        if (openedAccounts.get(row.id) === identity) toast(e.message, 'warn');
+      });
+    }
+    for (const id of openedAccounts.keys()) if (!keep.has(id)) openedAccounts.delete(id);
+  }
+
+  function updateProviders() {
+    readVisibleAccounts();
     const key = provKeyOf();
-    if (key !== parts.provKey) {
-      const list = res.providers || [];
-      if (provShape(list) === parts.provShape) {
-        // same providers: rows change in place (the tags keep their hover)
-        for (const p of list) updateProviderRow(parts.provRows.get(p.id), p);
-      } else {
+    if (key === parts.provKey) return;
+    const list = res.providers || [];
+    if (provShape(list) === parts.provShape) {
+      // same providers: rows change in place (the tags keep their hover)
+      for (const p of list) updateProviderRow(parts.provRows.get(p.id), p);
+    } else {
+      // (a subscription row holds buttons: the focus on one is kept, R113 10)
+      preserveFocus(() => {
         const p = providersSection(list);
         parts.prov.replaceWith(p);
         parts.prov = p;
-      }
-      parts.provKey = key;
+      });
     }
-    parts.foot.textContent = t('resources.sampled_at', { time: timeOf(res.sampled_at) });
+    parts.provKey = key;
   }
 
   function budgetHit() {
     const sys = opts.system ? opts.system() : null;
-    return !!(sys && sys.budget_hit);
+    return !!(sys && sys.usage_today_available !== false && sys.budget_hit);
   }
 
+  function hitCurrencies() {
+    const sys = opts.system ? opts.system() : null;
+    const budgets = U.currencyBudgets(sys?.config?.general);
+    const { totals } = U.sumLocalCosts([sys?.usage_today || {}], 'estimated_cost');
+    return Object.entries(budgets).filter(([c, b]) => b > 0 && (totals.get(c) || 0) >= b).map(([c]) => c).join(', ');
+  }
+
+  // oai-step5: a subscription provider's row also follows its view (its
+  // sign-in, wait, capabilities; provider_usage.js)
   function provKeyOf() {
-    return JSON.stringify([budgetHit(), res.providers || []]);
+    return JSON.stringify([budgetHit(), res.providers || [], subViewsKey(res.providers || [])]);
   }
 
   // what decides the section's structure (rows are updated in place otherwise)
   function provShape(list) {
-    return JSON.stringify([budgetHit(), list.map((p) => p.id)]);
+    return JSON.stringify([budgetHit(), list.map((p) => (PU.isSubscriptionRow(p) ? [p.id, 'sub'] : p.id))]);
   }
+
+  // The views of the subscription providers' rows ('' without one: no read).
+  function subViewsKey(list) {
+    const subs = list.filter(PU.isSubscriptionRow);
+    if (!subs.length) return '';
+    return JSON.stringify(subs.map((p) => subSig(p, PU.providerView(p.id))));
+  }
+
+  const subSig = (p, v) => (v ? [PU.controlsKey(v), PU.planIdentity(v.auth), PU.accountState(v), v.capabilities || null, PU.publicPrices(v.family)] : null);
 
   function setError(msg) {
     if (res) return; // keep showing the last good snapshot
@@ -271,6 +350,7 @@ export function mountInspector(el, opts) {
     parts = null;
     const collapsed = document.documentElement.dataset.insp === 'collapsed';
     if (collapsed) {
+      openedAccounts.clear();
       el.append(buildRail());
       return;
     }
@@ -288,6 +368,7 @@ export function mountInspector(el, opts) {
       ),
     );
     if (offline) {
+      openedAccounts.clear();
       el.append(h('div', { class: 'insp-body' }, h('p', { class: 'insp-note tone-warn', role: 'status' }, icon('circle-alert', { size: 14 }), t('resources.offline_note'))));
       return;
     }
@@ -308,6 +389,7 @@ export function mountInspector(el, opts) {
       parts.gpuBody = gpuBody(res.gpu);
       gpuSec = h('section', { class: 'insp-sec', 'aria-label': t('resources.gpu.title') }, h('div', { class: 'insp-sec-head' }, h('h3', null, t('resources.gpu.title')), sw), parts.gpuBody);
     }
+    readVisibleAccounts();
     parts.prov = providersSection(res.providers || []);
     parts.provKey = provKeyOf();
     // without devices the remote area follows the GPU section
@@ -432,8 +514,15 @@ export function mountInspector(el, opts) {
     if (!c) return 'none';
     const r = c.st;
     const a = C.accountOf(r);
-    return JSON.stringify([remoteOpen(r), r.state, !!r.shutdown_after_current, remoteBusy, !!a, C.accountNeedsCheck(a), refreshing, !!(c.usage && C.ramSegments(c.usage))]);
+    return JSON.stringify([remoteOpen(r), r.state, !!r.shutdown_after_current, !!r.retiring, remoteBusy, !!a, C.accountNeedsCheck(a), refreshing, !!(c.usage && C.ramSegments(c.usage)), C.captchaWaiting(res)]);
   };
+  // C214: a lecture began or stopped waiting for Colab's reCAPTCHA (a job
+  // event, a bar drawn): the card (or the rail's cell) follows at once
+  C.onCaptchaChange(() => {
+    if (!parts || !res) return;
+    if (parts.rail) updateRail();
+    else updateRemote();
+  });
 
   function remoteArea() {
     const wrap = h('div', { class: 'insp-remote-slot' });
@@ -495,9 +584,26 @@ export function mountInspector(el, opts) {
         'section',
         { class: 'insp-sec insp-remote', 'aria-label': t('resources.remote.title') },
         remoteHead(),
-        h('div', { class: 'rc-body' }, ref.top, ref.ram ? ref.ram.el : null, ref.rest),
+        h('div', { class: 'rc-body' }, ref.top,
+          r.retiring ? h('p', { class: 'insp-note rc-retiring', role: 'status' }, t('resources.remote.retiring')) : null,
+          C.captchaWaiting(res) ? captchaNote() : null, ref.ram ? ref.ram.el : null, ref.rest),
         stopping ? null : h('div', { class: 'rc-actions' }, after, now),
       ),
+    );
+  }
+
+  // C214: Colab asks for a reCAPTCHA before it gives the session a runtime:
+  // why the lectures wait and what to do, said at once (as a missing
+  // authorization is), with "打开 Colab". Part of the area's shape (it holds
+  // a button: not replaced with every snapshot, a click must not get lost);
+  // a status, heard when it appears.
+  function captchaNote() {
+    return h(
+      'div',
+      { class: 'rc-captcha', role: 'status' },
+      h('p', { class: 'insp-note pw-wait tone-warn' }, icon('triangle-alert', { size: 14 }), h('span', null, t('resources.remote.captcha'))),
+      // gone with the note: the focus goes to the area's settings link
+      C.openColabButton('insp:remote:colab', { fnext: ['insp:remote:settings'] }),
     );
   }
 
@@ -1482,7 +1588,7 @@ export function mountInspector(el, opts) {
       'section',
       { class: 'insp-sec', 'aria-label': t('resources.providers') },
       h('div', { class: 'insp-sec-head' }, h('h3', null, t('resources.providers'))),
-      budgetHit() ? h('p', { class: 'insp-note insp-alert' }, icon('circle-pause', { size: 14 }), t('resources.budget_hit')) : null,
+      budgetHit() ? h('p', { class: 'insp-note insp-alert' }, icon('circle-pause', { size: 14 }), hitCurrencies() ? t('resources.budget_hit_currency', { currency: hitCurrencies() }) : t('resources.budget_hit')) : null,
       list.length ? list.map(providerRow) : h('p', { class: 'insp-note' }, t('resources.no_providers')),
     );
   }
@@ -1502,11 +1608,13 @@ export function mountInspector(el, opts) {
 
   // Everything of a provider row below its head (no interactive elements).
   function providerBody(p) {
+    const unknown = p.usage_today_available === false;
+    const na = t('provider.sub.usage.unavailable');
     const row = (k, tk, rate) => [
       h('span', { class: 'ptab-k' }, k),
-      h('span', { class: 'ptab-v' }, U.fmtTokens(tk.prompt_tokens)),
-      h('span', { class: 'ptab-v' }, U.fmtTokens(tk.completion_tokens)),
-      h('span', { class: 'ptab-v' }, rate == null ? NA : U.fmtPercent(rate, 0)),
+      h('span', { class: 'ptab-v' }, unknown ? na : U.fmtTokens(tk.prompt_tokens)),
+      h('span', { class: 'ptab-v' }, unknown ? na : U.fmtTokens(tk.completion_tokens)),
+      h('span', { class: 'ptab-v' }, unknown ? na : rate == null ? NA : U.fmtPercent(rate, 0)),
     ];
     const ts = p.tariff_state;
     return h(
@@ -1526,7 +1634,7 @@ export function mountInspector(el, opts) {
       ),
       // D3: part of today's requests had no price (not in the estimate);
       // without any estimate (cost_today null) only tokens are shown
-      p.cost_today != null && p.cost_unpriced_requests > 0
+      (p.cost_today != null || p.cost_by_currency || p.unknown_costs?.length) && p.cost_unpriced_requests > 0
         ? h('p', { class: 'insp-note', title: t('resources.unpriced_tip', { n: p.cost_unpriced_requests }) }, icon('info', { size: 13 }), t('resources.unpriced'))
         : null,
     );
@@ -1534,7 +1642,115 @@ export function mountInspector(el, opts) {
 
   const balKeyOf = (p) => JSON.stringify([p.balance, p.balance_currency, p.balance_error, p.balance_at]);
 
+  // ---- subscription providers (oai-step5) ----
+
+  // Everything of a subscription provider's row below its head that holds
+  // no control: concurrency, the tokens LectureFlow recorded (today and in
+  // all, "本地 Token 记录"), the usage cells (provider_usage.js: the
+  // API-equivalent cost with its sentence; the service's own usage and the
+  // actual charges where the capabilities have them; the requests without
+  // usage) and what the sign-in's state needs said. v: the provider's view
+  // (null until read: the cells of an official sign-in, nothing more).
+  function subBody(p, v) {
+    const unreadable = p.usage_today_available === false;
+    const missing = PU.allTokensMissing(p);
+    const na = t('provider.sub.usage.unavailable');
+    const row = (k, tk, rate, unknown) => [
+      h('span', { class: 'ptab-k' }, k),
+      h('span', { class: 'ptab-v' }, unknown ? na : U.fmtTokens(tk.prompt_tokens)),
+      h('span', { class: 'ptab-v' }, unknown ? na : U.fmtTokens(tk.completion_tokens)),
+      h('span', { class: 'ptab-v' }, unknown ? na : rate == null ? NA : U.fmtPercent(rate, 0)),
+    ];
+    const ts = p.tariff_state;
+    const acct = PU.accountState(v);
+    return h(
+      'div',
+      { class: 'prov-body' },
+      ts && ts.missing_holidays ? h('p', { class: 'insp-note prov-gap' }, icon('info', { size: 13 }), t('resources.missing_holidays')) : null,
+      h('div', { class: 'prov-conc', title: t('resources.conc_tip', { used: p.inflight, max: p.max }) }, h('span', { class: 'dim' }, t('resources.conc')), slots(p.inflight, p.max, t('resources.conc')), h('span', { class: 'num-strong' }, `${p.inflight} / ${p.max}`)),
+      h('div', { class: 'pu-cap' }, t('provider.sub.usage.tokens')),
+      h(
+        'div',
+        { class: 'ptab', role: 'table', 'aria-label': t('resources.usage_label', { name: p.name }) },
+        h('span', { class: 'ptab-h' }),
+        h('span', { class: 'ptab-h' }, t('resources.col.input')),
+        h('span', { class: 'ptab-h' }, t('resources.col.output')),
+        h('span', { class: 'ptab-h' }, t('resources.col.cache_hit')),
+        row(t('resources.row.today'), p.today || {}, p.cache_hit_rate_today, unreadable || missing),
+        row(t('resources.row.total'), p.total || {}, p.cache_hit_rate_total, unreadable || missing && p.total?.requests === p.today?.requests),
+      ),
+      h('div', { class: 'pu-cells is-compact' }, PU.usageCells(PU.currentUsageRow(p, v, snapshotGenerations), v ? v.capabilities : null, { compact: true, tokens: false, account: !PU.needsRiskAck(v), family: v ? v.family : '' })),
+      acct && acct.note ? h('p', { class: 'insp-note' + (acct.noteTone ? ' tone-' + acct.noteTone : '') }, icon(acct.noteTone === 'err' ? 'circle-alert' : 'triangle-alert', { size: 13 }), h('span', null, acct.note)) : null,
+    );
+  }
+
+  // The controls of a subscription provider's row, drawn anew only when
+  // what they are for changes (PU.controlsKey; a click must not get lost,
+  // and the wait is heard once): why it waits with its actions
+  // (PU.providerWaitLine), "登录" / "重新登录" (the provider's row on the
+  // settings page) while not signed in, and "管理用量" while it does not
+  // wait for its usage limit (the wait line has it then).
+  function subControls(p, v) {
+    const wrap = h('div', { class: 'prov-ctl' });
+    if (!v) return wrap;
+    const key = `insp:prov:${p.id}`;
+    const kind = U.providerWaitKind(v.wait && v.wait.waiting_for);
+    const line = PU.providerWaitLine(v.wait, { provider: v, fkey: key, fnext: [`${key}:manage`, `${key}:signin`, 'insp:toggle'] });
+    if (line) wrap.append(line);
+    const acct = PU.accountState(v);
+    const items = [];
+    if (acct && acct.signIn && kind !== 'provider_auth') {
+      const label = v.auth && v.auth.state === 'expired' ? t('provider.sub.usage.sign_in_again') : t('provider.sub.usage.sign_in');
+      items.push(h('a', { class: 'btn btn-sm', href: PU.providerSettingsHref(p.id), dataset: { fkey: `${key}:signin` } }, icon('log-in', { size: 14 }), h('span', { class: 'btn-label' }, label)));
+    }
+    if (PU.needsRiskAck(v) && !kind) items.push(h('a', { class: 'btn btn-sm', href: PU.providerSettingsHref(p.id), dataset: { fkey: `${key}:reack` } }, t('provider.openai.codex.reack')));
+    if ((!kind || kind === 'provider_auth') && !PU.needsRiskAck(v)) {
+      const m = PU.manageUsageLink(v.manage_usage_url, { fkey: `${key}:manage` });
+      if (m) items.push(m);
+    }
+    if (items.length) wrap.append(h('div', { class: 'prov-actions' }, items));
+    return wrap;
+  }
+
+  // The sign-in's state beside the name, its text and colour changed together in place.
+  function setSubState(ref, v) {
+    const acct = PU.accountState(v);
+    ref.state.hidden = !acct;
+    if (!acct) return;
+    if (ref.state.textContent !== acct.text) ref.state.textContent = acct.text;
+    const cls = `chip prov-state chip-${acct.tone === 'err' ? 'err' : acct.tone === 'ok' ? 'ok' : acct.tone === 'run' ? 'run' : acct.tone === 'warn' ? 'warn' : 'quiet'}`;
+    if (ref.state.className !== cls) ref.state.className = cls;
+  }
+
+  function subRow(p) {
+    const v = PU.providerView(p.id);
+    const ref = { sub: true, name: h('span', { class: 'prov-name' }, p.name), tag: null, tagSlot: h('span', { class: 'prov-tag' }), state: h('span', { class: 'chip prov-state', hidden: true }), body: subBody(p, v), ctl: subControls(p, v), ctlKey: PU.controlsKey(v) };
+    setTag(ref, p.tariff_state);
+    setSubState(ref, v);
+    if (parts && parts.provRows) parts.provRows.set(p.id, ref);
+    return h('div', { class: 'prov is-sub' }, h('div', { class: 'prov-head' }, ref.name, ref.tagSlot, ref.state), ref.body, ref.ctl);
+  }
+
+  function updateSubRow(ref, p) {
+    const v = PU.providerView(p.id);
+    if (ref.name.textContent !== p.name) ref.name.textContent = p.name;
+    setTag(ref, p.tariff_state);
+    setSubState(ref, v);
+    const body = subBody(p, v);
+    ref.body.replaceWith(body);
+    ref.body = body;
+    const k = PU.controlsKey(v);
+    if (k === ref.ctlKey) return;
+    ref.ctlKey = k;
+    preserveFocus(() => {
+      const c = subControls(p, v);
+      ref.ctl.replaceWith(c);
+      ref.ctl = c;
+    });
+  }
+
   function providerRow(p) {
+    if (PU.isSubscriptionRow(p)) return subRow(p);
     const ref = { name: h('span', { class: 'prov-name' }, p.name), tag: null, tagSlot: h('span', { class: 'prov-tag' }), bal: balanceEl(p), balKey: balKeyOf(p), body: providerBody(p) };
     setTag(ref, p.tariff_state);
     if (parts && parts.provRows) parts.provRows.set(p.id, ref);
@@ -1554,6 +1770,10 @@ export function mountInspector(el, opts) {
 
   function updateProviderRow(ref, p) {
     if (!ref) return;
+    if (ref.sub) {
+      updateSubRow(ref, p);
+      return;
+    }
     // T041: a provider renamed in the settings shows its new name with the next snapshot
     if (ref.name.textContent !== p.name) ref.name.textContent = p.name;
     setTag(ref, p.tariff_state);
@@ -1607,6 +1827,12 @@ export function mountInspector(el, opts) {
       ref.box.hidden = true;
       ref.box.style.display = 'none';
       return;
+    }
+    // C214: Colab asks for a reCAPTCHA — the cell in the warning colour,
+    // the reason in its tooltip
+    if (C.captchaWaiting(res)) {
+      cell.warn = true;
+      cell.title = [cell.title, t('resources.remote.captcha')].filter(Boolean).join(' · ');
     }
     ref.v.textContent = cell.value;
     ref.sub.textContent = cell.sub;

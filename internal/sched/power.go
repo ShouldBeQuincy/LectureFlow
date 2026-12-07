@@ -211,6 +211,15 @@ func (s *Scheduler) prunedNoticesLocked() []PowerNotice {
 // once (and the loop scans every ScanInterval anyway), a drop once the loop
 // is shutting down releases at once, and the loop's exit settles a pending
 // release (settleAwake). Calls are serialised (awakeMu).
+//
+// The remote backend (RemoteAwaker, v3.3.x) may need the machine awake
+// beyond the runs: while a Colab runtime is held after its lecture ended —
+// until its idle release is due, or while its release is retried — for a
+// bounded time (colab.Backend.NeedsAwake).
+// Every scan's end asks it (awakeScanEnd): the request is taken when it
+// says so, and kept while it does; with nothing running it is released at
+// the first scan's end at which it no longer does. Without a remote backend
+// that asks, nothing changes.
 func (s *Scheduler) awake(delta int) {
 	if s.keepAwake == nil {
 		return
@@ -262,35 +271,51 @@ func (s *Scheduler) awakeScanBegin() uint64 {
 // count is still 0. A scan that was already under way when the count
 // dropped may have listed the jobs before the ended run was requeued, so it
 // leaves the decision to the next one (which the drop kicked).
+//
+// It also asks the remote backend (RemoteNeedsAwake, outside awakeMu: the
+// backend takes its own lock): the request is taken while it needs the
+// machine awake, and once it no longer does, released if nothing runs and no
+// deferred release waits for a later scan.
 func (s *Scheduler) awakeScanEnd(scan uint64) {
 	if s.keepAwake == nil {
 		return
 	}
+	need := s.RemoteNeedsAwake()
 	s.awakeMu.Lock()
 	defer s.awakeMu.Unlock()
-	if s.awakePending && scan > s.awakeDropScan {
+	s.awakeRemote = need
+	switch {
+	case need && !s.awakeHeld:
+		s.keepAwake(true)
+		s.awakeHeld = true
+	case s.awakePending && scan > s.awakeDropScan:
 		s.releaseAwakeLocked()
+	case !s.awakePending:
+		s.releaseAwakeLocked() // held for the remote backend only: released when it no longer needs it
 	}
 }
 
 // settleAwake releases a deferred request without waiting for a scan (the
-// loop ends: no scan will start anything any more).
+// loop ends: no scan will start anything any more, nor ask the remote
+// backend again).
 func (s *Scheduler) settleAwake() {
 	if s.keepAwake == nil {
 		return
 	}
 	s.awakeMu.Lock()
 	defer s.awakeMu.Unlock()
-	if s.awakePending {
+	s.awakeRemote = false
+	if s.awakePending || s.awakeHeld {
 		s.releaseAwakeLocked()
 	}
 }
 
 // releaseAwakeLocked ends a pending release: KeepAwake(false) when the
-// request is held and nothing runs (caller holds awakeMu).
+// request is held, nothing runs and the remote backend did not need the
+// machine awake at the last scan's end (caller holds awakeMu).
 func (s *Scheduler) releaseAwakeLocked() {
 	s.awakePending = false
-	if s.awakeHeld && s.awakeN == 0 {
+	if s.awakeHeld && s.awakeN == 0 && !s.awakeRemote {
 		s.keepAwake(false)
 		s.awakeHeld = false
 	}

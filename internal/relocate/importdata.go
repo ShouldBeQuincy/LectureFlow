@@ -5,12 +5,17 @@ package relocate
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,6 +28,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"lectureflow/internal/colab"
 	"lectureflow/internal/db"
 	"lectureflow/internal/media"
 	"lectureflow/internal/model"
@@ -39,6 +45,10 @@ import (
 
 // ReadyMarker marks a complete, verified staging area.
 const ReadyMarker = "READY"
+
+// KVImportDispatchPaused keeps an imported queue idle across restarts until
+// the user starts it from the workbench.
+const KVImportDispatchPaused = "import.dispatch_paused"
 
 // importDirs are the directories an import copies.
 var importDirs = []string{"courses"}
@@ -88,11 +98,14 @@ var (
 		// per course and lecture
 		model.KVMaterialSetsPrefix, model.KVJanitorReportPrefix, model.KVJanitorLatestPrefix,
 		model.KVJanitorLastRunPrefix, model.KVGlossaryReviewDirtyPrefix, "glossary_review_fallback:",
+		// a glossary change whose invalidation check is still owed (state.BumpGlossaryForCheck);
+		// the first start with the imported library makes it up (it marks stale, starts nothing)
+		model.KVPendingGlossaryPrefix, model.KVPendingJanitorPrefix,
 		model.KVResumePrefix, model.KVChaptersPrefix, model.KVStreamPrefix, model.KVCiteExportPrefix,
 		model.KVFilenameProposal, model.KVFilenameSamples, model.KVFilenameUndo,
 		"media_creation_time:", "renumbered_auto:", "title_force:", "title_legacy:", "kind_llm:",
 		// per provider and role (provider, role_setting, usage_daily rows)
-		model.KVProviderModelsPref, model.KVRoleDefaultPrefix, "usage_unpriced:",
+		model.KVProviderModelsPref, model.KVRoleDefaultPrefix, "usage_unpriced:", "provider_currency:", "usage_frozen_cost:", "provider_archived_type:",
 		// per remote server and transcription device (remote_server,
 		// asr_device rows): the server's key, the user's pause switch and
 		// closed prompts
@@ -111,6 +124,17 @@ var (
 		"components.sources",
 		// this installation's live Colab sessions (released at the next start)
 		"colab.session", "colab.lost",
+		// this installation's host id of the ChatGPT sign-in (one per
+		// installation; never another installation's)
+		"chatgpt.host_id",
+		// its registration with the ChatGPT sign-in (bound to the host id;
+		// an imported sign-in carries its own client id)
+		"chatgpt.siwc.client_id",
+		// the Claude Code CLI on this computer (settings.KVClaudeCLIPath,
+		// KVClaudeCLIIgnoreEnv): the executable the user chose is a path of
+		// this machine, and whether its processes ignore the environment's
+		// billing variables depends on this machine's environment
+		"claude_cli.path", "claude_cli.ignore_env",
 	}
 	installKVPrefixes = []string{
 		// the application settings and the onboarding progress
@@ -120,13 +144,18 @@ var (
 		"secrets.", "selfupdate.",
 		// memory peaks measured on this computer's devices
 		model.KVVRAMObservedPrefix, model.KVMemObservedPrefix,
+		// the risk notices of experimental provider types confirmed on this
+		// installation: an imported database's confirmation is not this
+		// user's on this computer, and a provider of such a type that comes
+		// with the import stays unusable until it is confirmed here
+		"experimental.",
 	}
 )
 
 // droppedKVKeys are the kv rows neither database keeps: the backup an
 // upgrade of a database made names a file of that database's directory,
 // and the upgrade of the imported database must make its own.
-var droppedKVKeys = []string{"upgrade.backup"}
+var droppedKVKeys = []string{"upgrade.backup", KVImportDispatchPaused}
 
 // importedKV reports whether an import keeps the imported kv row key.
 func importedKV(key string) bool { return kvListed(key, importedKVKeys, importedKVPrefixes) }
@@ -235,11 +264,241 @@ func LocalAbsPath(p string) bool {
 
 // SourceInfo describes an importable data directory.
 type SourceInfo struct {
-	Dir      string
-	Version  int // PRAGMA user_version
-	Courses  int
-	Lectures int
-	Bytes    int64 // database + courses/
+	Dir               string
+	Version           int // PRAGMA user_version
+	Courses           int
+	Lectures          int
+	Bytes             int64              // database + courses/
+	Destinations      ImportDestinations `json:"destinations"`
+	ReviewFingerprint string             // source DB, WAL and data key at preview time
+}
+
+func sourceReviewFingerprint(dir string) (string, error) {
+	h := sha256.New()
+	for _, name := range []string{DBName, DBName + "-wal", secrets.KeyFileName} {
+		f, err := os.Open(filepath.Join(dir, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		_, _ = h.Write([]byte(name + "\x00"))
+		_, err = io.Copy(h, f)
+		closeErr := f.Close()
+		if err != nil {
+			return "", err
+		}
+		if closeErr != nil {
+			return "", closeErr
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+type ImportProvider struct {
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	URL         string `json:"url"`
+	Host        string `json:"host,omitempty"`
+	NotImported bool   `json:"not_imported,omitempty"`
+	Credential  string `json:"credential,omitempty"` // retained, discarded, none
+}
+type ImportRemoteCredential struct {
+	Host       string `json:"host"`
+	Credential string `json:"credential"`
+	// Index is the entry of RemoteHosts this credential belongs to (two
+	// servers may share a host and port).
+	Index int `json:"index"`
+}
+type ImportDestinations struct {
+	Providers         []ImportProvider         `json:"providers"`
+	Colab             string                   `json:"colab"`
+	ColabCredential   string                   `json:"colab_credential,omitempty"`
+	RemoteHosts       []string                 `json:"remote_hosts"`
+	RemoteCredentials []ImportRemoteCredential `json:"remote_credentials,omitempty"`
+}
+
+// importProviderURL keeps the endpoint and its path, but never credentials or
+// request parameters from the source library. Subscription rows can have no URL.
+// changed: the import stores u instead of raw (nil: no address). What the
+// settings never accept as an address (validateProvider; the first start of
+// a development version wrote config.toml's base_url as it was) can neither
+// be shown nor cleaned: it is not taken, and the library is not refused.
+func importProviderURL(raw string) (u *url.URL, changed bool) {
+	if raw == "" {
+		return nil, false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, true
+	}
+	if u.User == nil && !strings.ContainsAny(raw, "?#") {
+		return u, false
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	return u, true
+}
+
+func reviewImportProviders(ctx context.Context, d *sql.DB, src string, keys [][]byte, out *ImportDestinations) error {
+	rows, err := d.QueryContext(ctx, `SELECT id,name,type,base_url,api_key FROM provider ORDER BY name`)
+	if err != nil {
+		if strings.Contains(err.Error(), "no such table") {
+			return nil
+		}
+		return err
+	}
+	for rows.Next() {
+		var p ImportProvider
+		var id, key string
+		if err = rows.Scan(&id, &p.Name, &p.Type, &p.URL, &key); err != nil {
+			break
+		}
+		if utf8.RuneCountInString(p.Name) > 64 || len(p.URL) > 2048 {
+			err = coded(CodeModified, map[string]any{"path": src}, errors.New("oversized provider review value"))
+			break
+		}
+		p.Name = reviewValue(p.Name)
+		p.Type = reviewValue(p.Type)
+		p.NotImported = p.Type == "chatgpt_plan" || p.Type == "codex_compat" || p.Type == "claude_cli"
+		p.Credential = importCredentialDisposition(key, db.SealPurposeProviderKey, db.ProviderKeyBinding(id, p.URL), keys)
+		u, changed := importProviderURL(p.URL)
+		if changed {
+			// the address's own credentials, and with them the key that was
+			// bound to it (cleanImportProviders)
+			p.Credential, p.URL = "discarded", ""
+		}
+		if u != nil {
+			host := reviewValue(u.Hostname())
+			idn := host != u.Hostname() || !isASCII(host)
+			if u.Port() != "" {
+				p.Host = net.JoinHostPort(host, reviewValue(u.Port()))
+			} else {
+				p.Host = host
+			}
+			if idn {
+				p.Host += " (IDN)"
+			}
+			p.URL = u.String()
+		}
+		p.URL = reviewValue(p.URL)
+		out.Providers = append(out.Providers, p)
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	rows.Close()
+	return err
+}
+
+func importDestinations(ctx context.Context, d *sql.DB, src string) (ImportDestinations, error) {
+	var out ImportDestinations
+	var keys [][]byte
+	if k, err := secrets.PeekTrustedImportKey(src); err == nil {
+		keys = append(keys, k)
+	}
+	if err := reviewImportProviders(ctx, d, src, keys, &out); err != nil {
+		return out, err
+	}
+	rows, err := d.QueryContext(ctx, `SELECT host,port,jump_json,key_ref FROM remote_server ORDER BY host`)
+	var remoteRefs []struct {
+		host, key string
+		index     int
+	}
+	if err == nil {
+		for rows.Next() {
+			var h, jumps, keyRef string
+			var port int
+			if err = rows.Scan(&h, &port, &jumps, &keyRef); err != nil {
+				break
+			}
+			if len(h) > 253 || strings.ContainsAny(h, "@/?#") {
+				err = coded(CodeModified, map[string]any{"path": src}, errors.New("invalid remote host"))
+				break
+			}
+			shownHost := reviewHost(h, port)
+			out.RemoteHosts = append(out.RemoteHosts, shownHost)
+			if keyRef != "" {
+				remoteRefs = append(remoteRefs, struct {
+					host, key string
+					index     int
+				}{shownHost, keyRef, len(out.RemoteHosts) - 1})
+			}
+			var chain []struct {
+				Host string `json:"host"`
+				Port int    `json:"port"`
+			}
+			if err = json.Unmarshal([]byte(jumps), &chain); err != nil {
+				break
+			}
+			for _, jump := range chain {
+				if len(jump.Host) > 253 || strings.ContainsAny(jump.Host, "@/?#") {
+					err = coded(CodeModified, map[string]any{"path": src}, errors.New("invalid jump host"))
+					break
+				}
+				out.RemoteHosts = append(out.RemoteHosts, reviewHost(jump.Host, jump.Port))
+			}
+			if err != nil {
+				break
+			}
+		}
+		if err == nil {
+			err = rows.Err()
+		}
+		rows.Close()
+	}
+	if err != nil && !strings.Contains(err.Error(), "no such table") {
+		return out, err
+	}
+	for _, ref := range remoteRefs {
+		var key string
+		if e := d.QueryRowContext(ctx, `SELECT value FROM kv WHERE key=?`, ref.key).Scan(&key); e != nil && !errors.Is(e, sql.ErrNoRows) {
+			return out, e
+		}
+		out.RemoteCredentials = append(out.RemoteCredentials, ImportRemoteCredential{Host: ref.host, Credential: importCredentialDisposition(key, db.SealPurposeKV, ref.key, keys), Index: ref.index})
+	}
+	var credential string
+	err = d.QueryRowContext(ctx, `SELECT value FROM kv WHERE key='colab.credential'`).Scan(&credential)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return out, err
+	}
+	if credential != "" {
+		out.Colab = "configured"
+		out.ColabCredential = importCredentialDisposition(credential, db.SealPurposeKV, colab.KVCredential, keys)
+	} // The database holds no account email.
+	return out, nil
+}
+
+// Escape characters that could create a new line or reverse the direction
+// of a confirmation value. Keep the escape visible in the review and hash.
+func reviewValue(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			fmt.Fprintf(&b, "\\u%04X", r)
+		} else if r == '\\' {
+			b.WriteString("\\\\")
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func isASCII(s string) bool {
+	for _, r := range s {
+		if r > unicode.MaxASCII {
+			return false
+		}
+	}
+	return true
+}
+
+func reviewHost(host string, port int) string {
+	if port > 0 {
+		return reviewValue(net.JoinHostPort(host, strconv.Itoa(port)))
+	}
+	return reviewValue(host)
 }
 
 // CheckImportSource checks that dir is a LectureFlow data directory: it has
@@ -296,6 +555,15 @@ func CheckImportSource(ctx context.Context, dir string) (SourceInfo, error) {
 		}
 		return info, notLF(err)
 	}
+	if info.Destinations, err = importDestinations(ctx, db, d); err != nil {
+		if isCoded(err) {
+			return info, err
+		}
+		return info, notLF(err)
+	}
+	if info.ReviewFingerprint, err = sourceReviewFingerprint(d); err != nil {
+		return info, notLF(err)
+	}
 	if info.Courses, info.Lectures, err = libraryCounts(ctx, db); err != nil {
 		return info, notLF(err)
 	}
@@ -346,8 +614,9 @@ func CheckFresh(ctx context.Context, dataDir string) error {
 
 // ImportOptions are the inputs of StageImport.
 type ImportOptions struct {
-	Src     string // the data directory to import (read only)
-	DataDir string // the current data directory
+	Src      string              // the data directory to import (read only)
+	DataDir  string              // the current data directory
+	Reviewed *ImportDestinations // destinations displayed before POST; nil for internal calls
 	// Fresh checks that the current library is empty; nil = CheckFresh on
 	// DataDir's database file.
 	Fresh    func(ctx context.Context) error
@@ -483,6 +752,21 @@ func StageImport(ctx context.Context, o ImportOptions) (err error) {
 	if err := check(true, false); err != nil {
 		return err
 	}
+	// Validate the copy too, even for callers importing without a preview.
+	got, err := importDestinations(ctx, d, src)
+	if err != nil {
+		if isCoded(err) {
+			return err
+		}
+		return coded(CodeCopyFailed, map[string]any{"path": DBName}, err)
+	}
+	if o.Reviewed != nil {
+		a, _ := json.Marshal(got)
+		b, _ := json.Marshal(o.Reviewed)
+		if string(a) != string(b) {
+			return coded("data_import.review_required", nil, nil)
+		}
+	}
 	if err := verifyFiles(staging, files); err != nil {
 		return err
 	}
@@ -500,11 +784,31 @@ func StageImport(ctx context.Context, o ImportOptions) (err error) {
 	if err := resealImported(ctx, d, src); err != nil {
 		return coded(CodeCopyFailed, map[string]any{"path": DBName}, err)
 	}
+	if _, err := d.ExecContext(ctx, `INSERT INTO kv(key,value) VALUES(?, '1') ON CONFLICT(key) DO UPDATE SET value='1'`, KVImportDispatchPaused); err != nil {
+		return coded(CodeCopyFailed, map[string]any{"path": DBName}, err)
+	}
 	kv, err := carriedKV(ctx, dataDir)
 	if err != nil {
 		return coded(CodeCopyFailed, map[string]any{"path": DBName}, err)
 	}
 	if err := setKV(ctx, d, kv); err != nil {
+		return coded(CodeCopyFailed, map[string]any{"path": DBName}, err)
+	}
+	// Import never activates a subscription billing route. The owner can
+	// explicitly assign a role and sign in after reviewing the providers.
+	if _, err := d.ExecContext(ctx, `UPDATE role_setting SET provider_id=NULL, model=NULL WHERE provider_id IN (SELECT id FROM provider WHERE type IN ('chatgpt_plan','codex_compat','claude_cli'))`); err != nil && !strings.Contains(err.Error(), "no such table") {
+		return coded(CodeCopyFailed, map[string]any{"path": DBName}, err)
+	}
+	// Old job snapshots can still name an imported provider. Claude CLI has
+	// no stored login to clear, so deleting all imported subscription rows is
+	// the only existing-state guard that also covers retry and rerun.
+	if _, err := d.ExecContext(ctx, `DELETE FROM kv WHERE substr(key,1,16)='provider_models:' AND substr(key,17) IN (SELECT id FROM provider WHERE type IN ('chatgpt_plan','codex_compat','claude_cli'))`); err != nil && !strings.Contains(err.Error(), "no such table") {
+		return coded(CodeCopyFailed, map[string]any{"path": DBName}, err)
+	}
+	if _, err := d.ExecContext(ctx, `DELETE FROM provider WHERE type IN ('chatgpt_plan','codex_compat','claude_cli')`); err != nil && !strings.Contains(err.Error(), "no such table") {
+		return coded(CodeCopyFailed, map[string]any{"path": DBName}, err)
+	}
+	if _, err := d.ExecContext(ctx, `DELETE FROM kv WHERE key='experimental.codex_compat.ack'`); err != nil {
 		return coded(CodeCopyFailed, map[string]any{"path": DBName}, err)
 	}
 	if afterImportWrites != nil {
@@ -777,17 +1081,17 @@ func scrubDB(ctx context.Context, path string) error {
 	return d.Close()
 }
 
-// resealImported brings the staged copy's credentials to this
-// installation's data key (cred-enc): plain ones (an older install) are
-// sealed, ones sealed with the imported directory's key are sealed again
-// when that key opens here (secrets.PeekKeyFile: the same account on this
-// computer). Credentials no key opens stay as they are: the providers ask
-// for their key again, Colab for a new authorisation. Without a data key
-// (a failed key setup) nothing changes; the next start seals them.
+// Untrusted credentials are replaced with a non-secret unreadable marker so
+// existing provider/Colab/SSH views ask for re-entry. A local sealed value
+// that opens with either this installation's or the source directory's key
+// is retained and resealed by SealSecrets.
 func resealImported(ctx context.Context, d *sql.DB, src string) error {
 	var extra [][]byte
-	if k, err := secrets.PeekKeyFile(src); err == nil {
+	if k, err := secrets.PeekTrustedImportKey(src); err == nil {
 		extra = append(extra, k)
+	}
+	if err := discardForeignCredentials(ctx, d, extra); err != nil {
+		return err
 	}
 	res, err := db.SealSecrets(ctx, d, extra...)
 	if err != nil {
@@ -796,6 +1100,130 @@ func resealImported(ctx context.Context, d *sql.DB, src string) error {
 	if res.Changed() || res.Unreadable > 0 {
 		slog.Info("relocate: imported credentials sealed with this installation's key",
 			"sealed", res.Sealed, "resealed", res.Resealed, "unreadable", res.Unreadable)
+	}
+	return nil
+}
+
+const reenterCredential = "enc:v2:reenter"
+
+func importCredentialDisposition(v, purpose, bind string, keys [][]byte) string {
+	if v == "" {
+		return "none"
+	}
+	if !secrets.IsSealed(v) {
+		return "discarded"
+	}
+	for depth := 0; depth < 2; depth++ {
+		plain, _, err := secrets.OpenAnyFor(purpose, bind, v)
+		if err != nil {
+			for _, k := range keys {
+				plain, err = secrets.OpenWithFor(k, purpose, bind, v)
+				if err == nil {
+					break
+				}
+			}
+		}
+		if err != nil {
+			return "discarded"
+		}
+		v = string(plain)
+		if !secrets.IsSealed(v) {
+			return "retained"
+		}
+	}
+	return "discarded"
+}
+
+func cleanImportProviders(ctx context.Context, d *sql.DB, keys [][]byte) error {
+	rows, err := d.QueryContext(ctx, `SELECT id,base_url,api_key FROM provider`)
+	if err != nil {
+		if strings.Contains(err.Error(), "no such table") {
+			return nil
+		}
+		return err
+	}
+	type providerUpdate struct{ id, base, key string }
+	var providers []providerUpdate
+	var scrubURLs bool
+	for rows.Next() {
+		var id, base, v string
+		if err = rows.Scan(&id, &base, &v); err != nil {
+			break
+		}
+		u, changed := importProviderURL(base)
+		key := v
+		// A key is entered again with the address the import changed: the
+		// confirmation says "discarded" for the row (reviewImportProviders).
+		if v != "" && (changed || importCredentialDisposition(v, db.SealPurposeProviderKey, db.ProviderKeyBinding(id, base), keys) == "discarded") {
+			key = reenterCredential
+		}
+		if changed {
+			base = ""
+			if u != nil {
+				base = u.String()
+			}
+			scrubURLs = true
+		}
+		if changed || key != v {
+			providers = append(providers, providerUpdate{id, base, key})
+		}
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, p := range providers {
+		if _, err = d.ExecContext(ctx, `UPDATE provider SET base_url=?, api_key=? WHERE id=?`, p.base, p.key, p.id); err != nil {
+			return err
+		}
+	}
+	if scrubURLs {
+		// Compact the staged database so the old URLs also leave free pages.
+		if err := db.ScrubKV(ctx, d); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func discardForeignCredentials(ctx context.Context, d *sql.DB, keys [][]byte) error {
+	if err := cleanImportProviders(ctx, d, keys); err != nil {
+		return err
+	}
+	type credential struct{ id, bind, value string }
+	rows, err := d.QueryContext(ctx, `SELECT key,value FROM kv WHERE key='colab.credential' OR key LIKE 'remote.ssh.key.%'`)
+	if err != nil {
+		return err
+	}
+	var kv []credential
+	for rows.Next() {
+		var k, v string
+		if err = rows.Scan(&k, &v); err != nil {
+			break
+		}
+		kv = append(kv, credential{k, k, v})
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, c := range kv {
+		if importCredentialDisposition(c.value, db.SealPurposeKV, c.bind, keys) == "discarded" {
+			if _, err = d.ExecContext(ctx, `UPDATE kv SET value=? WHERE key=?`, reenterCredential, c.id); err != nil {
+				return err
+			}
+		}
+	}
+	// OAuth credentials never become usable from an imported library. The user
+	// must sign in again, even if the source value opens on this machine.
+	if _, err = d.ExecContext(ctx, `DELETE FROM oauth_credential`); err != nil && !strings.Contains(err.Error(), "no such table") {
+		return err
 	}
 	return nil
 }

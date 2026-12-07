@@ -158,7 +158,7 @@ func (s *Scheduler) fellBackSinceStart(ctx context.Context, j model.Job) bool {
 // terms (stale_reason "术语表已整理（vN → vM）") and the SSE events.
 func (s *Scheduler) announceFallback(ctx context.Context, courseID string, changed bool) {
 	if changed {
-		if err := s.InvalidateCourseWith(ctx, courseID, state.StaleCause{Kind: state.StaleJanitor}); err != nil {
+		if err := state.CheckPendingGlossary(ctx, s.st, courseID, state.StaleJanitor, s.InvalidateCourseWith); err != nil {
 			slog.Error("invalidate course after the glossary fallback", "course", courseID, "err", err)
 		}
 	}

@@ -398,7 +398,8 @@ func (b *batchRun) chunk(ctx context.Context, first, n, level int) error {
 			// (llm.CodeTimeout, sent once: WithNoDeadlineRetry above; a
 			// connect timeout with the client's retries used up is not
 			// split since review D8, it goes to the default case), or its
-			// stream was still coming at that timeout (llm.CodeTimeLimit):
+			// stream was still coming at that timeout (llm.CodeTimeLimit,
+			// llm.CodeSubTimeLimit on the subscription wires):
 			// the answer is too long for one attempt, like a truncated one.
 			// Smaller halves. One sentence alone goes to translateOne, which
 			// is not marked: the client retries its timeouts as on the single
@@ -616,15 +617,22 @@ func (b *batchRun) fan(ctx context.Context, n int, fn func(ctx context.Context, 
 
 // batchTimedOut reports whether err is the LLM client's timeout of one
 // request (llm.CodeTimeout) or the time limit of a stream still coming
-// (llm.CodeTimeLimit, review R14). Other transport errors are not, nor is
-// the idle timeout of a stream (llm.CodeIdleTimeout): nothing arrived for
-// a while, the connection or a gateway is at fault, not the batch's size;
-// nor is a timeout connecting to the server (llm.ErrConnectTimeout, review
-// D8): the request never got there.
+// (llm.CodeTimeLimit, review R14; llm.CodeSubTimeLimit on the subscription
+// wires, oai-step3 W6b). Other transport errors are not, nor is the idle
+// timeout of a stream (llm.CodeIdleTimeout): nothing arrived for a while,
+// the connection or a gateway is at fault, not the batch's size; nor is a
+// timeout connecting to the server (llm.ErrConnectTimeout, review D8): the
+// request never got there.
 func batchTimedOut(err error) bool {
 	var ce *model.CodedError
-	return errors.As(err, &ce) && (ce.Info.Code == llm.CodeTimeout || ce.Info.Code == llm.CodeTimeLimit) &&
-		!errors.Is(err, llm.ErrConnectTimeout)
+	if !errors.As(err, &ce) || errors.Is(err, llm.ErrConnectTimeout) {
+		return false
+	}
+	switch ce.Info.Code {
+	case llm.CodeTimeout, llm.CodeTimeLimit, llm.CodeSubTimeLimit:
+		return true
+	}
+	return false
 }
 
 // failed counts a failed first-level chunk and switches batching off for

@@ -33,6 +33,7 @@ export function createDownloadsSection(ui) {
   let error = '';
   let saving = ''; // field being saved
   let saveError = '';
+  let foldOpen = false; // this section contains the connection-cap notice
   const redraw = () => alive && ui.rerender();
 
   async function load() {
@@ -106,16 +107,21 @@ export function createDownloadsSection(ui) {
       shell.append(h('div', { class: 'card-bd' }, error ? errorBlock(t('settings.downloads.load_error', { error }), retry) : skeleton(2)));
       return;
     }
-    shell.append(
-      h(
+    const body = h(
         'div',
         { class: 'card-bd set-form dl-form' },
         h('p', { class: 'set-intro' }, t('settings.downloads.intro')),
         saveError ? h('p', { class: 'set-note is-warn', role: 'alert' }, icon('circle-alert', { size: 13 }), h('span', null, saveError)) : null,
         concurrencyRow(),
         connectionsRow(),
-      ),
-    );
+      );
+    const force = !!saveError;
+    shell.append(h('details', { class: 'set-section-fold', open: force || foldOpen || undefined, dataset: { fold: 'downloads' }, ontoggle: (e) => {
+      if (!e.target.isConnected) return;
+      if (e.target.dataset.navigationOpen === '1') { delete e.target.dataset.navigationOpen; return; }
+      if (force && !e.target.open) { e.target.open = true; return; }
+      if (!force) foldOpen = e.target.open;
+    } }, h('summary', null, t('settings.downloads.title'), ' · ', t('settings.downloads.concurrency_label'), ' ', valueOf(settings.download_concurrency, CONCURRENCY), ' · ', t('settings.downloads.connections_label'), ' ', valueOf(settings.download_connections, CONNECTIONS), saveError ? ` · ${t('settings.toc.err')}` : ''), body));
   }
 
   function retry() {

@@ -1,0 +1,6 @@
+# Constructed from the documentation, not a real recording (依据文档构造，非真实录制).
+# The lead saw with 2.1.330 and CLAUDE_CODE_USE_BEDROCK=1: apiKeySource is
+# still "none", but served_by_anthropic is false and the model is a cloud
+# model ID. The run must be stopped at once: the fake hangs afterwards.
+stdout {"type":"system","subtype":"init","cwd":"C:\\Users\\user\\cwd","session_id":"00000000-0000-4000-8000-000000000001","tools":[],"mcp_servers":[],"model":"us.anthropic.claude-haiku-5-5-v1:0","permissionMode":"default","slash_commands":[],"apiKeySource":"none","claude_code_version":"2.1.330","output_style":"default","served_by_anthropic":false}
+hang

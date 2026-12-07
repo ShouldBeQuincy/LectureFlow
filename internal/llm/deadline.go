@@ -15,7 +15,7 @@ type noDeadlineRetryKey struct{}
 // handshake timeout (the attempt's timeout has not run out), the idle
 // timeout of a stream, 429, 5xx and network errors. A stream still coming
 // when the attempt's timeout runs out is never sent again anyway
-// (CodeTimeLimit).
+// (CodeTimeLimit; CodeSubTimeLimit on the subscription wires).
 func WithNoDeadlineRetry(ctx context.Context) context.Context {
 	return context.WithValue(ctx, noDeadlineRetryKey{}, true)
 }

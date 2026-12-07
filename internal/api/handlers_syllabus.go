@@ -308,17 +308,19 @@ func (s *Server) formatSyllabus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "syllabus.no_raw", nil)
 		return
 	}
-	provider := ""
+	var provider, modelName string
 	if s.set != nil {
 		t, err := s.set.RoleTarget(model.RoleSyllabusFormat)
 		if err != nil {
 			s.fail(w, r, err)
 			return
 		}
-		provider = t.ProviderID
+		provider, modelName = t.ProviderID, t.Model
 	}
 	system, user := ctxbuild.BuildSyllabusFormatRequest(raw)
-	res, err := s.llmc.Complete(ctx, model.RoleSyllabusFormat, system, user, false)
+	usage := &llm.Usage{}
+	started := time.Now()
+	res, err := s.llmc.Complete(llm.WithUsage(ctx, usage), model.RoleSyllabusFormat, system, user, false)
 	if err != nil {
 		if ctx.Err() != nil {
 			return
@@ -345,19 +347,23 @@ func (s *Server) formatSyllabus(w http.ResponseWriter, r *http.Request) {
 	}
 	out := SyllabusFormatResult{Markdown: md, Usage: UsageStats{
 		PromptTokens: res.PromptTokens, CacheHitTokens: res.CacheHitTokens, CompletionTokens: res.CompletionTokens}}
-	if p, ok := s.providerByID(provider); ok {
-		if cost, ok := p.EstimateCost(res.PromptTokens, res.CacheHitTokens, res.CompletionTokens); ok {
-			out.Usage.EstimatedCost = &cost
+	estimate, recorded := usage.LastEstimate()
+	if !recorded && s.set != nil {
+		if p, ok := s.set.Provider(provider); ok && p.Caps().DailyBudget {
+			estimate.Amount, estimate.Currency, estimate.Priced = s.set.RequestCost(provider, modelName, started, res.PromptTokens, res.CacheHitTokens, res.CompletionTokens)
 		}
 	}
-	writeJSON(w, http.StatusOK, out)
-}
-
-func (s *Server) providerByID(id string) (model.Provider, bool) {
-	if s.set == nil || id == "" {
-		return model.Provider{}, false
+	if estimate.Priced {
+		if estimate.Currency != "" {
+			out.Usage.EstimatedCost, out.Usage.Currency = &estimate.Amount, estimate.Currency
+			out.Usage.CostByCurrency = map[string]float64{estimate.Currency: estimate.Amount}
+		} else {
+			out.Usage.UnknownCosts = []float64{estimate.Amount}
+		}
+	} else if recorded {
+		out.Usage.UnpricedRequests = 1
 	}
-	return s.set.Provider(id)
+	writeJSON(w, http.StatusOK, out)
 }
 
 // PUT /api/courses/{id}/syllabus {markdown}: save SYLLABUS.md and

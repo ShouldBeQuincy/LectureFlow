@@ -48,6 +48,9 @@ var (
 	// answer means the prefix was processed; production data (8 / 300) showed
 	// the requests sent after the first answer hitting the cache.
 	translateWarmup = warmup{max: 15 * time.Second}
+	// A cold per-sentence run needs a second request to establish the
+	// shared prefix before the remaining requests start together.
+	translateSingleWarmup = warmup{max: 15 * time.Second, second: 1}
 	// repairWarmup: a repair chunk takes 6–10 s to generate, but its prefix
 	// is read in the first second; the other chunks follow 2 s after the
 	// first was sent instead of waiting for its answer.

@@ -66,10 +66,20 @@ func manualTarget(stage, action string, req ModelChoiceRequest) (*settings.Manua
 		return nil, apiErr(http.StatusBadRequest, codeManualIncomplete, map[string]any{"field": "model"})
 	}
 	return &settings.ManualTarget{
-		ProviderID:  strings.TrimSpace(m.ProviderID),
-		Model:       strings.TrimSpace(m.Model),
-		Thinking:    m.Thinking,
-		MaxTokens:   m.MaxTokens,
-		Temperature: m.Temperature,
+		ProviderID:   strings.TrimSpace(m.ProviderID),
+		Model:        strings.TrimSpace(m.Model),
+		Thinking:     m.Thinking,
+		MaxTokens:    m.MaxTokens,
+		Temperature:  m.Temperature,
+		Effort:       effortOrEmpty(m.Effort), // oai-step5
+		FastResponse: m.FastResponse,
 	}, nil
+}
+
+// effortOrEmpty is ManualModel.effort ("" = the model's default).
+func effortOrEmpty(e *string) string {
+	if e == nil {
+		return ""
+	}
+	return strings.TrimSpace(*e)
 }

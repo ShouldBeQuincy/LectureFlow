@@ -211,7 +211,7 @@ func TestStreamMatchesWholeMessage(t *testing.T) {
 			if rerr != nil {
 				t.Fatal(rerr)
 			}
-			if out.res != wantRes {
+			if out.res != wantRes.Result || (wantErr == nil && out.usageComplete != wantRes.usageComplete) {
 				t.Errorf("result %+v, want %+v", out.res, wantRes)
 			}
 			switch {

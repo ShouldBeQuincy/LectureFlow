@@ -14,9 +14,10 @@ import (
 
 func shortOnboardingClock(t *testing.T) {
 	t.Helper()
-	d, p := obInstallDuration, obPhase
-	obInstallDuration, obPhase = 300*time.Millisecond, 50*time.Millisecond
-	t.Cleanup(func() { obInstallDuration, obPhase = d, p })
+	d, p := obInstallDuration.Load(), obPhase.Load()
+	obInstallDuration.Store(300 * time.Millisecond)
+	obPhase.Store(50 * time.Millisecond)
+	t.Cleanup(func() { obInstallDuration.Store(d); obPhase.Store(p) })
 }
 
 func TestMockOnboardingStateAndApp(t *testing.T) {
@@ -139,7 +140,7 @@ func TestMockInstallProgressFailureAndRetry(t *testing.T) {
 
 func TestMockInstallPauseMirrorAndDisk(t *testing.T) {
 	shortOnboardingClock(t)
-	obInstallDuration = 2 * time.Second
+	obInstallDuration.Store(2 * time.Second)
 	srv := testServer(t)
 	var r struct {
 		Task obTaskView `json:"task"`

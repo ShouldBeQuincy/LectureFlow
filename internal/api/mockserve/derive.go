@@ -77,7 +77,6 @@ func finalizeLecture(l *api.Lecture) {
 	var staleInfos []model.StaleReasonCode
 	upstreamBlocked := false
 	usage := api.UsageStats{}
-	var cost *float64
 	for i := range l.Stages {
 		st := &l.Stages[i]
 		if st.Status == model.StatusDone {
@@ -139,22 +138,12 @@ func finalizeLecture(l *api.Lecture) {
 			st.StaleInfo = &info
 			staleIDs = append(staleIDs, st.Stage)
 		}
-		usage.PromptTokens += st.Stats.PromptTokens
-		usage.CacheHitTokens += st.Stats.CacheHitTokens
-		usage.CompletionTokens += st.Stats.CompletionTokens
-		if st.Stats.EstimatedCost != nil {
-			c := *st.Stats.EstimatedCost
-			if cost != nil {
-				c += *cost
-			}
-			cost = &c
-		}
+		usage.Add(st.Stats)
 	}
-	if cost != nil {
-		c := round4(*cost)
-		cost = &c
+	if usage.EstimatedCost != nil {
+		c := round4(*usage.EstimatedCost)
+		usage.EstimatedCost = &c
 	}
-	usage.EstimatedCost = cost
 	l.Usage = usage
 	l.CanDelete = !running
 	l.Reviewable = !(stageStatus(l, model.StageRepair) == model.StatusRunning || stageStatus(l, model.StageTranslate) == model.StatusRunning)

@@ -65,16 +65,14 @@ export function detectLocale(languages = navigator.languages || [navigator.langu
 
 async function load(code) {
   if (catalogs[code]) return;
-  if (code === PSEUDO) {
-    await load('en');
-    catalogs[PSEUDO] = pseudoCatalog(catalogs.en);
-    return;
-  }
   try {
     const res = await fetch(`i18n/${code}.json`, { cache: 'no-cache' });
-    catalogs[code] = res.ok ? await res.json() : {};
+    if (res.ok) {
+      const catalog = await res.json();
+      if (catalog && typeof catalog === 'object' && !Array.isArray(catalog)) catalogs[code] = catalog;
+    }
   } catch {
-    catalogs[code] = {};
+    // Use the fallback chain for this selection. A later selection retries.
   }
 }
 
@@ -85,7 +83,12 @@ async function load(code) {
  */
 export async function setLocale(code) {
   if (!CHAINS[code]) code = 'en';
-  await Promise.all(CHAINS[code].map(load));
+  if (code === PSEUDO) {
+    await load('en');
+    if (catalogs.en && !catalogs[PSEUDO]) catalogs[PSEUDO] = pseudoCatalog(catalogs.en);
+  } else {
+    await Promise.all(CHAINS[code].map(load));
+  }
   current = code;
   document.documentElement.lang = code === PSEUDO ? 'en' : code;
   window.dispatchEvent(new CustomEvent('localechange', { detail: { locale: code } }));

@@ -251,6 +251,9 @@
   "keep_original_media": true,
   "notifications": true,
   "daily_budget": 20,
+  "daily_budgets": {
+   "CNY": 20
+  },
   "llm_idle_timeout_s": 300
  },
  "default_base_urls": {

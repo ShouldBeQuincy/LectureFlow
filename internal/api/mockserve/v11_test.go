@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -54,17 +55,62 @@ func doJSON(t *testing.T, method, url string, body any, want int, out any) {
 		t.Fatal(err)
 	}
 	defer res.Body.Close()
-	b, _ := io.ReadAll(res.Body)
-	if res.StatusCode != want {
-		t.Fatalf("%s %s: status %d, want %d: %s", method, url, res.StatusCode, want, b)
+	b, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatalf("%s %s: could not read response", method, req.URL.Path)
 	}
-	if out != nil {
-		dec := json.NewDecoder(bytes.NewReader(b))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(out); err != nil {
-			t.Fatalf("%s %s: %v\n%s", method, url, err, b)
+	if err := checkMockResponse(res.StatusCode, want, b, out); err != nil {
+		t.Fatalf("%s %s: %v", method, req.URL.Path, err)
+	}
+}
+
+// Validate the complete mock wire type before unpacking it into an older
+// test's API view. Every other response uses its normal strict decoder.
+func checkMockResponse(status, want int, b []byte, out any) error {
+	if status != want {
+		return fmt.Errorf("status %d, want %d", status, want)
+	}
+	if out == nil {
+		return nil
+	}
+	var wire any
+	switch out.(type) {
+	case *api.ProviderView:
+		wire = new(mockLoginProvider)
+	case *[]api.ProviderView:
+		wire = new([]mockLoginProvider)
+	case *api.ProviderAccountView:
+		wire = new(mockLoginAccount)
+	case *api.Settings:
+		wire = new(mockLoginSettings)
+	default:
+		wire = out
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(wire); err != nil {
+		// Unmarshal errors can include input values or field names. Report
+		// the category, expected type and position without echoing either.
+		kind, offset := "invalid JSON", dec.InputOffset()
+		switch e := err.(type) {
+		case *json.SyntaxError:
+			offset = e.Offset
+		case *json.UnmarshalTypeError:
+			kind, offset = "wrong field type", e.Offset
+		default:
+			if strings.HasPrefix(err.Error(), "json: unknown field ") {
+				kind = "unknown field"
+			}
 		}
+		return fmt.Errorf("%s decoding %T near byte %d", kind, out, offset)
 	}
+	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
+		return fmt.Errorf("trailing data decoding %T near byte %d", out, dec.InputOffset())
+	}
+	if wire != out && json.Unmarshal(b, out) != nil {
+		return fmt.Errorf("cannot unpack validated response into %T", out)
+	}
+	return nil
 }
 
 func TestV11FilesDecodeStrict(t *testing.T) {

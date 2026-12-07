@@ -4,6 +4,9 @@
 package fetch
 
 import (
+	"os"
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
 	_ "time/tzdata" // the zones below, independent of the machine
@@ -15,16 +18,28 @@ import (
 // the universities' zones and the extremes (UTC−11, UTC+14).
 var tzZones = []string{"America/Los_Angeles", "Europe/London", "UTC", "Asia/Shanghai", "Australia/Sydney", "Pacific/Kiritimati", "Pacific/Pago_Pago"}
 
-// setLocal makes loc this process's local zone for the test.
-func setLocal(t *testing.T, name string) {
+// inZone runs the test in a separate process so changing the process local
+// zone cannot race with HTTP server goroutines left by other tests.
+func inZone(t *testing.T, name, testName string) bool {
 	t.Helper()
-	loc, err := time.LoadLocation(name)
-	if err != nil {
-		t.Fatal(err)
+	if os.Getenv("LECTUREFLOW_TZ_CHILD") == "1" {
+		loc, err := time.LoadLocation(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Local = loc
+		return true
 	}
-	old := time.Local
-	time.Local = loc
-	t.Cleanup(func() { time.Local = old })
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.v", "-test.run=^"+testName+"$")
+	cmd.Env = append(os.Environ(), "TZ="+name, "LECTUREFLOW_TZ_CHILD=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("zone %s: %v\n%s", name, err, out)
+	}
+	if !strings.Contains(string(out), "--- PASS: "+testName+" ") {
+		t.Fatalf("zone %s test did not execute:\n%s", name, out)
+	}
+	return false
 }
 
 // tz-fix (Mac acceptance of 3.2.0): the recording time of a sent lecture is
@@ -45,7 +60,9 @@ func TestRecordedAtIgnoresTheComputersZone(t *testing.T) {
 	}
 	for _, zone := range tzZones {
 		t.Run(zone, func(t *testing.T) {
-			setLocal(t, zone)
+			if !inZone(t, zone, "TestRecordedAtIgnoresTheComputersZone/"+zone) {
+				return
+			}
 			for in, want := range cases {
 				got := ""
 				if v := recordedAt(in); v != nil {
@@ -63,7 +80,9 @@ func TestRecordedAtIgnoresTheComputersZone(t *testing.T) {
 // download view and the lecture import unchanged on a computer in another
 // zone (Los Angeles) than the page's (Sydney).
 func TestEnqueueKeepsThePagesClock(t *testing.T) {
-	setLocal(t, "America/Los_Angeles")
+	if !inZone(t, "America/Los_Angeles", "TestEnqueueKeepsThePagesClock") {
+		return
+	}
 	e := newQEnv(t, nil)
 	e.media.put("/files/a.m4a", pattern(1, 4_000))
 	for i, stated := range []string{"2026-10-19T08:00", "2026-10-19T08:00:00+11:00"} {

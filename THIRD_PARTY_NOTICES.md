@@ -29,7 +29,7 @@ Modules linked into `lectureflow` for Windows, macOS and Linux (`go list -deps`)
 
 ## 2. Front-end third-party code (`web/vendor`)
 
-Copied unchanged into the web front end. License texts in Appendix A.
+Copied unchanged into the web front end. License texts in Appendix A. Logos of other companies under `web/vendor` are not licensed code and are listed in section 12.
 
 | Name | Version | License | Source | Note |
 |---|---|---|---|---|
@@ -279,6 +279,18 @@ LectureFlow 不包含这些项目的代码。下列部分参照它们的协议�
 - Details: `internal/colab/UPSTREAM.md`
 - License text: jupyter_kernel_client-0.9.0.dist-info/licenses/LICENSE in the wheel
 
+### openai/codex 06d76ee7
+
+- License: Apache-2.0
+- Copyright notice: as in the LICENSE and NOTICE files of the openai/codex repository (OpenAI) at commit 06d76ee7; not reproduced here, because no upstream file was copied or read by the authors of this code (see Read)
+- Source: https://github.com/openai/codex
+- Read: Not the upstream files: the code was written from a protocol description (a development note, not published with LectureFlow) whose author read the open-source Codex CLI's sources at commit 06d76ee7 (2026-11-23)
+- Referenced for: The protocol behaviour of the open-source Codex CLI as that description records it: its ChatGPT sign-in (OAuth endpoints, the public client id and its registered loopback redirect addresses, authorization parameters, token refresh and revocation, error classes), its requests to the Responses endpoint of the ChatGPT backend (headers, request fields, stream events, error codes, the x-codex-* usage headers, the model catalog), and its account usage and rate-limit reset-credit requests.
+- Used by: internal/codexauth, internal/codexusage and the Codex dialect of internal/llm (Go), for the experimental "Codex Compatibility" provider (codex_compat)
+- Changes: Written from scratch in Go from the protocol description; no upstream source was copied or translated, and LectureFlow contains no Codex source code. Only the CLI's public client id and the redirect addresses registered for it are reused; otherwise LectureFlow identifies itself as LectureFlow (its own originator, User-Agent and version) and leaves out the CLI's own identification headers; it keeps no cookies, follows no redirects and does not use the FedRAMP host. The upstream files the description cites, the deliberate differences and the assumptions still to be confirmed are listed in internal/codexauth/UPSTREAM.md, internal/codexusage/UPSTREAM.md and internal/llm/UPSTREAM.md.
+- License text: The standard Apache License 2.0 text (the same text as packaging/licenses/texts/google-colab-cli-0.7.5.LICENSE), for the license that the protocol description records for openai/codex at 06d76ee7; it was not copied from the openai/codex repository.
+- Note: "Codex Compatibility (Experimental)" is not a way of connecting third-party apps that OpenAI supports, and LectureFlow is not affiliated with, sponsored by or endorsed by OpenAI. The official "Use your ChatGPT plan" provider (chatgpt_plan, internal/chatgptauth) is a separate integration written from OpenAI's public Sign in with ChatGPT documentation; it contains no OpenAI code and is not covered by this entry.
+
 ## 10. Programs downloaded from their vendor on your computer, not distributed with LectureFlow / 由组件管理器从官方下载到你的电脑、不随本程序分发的程序
 
 When you install one of these components, the component manager downloads the vendor's own archive from the vendor's server, checks its SHA-256 against the component manifest and unpacks it; LectureFlow runs it as a separate program. It is not part of the LectureFlow installer or of any LectureFlow download, and LectureFlow publishes no offline archive of it. Its license, listed here, is between you and its vendor; the parts the vendor bundles in its archive keep their own licenses (see the note and the license files inside the installed tool).
@@ -299,6 +311,22 @@ Third-party files inside the browser extension's packages (Chrome, Edge, Firefox
 |---|---|---|---|---|---|
 | @tabler/icons | 3.49.0 | MIT | ui/icons.js (path data of the outline icons, with the MIT notice) and vendor/tabler/LICENSE | https://registry.npmjs.org/@tabler/icons/-/icons-3.49.0.tgz | icons/outline/*.svg of the npm package, unchanged in the repository; the build turns the path data into ui/icons.js. Upstream: https://github.com/tabler/tabler-icons. |
 | webextension-polyfill | 0.12.0 | MPL-2.0 | vendor/browser-polyfill.js, unchanged | https://registry.npmjs.org/webextension-polyfill/-/webextension-polyfill-0.12.0.tgz | dist/browser-polyfill.js of the npm package, copied unchanged; it keeps its MPL-2.0 header (Exhibit A). MPL-2.0 is a file-level copyleft: the file is its own source form, and the package carries the license text (MPL-2.0 sections 3.1, 3.3: the extension as a larger work may be under the AGPL). Upstream: https://github.com/mozilla/webextension-polyfill. |
+
+## 12. Marks of other companies / 其他公司的标识
+
+The provider settings show these logos next to the provider options they identify (under `web/vendor`, registered in `packaging/licenses/trademarks.json`, which also names the notes on where each file came from). Each is a trademark of its owner and is used only to identify the owner's service, unchanged. Where an owner publishes usage guidelines for its marks, they are listed below and govern the use of its marks. LectureFlow is not affiliated with, sponsored by or endorsed by these companies. The marks are not open-source software and are not licensed under LectureFlow's license: the GNU AGPL covers LectureFlow's own work, not these marks, and gives no right to use them.
+
+设置页在服务商选项旁显示下列标识，用来标明对应的服务（位于 `web/vendor`，登记在 `packaging/licenses/trademarks.json`，其中也指明了记录每个文件来源的说明文件）。它们是各自所有者的商标，仅用于标明所有者的服务，原样使用。所有者公布了标识使用规范的，列在下表，标识的使用以其规范为准。LectureFlow 与这些公司没有隶属、赞助或认可关系。这些标识不是开源软件，不随 LectureFlow 的许可证授权：GNU AGPL 只适用于 LectureFlow 自己的作品，不适用于这些标识，也不授予使用它们的任何权利。
+
+| File | Owner | Mark | Identifies | Source | Usage guidelines | Note |
+|---|---|---|---|---|---|---|
+| web/vendor/brand/chatgpt-button/chatgpt-logo-black.svg | OpenAI | ChatGPT logo (black) of the Sign in with ChatGPT button | The "Continue with ChatGPT" button of the official "Use your ChatGPT plan" provider (Sign in with ChatGPT), on a white face on both themes | https://developers.openai.com/assets/siwc/sign-in-buttons/chatgpt-logo-black.svg | OpenAI's Sign in with ChatGPT UI guidelines (developers.openai.com), which provide this button asset | Obtained 2026-11-23. Unchanged. |
+| web/vendor/brand/deepseek/logo-mark-dark.svg | DeepSeek | DeepSeek logo mark, light ink (shown on the dark theme) | DeepSeek's API (the DeepSeek providers in the provider settings) | https://api-docs.deepseek.com/img/logo-mark-dark.svg | None found: no public usage guidelines for DeepSeek's marks were found when the file was obtained | Obtained 2026-11-23. Unchanged. |
+| web/vendor/brand/deepseek/logo-mark-light.svg | DeepSeek | DeepSeek logo mark, dark ink (shown on the light theme) | DeepSeek's API (the DeepSeek providers in the provider settings) | https://api-docs.deepseek.com/img/logo-mark-light.svg | None found: no public usage guidelines for DeepSeek's marks were found when the file was obtained | Obtained 2026-11-23. Unchanged. |
+| web/vendor/brand/openai/OAI_OpenAI-Blossom_Black.svg | OpenAI | OpenAI Blossom logo, black (shown on the light theme) | OpenAI's services (the OpenAI providers in the provider settings) | https://cdn.openai.com/brand/openai-logos.zip | OpenAI's brand page, https://openai.com/brand (where the logos are downloaded) | Obtained 2026-11-23. File SVGs/OAI_OpenAI-Blossom_Black.svg of the archive ("Download logos" on openai.com/brand), unchanged. |
+| web/vendor/brand/openai/OAI_OpenAI-Blossom_White.svg | OpenAI | OpenAI Blossom logo, white (shown on the dark theme) | OpenAI's services (the OpenAI providers in the provider settings) | https://cdn.openai.com/brand/openai-logos.zip | OpenAI's brand page, https://openai.com/brand (where the logos are downloaded) | Obtained 2026-11-23. File SVGs/OAI_OpenAI-Blossom_White.svg of the archive ("Download logos" on openai.com/brand), unchanged. |
+
+`web/vendor/brand` is accepted as marks, not as licensed code, by its allowlist entry (scope trademark): Not software and not under any license: the logos of OpenAI and DeepSeek that the provider settings show next to the provider options they identify. They are trademarks of their owners, kept byte for byte as provided and used only to identify the corresponding service; LectureFlow is not affiliated with, sponsored by or endorsed by these companies, and the logos are not licensed under LectureFlow's AGPL. No open-source license and no version is claimed for them. Each file is registered in packaging/licenses/trademarks.json with its owner, source, the owner's usage guidelines (none were found for DeepSeek) and its sha256; where the files came from is recorded in web/vendor/brand/SOURCES.md (obtained 2026-11-23 with the user's consent). No Anthropic or Claude mark is used. Lead task oai-step8, 2026-11-24.
 
 ## Appendix A: License texts and notices
 
@@ -438,7 +466,7 @@ SOFTWARE.
 
 ### A.6
 
-Used by: github.com/oklog/ulid/v2 v2.1.2 (LICENSE); google-colab-cli 0.7.5 (LICENSE, copy in packaging/licenses/texts/google-colab-cli-0.7.5.LICENSE)
+Used by: github.com/oklog/ulid/v2 v2.1.2 (LICENSE); google-colab-cli 0.7.5 (LICENSE, copy in packaging/licenses/texts/google-colab-cli-0.7.5.LICENSE); openai/codex 06d76ee7 (LICENSE, copy in packaging/licenses/texts/Apache-2.0.txt)
 
 ````text
 Apache License
@@ -3706,7 +3734,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
 - Python packages: `*.dist-info/licenses/` (or `*.dist-info/LICENSE*`) inside each installed component; upstream at the source links above.
 - Python packages whose wheel carries no license file (for example mlx-whisper): the text is reproduced in Appendix A from a copy kept in `packaging/licenses/texts/`, pinned to an upstream commit (see the package note in section 4).
-- Upstreams reimplemented from their protocol (section 9): copies of their license files are kept in `packaging/licenses/texts/` and reproduced in Appendix A.
+- Upstreams reimplemented from their protocol (section 9): copies of their license texts are kept in `packaging/licenses/texts/` (each entry says where its copy comes from) and reproduced in Appendix A.
 - Models: the license file or model card of each source repository listed in section 5.
 - Programs downloaded from their vendor (section 10): the license files inside the installed tool (`components/{id}/{version}/tool/`; for the Google Cloud CLI its `LICENSE` and the license files of the parts it bundles).
 - Bundled binaries: the license files shipped next to each binary (section 6).

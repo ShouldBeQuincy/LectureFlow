@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -306,9 +307,10 @@ func TestDownloadResumesAndChecks(t *testing.T) {
 	d := testDirs(t)
 	_ = ensurePrivateDir(filepath.Join(d.Root, dirDownloads))
 	body := bytes.Repeat([]byte("0123456789"), 50000)
-	cut := true
+	var cut atomic.Bool
+	cut.Store(true)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if cut && r.Header.Get("Range") == "" {
+		if r.Header.Get("Range") == "" && cut.CompareAndSwap(true, false) {
 			// The first request stops halfway (a dropped connection).
 			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 			w.WriteHeader(http.StatusOK)
@@ -317,7 +319,6 @@ func TestDownloadResumesAndChecks(t *testing.T) {
 				c, _, _ := hj.Hijack()
 				c.Close()
 			}
-			cut = false
 			return
 		}
 		http.ServeContent(w, r, "f", time.Time{}, bytes.NewReader(body))

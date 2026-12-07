@@ -31,6 +31,11 @@ package main
 //	                 carries remote.back_to_local; a paid account (87.42 CU)
 //	colab_queued     a session waiting for an L4 (排队等卡); the first running
 //	                 asr stage runs remotely at the step wait_accelerator
+//	colab_captcha    as colab_queued, but Colab asks for a reCAPTCHA first
+//	                 (C214): the remote asr stage waits with remote_captcha
+//	colab_captcha_nofield
+//	                 as colab_captcha, with Colab's device card as a back end
+//	                 before its entries' waiting_for (none at all)
 //	colab_running    a session 1 h 47 min into its usage window on a T4 (the
 //	                 user's pick); the first running asr stage runs remotely
 //	                 (upload → transcribe → download → verify follow its
@@ -67,6 +72,10 @@ package main
 //	                       release keeps failing: the runtime does not
 //	                       answer), plus a runtime lost earlier with no
 //	                       accelerator known (leftover colab.release_failed)
+//
+// The device card's entries carry waiting_for at the wait step (C214, lead
+// freeze 2026-11-23: an optional field of remote.CardJob that the real
+// server adds in another task; written into the card's JSON here).
 //
 // The resource snapshot ("remote", "remotes"), the lecture views
 // (stats.remote and the Colab snapshot of the remote asr stage), the device
@@ -171,6 +180,11 @@ type colabMock struct {
 	stuckStop   bool
 	staleErr    bool
 	leftover    *colab.LeftoverInfo
+	// C214: while the session is queued, Colab asks for a reCAPTCHA (the
+	// waiting reason remote_captcha instead of remote_queue); noWaitField:
+	// the device card's entries without waiting_for (a back end before it)
+	captcha     bool
+	noWaitField bool
 }
 
 var colabStates sync.Map // *mock + scenario → *colabMock
@@ -229,7 +243,7 @@ func colabUnread() colab.Account {
 func newColabMock(sc string, now time.Time) *colabMock {
 	c := &colabMock{settings: colab.DefaultSettings(), pinned: map[string]bool{}, acct: colabUnread()}
 	switch sc {
-	case "colab_none", "colab_queued", "colab_running", "colab_exhausted", "colab_active", "colab_idle", "colab_unknown", "colab_free", "colab_locked",
+	case "colab_none", "colab_queued", "colab_captcha", "colab_captcha_nofield", "colab_running", "colab_exhausted", "colab_active", "colab_idle", "colab_unknown", "colab_free", "colab_locked",
 		"colab_reconnect", "colab_unreachable", "colab_unreachable_free", "colab_releasing":
 		c.enabled, c.adcFound = true, true
 		// signed in in the app a few hours ago with the default 7 days
@@ -240,9 +254,11 @@ func newColabMock(sc string, now time.Time) *colabMock {
 	switch sc {
 	case "colab_none":
 		c.backToLocal = true
-	case "colab_queued":
+	case "colab_queued", "colab_captcha", "colab_captcha_nofield":
 		c.sess = &colabSession{start: now.Add(-3 * time.Minute), queuedUntil: now.Add(2 * time.Hour), bootUntil: now.Add(2 * time.Hour)}
 		c.planned = 2
+		c.captcha = sc != "colab_queued"
+		c.noWaitField = sc == "colab_captcha_nofield"
 	case "colab_running":
 		pick("T4")
 		c.sess = &colabSession{start: now.Add(-107 * time.Minute), queuedUntil: now.Add(-105 * time.Minute), bootUntil: now.Add(-103 * time.Minute)}
@@ -479,6 +495,19 @@ func (c *colabMock) remoteLectures(s *store, now time.Time) []remoteLecture {
 	return out
 }
 
+// waitingFor is what a remote lecture at the wait step waits for while the
+// session is in state st: a runtime Colab has not given yet (queued), or
+// Colab's reCAPTCHA first (C214); "" while the runtime boots.
+func (c *colabMock) waitingFor(st string) string {
+	switch {
+	case st != colab.StateQueued:
+		return ""
+	case c.captcha:
+		return model.WaitRemoteCaptcha
+	}
+	return model.WaitRemoteQueue
+}
+
 // step of a remote lecture: its progress mapped on the five steps.
 func (c *colabMock) step(rl remoteLecture, now time.Time) model.RemoteStats {
 	acc, _ := c.effective()
@@ -486,9 +515,7 @@ func (c *colabMock) step(rl remoteLecture, now time.Time) model.RemoteStats {
 	switch st := c.sessionState(now); {
 	case st == colab.StateQueued || st == colab.StateBooting:
 		rs.Step = model.RemoteStepWaitAccelerator
-		if st == colab.StateQueued {
-			rs.WaitingFor = model.WaitRemoteQueue
-		}
+		rs.WaitingFor = c.waitingFor(st)
 		return rs
 	case rl.progress < 0.03:
 		rs.Step = model.RemoteStepUploadAudio
@@ -677,7 +704,8 @@ func (c *colabMock) status(rls []remoteLecture, now time.Time) colab.Status {
 
 // card is the snapshot's remotes[] entry (internal/remote.Card) of the
 // status; its jobs carry the lecture titles (lecture_title, as the device
-// cards' tasks do).
+// cards' tasks do) and, at the wait step, what they wait for (waiting_for;
+// not with noWaitField).
 func (c *colabMock) card(st colab.Status, rls []remoteLecture) any {
 	card := remote.Card{ID: model.DeviceColab, Kind: remote.KindColab, Label: "Google Colab", State: st.State,
 		Machine: st.Machine, Usage: st.Usage, Slots: st.Slots, Queued: st.Planned, UploadedAhead: st.UploadedAhead, Colab: st}
@@ -699,6 +727,9 @@ func (c *colabMock) card(st colab.Status, rls []remoteLecture) any {
 			for i, j := range jobs {
 				if jm, ok := j.(map[string]any); ok && i < len(rls) {
 					jm["lecture_title"] = rls[i].title
+					if w := c.waitingFor(st.State); w != "" && !c.noWaitField && st.Jobs[i].Step == model.RemoteStepWaitAccelerator {
+						jm["waiting_for"] = w
+					}
 				}
 			}
 		}

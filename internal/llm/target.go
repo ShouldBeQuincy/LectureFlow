@@ -49,9 +49,10 @@ type UsageRecorder interface {
 
 // TestResult is the result of "测试连接" (A5.3).
 type TestResult struct {
-	OK      bool
-	Latency time.Duration
-	Error   string // the server's error text, verbatim (key never included)
+	SkippedBudget bool // an automatic check reached the target model's daily budget
+	OK            bool
+	Latency       time.Duration
+	Error         string // the server's error text, verbatim (key never included)
 	// ErrorInfo is the coded form of Error (v2 P14.3, llm.probe.* codes);
 	// its Detail is Error.
 	ErrorInfo *model.ErrorInfo
@@ -65,7 +66,7 @@ type TestResult struct {
 // answered once by the request with the other name (openai_compat.go).
 // OpenAI type: POST {base_url}/chat/completions; Anthropic: POST {base_url}/v1/messages.
 func TestConnection(ctx context.Context, p model.Provider, modelName string) TestResult {
-	return testConnection(ctx, p, modelName)
+	return TestConnectionWithBudget(ctx, p, modelName, nil)
 }
 
 // ProbeModels lists the provider's models (A5.3): OpenAI type GET

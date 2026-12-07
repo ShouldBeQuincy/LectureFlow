@@ -35,8 +35,8 @@ class SenderError extends Error {
  *   openExternalLimit()  the shell's shared link limit (lib/ratelimit.js), also
  *                        applied to navigation and window.open (shell.js)
  *   grantPaths(paths, kind)  registers one-time grants with the service: 'file'
- *                        for paths the page may copy by path, 'folder' for the
- *                        folder dialog's pick (lib/pathgrant.js; never throws)
+ *                        for paths the page may copy, 'executable' for the
+ *                        single program pick, 'folder' for the folder pick
  *   log
  */
 function registerIpc(ctx) {
@@ -75,10 +75,10 @@ function registerIpc(ctx) {
       filters: opts.filters.length ? opts.filters : undefined,
     });
     if (r.canceled) return [];
-    // The page sends these paths back for a copy by path; the service takes
-    // only granted ones (security audit FB1 L-7). Granted before the page
-    // has them, so its upload never waits.
-    await grantPaths(r.filePaths);
+    // A program pick must be exactly one file from this dialog. A cancelled
+    // or inconsistent pick grants nothing. Register it before returning.
+    if (opts.purpose === 'executable' && r.filePaths.length !== 1) return [];
+    await grantPaths(r.filePaths, opts.purpose === 'executable' ? 'executable' : 'file');
     return r.filePaths;
   });
 
@@ -86,7 +86,7 @@ function registerIpc(ctx) {
   // dropped File objects, which page script cannot forge): granted like the
   // dialog's. The service waits a moment for a grant, since the page may
   // post the upload while this is on its way.
-  handle('lf:grant-dropped', validateDroppedPaths, async (paths) => grantPaths(paths));
+  handle('lf:grant-dropped', validateDroppedPaths, async (paths) => grantPaths(paths, 'file'));
 
   handle('lf:pick-folder', validateNoArgs, async (_, win) => {
     const r = await dialog.showOpenDialog(win, { title: ctx.t('dialog.pick_folder'), properties: ['openDirectory', 'createDirectory'] });

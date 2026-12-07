@@ -4,6 +4,7 @@
 package settings
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -19,24 +20,28 @@ const (
 	// MaxBatch is the largest number of target sentences per translate request.
 	MaxBatch = 20
 	// DefaultAnthropicBatch is the translate role's sentences per request
-	// for a Claude model on an Anthropic provider whose role setting leaves
-	// the batch empty (DefaultBatch; user 2026-11-11 after the T5
-	// acceptance: 10 per request took a 220-sentence lecture on
-	// claude-sonnet-5-5 from 148 s to 49 s and from 0.68 to 0.30 USD).
-	// Every other provider and model stays at 1.
+	// for a Claude model on a provider of the Anthropic family whose role
+	// setting leaves the batch empty (DefaultBatch; user 2026-11-11 after
+	// the T5 acceptance: 10 per request took a 220-sentence lecture on
+	// claude-sonnet-5-5 from 148 s to 49 s and from 0.68 to 0.30 USD;
+	// ccli-step3: the Claude Code CLI too, where every request also costs a
+	// process start of about 1.5 s and some 650 tokens of its own). Every
+	// other provider and model stays at 1.
 	DefaultAnthropicBatch = 10
 )
 
 // ClaudeBatch is the translate batch an empty role setting means for a
-// Claude model (IsClaudeModel) on provider p: DefaultAnthropicBatch on an
-// Anthropic-type provider, 1 on every other one. DeepSeek's
+// Claude model (IsClaudeModelOn) on provider p: DefaultAnthropicBatch on a
+// provider of a type of the Anthropic family (ProviderCaps.Family) that
+// translates in batches (ProviderCaps.Batch) — the Anthropic API and, since
+// ccli-step3, the Claude Code CLI —, 1 on every other one. DeepSeek's
 // Anthropic-compatible endpoint (an Anthropic-type provider that IsDeepSeek)
 // is DeepSeek, not Claude, and stays at 1 like DeepSeek's own API. The
 // settings page gets it per provider (default_batch_claude) and applies the
 // model rule itself (web/provider_rules.js defaultBatch; a web test checks
 // both sides on the same cases).
 func ClaudeBatch(p model.Provider) int {
-	if p.Type == model.ProviderAnthropic && !IsDeepSeek(p.BaseURL, p.BalanceAPI) {
+	if caps := p.Caps(); caps.Family == model.FamilyAnthropic && caps.Batch && !IsDeepSeek(p.BaseURL, p.BalanceAPI) {
 		return DefaultAnthropicBatch
 	}
 	return 1
@@ -45,17 +50,27 @@ func ClaudeBatch(p model.Provider) int {
 // IsClaudeModel reports whether a model name names a Claude model: it
 // contains "claude", ignoring case (claude-sonnet-5-5, a gateway's
 // anthropic/claude-… or claude-…@…). Other vendors' models on an
-// Anthropic-compatible endpoint (Kimi, GLM, MiniMax, …) are not.
+// Anthropic-compatible endpoint (Kimi, GLM, MiniMax, …) are not. On a
+// provider whose every model is Claude's whatever its name, IsClaudeModelOn
+// is the rule.
 func IsClaudeModel(name string) bool {
 	return strings.Contains(strings.ToLower(name), "claude")
 }
 
+// IsClaudeModelOn reports whether model modelName of provider p is a Claude
+// model: any model of a type that runs Claude's models only (the Claude
+// Code CLI, whose aliases fable, opus, sonnet and haiku do not say
+// "claude"; claudeOnlyType), else IsClaudeModel(modelName).
+func IsClaudeModelOn(p model.Provider, modelName string) bool {
+	return claudeOnlyType(p.Type) || IsClaudeModel(modelName)
+}
+
 // DefaultBatch is the translate role's sentences per request when the
-// role setting leaves the batch empty: ClaudeBatch(p) for a Claude model,
-// 1 for any other model (user 2026-11-11; narrowed to Claude models by the
-// lead after review R24).
+// role setting leaves the batch empty: ClaudeBatch(p) for a Claude model
+// (IsClaudeModelOn), 1 for any other model (user 2026-11-11; narrowed to
+// Claude models by the lead after review R24).
 func DefaultBatch(p model.Provider, modelName string) int {
-	if IsClaudeModel(modelName) {
+	if IsClaudeModelOn(p, modelName) {
 		return ClaudeBatch(p)
 	}
 	return 1
@@ -122,13 +137,17 @@ func checkParams(role string, prov model.Provider, params *model.RoleParams) err
 
 // ManualTarget is the model the user names for ONE retry of an LLM stage
 // (v3.2.x P1-b, model choice manual). Thinking, MaxTokens and Temperature
-// are optional: off, automatic and the role's default.
+// are optional: off, automatic and the role's default. Effort (oai-step5)
+// is the reasoning effort of a per_model provider; "" = the model's
+// default, the only value for every other provider.
 type ManualTarget struct {
-	ProviderID  string
-	Model       string
-	Thinking    *string
-	MaxTokens   *int
-	Temperature *float64
+	ProviderID   string
+	Model        string
+	Thinking     *string
+	MaxTokens    *int
+	Temperature  *float64
+	Effort       string
+	FastResponse bool
 }
 
 // ManualSnapshot validates a manual retry target for stage (summary, repair
@@ -143,9 +162,12 @@ type ManualTarget struct {
 //
 // Errors (ErrInvalid, coded): the provider does not exist
 // (CodeRoleProviderMissing), cannot be used (no API key, or a key that
-// cannot be read here: CodeSnapshotNoAPIKey, CodeSnapshotKeyUnreadable),
-// the model is empty (CodeRoleModelMissing), or a param is out of range
-// (checkParams).
+// cannot be read here: CodeSnapshotNoAPIKey, CodeSnapshotKeyUnreadable;
+// oai-step5: a provider that signs in and is not ready,
+// CodeSnapshotNotSignedIn; one of an Experimental type whose notice is not
+// confirmed here, CodeExperimentalNotAcked), the model is empty (CodeRoleModelMissing), or
+// a param is out of range (checkParams) or not one the provider's type
+// takes (checkRoleCaps, as SetRole).
 func (s *Service) ManualSnapshot(stage string, in ManualTarget, old string) (model.LLMSnapshot, error) {
 	role := ""
 	switch stage {
@@ -159,27 +181,41 @@ func (s *Service) ManualSnapshot(stage string, in ManualTarget, old string) (mod
 		return model.LLMSnapshot{}, userErr(ErrInvalid, CodeRoleProviderMissing, map[string]any{"role": role},
 			"请为「%s」选择一个已存在的提供商", RoleLabel(role))
 	}
-	if prov.APIKey == "" && s.KeyUnreadable(prov.ID) {
+	if !s.experimentalOK(prov.Type) { // R104 S4
+		return model.LLMSnapshot{}, experimentalNotAcked()
+	}
+	apiKey := prov.Caps().Auth == model.AuthAPIKey
+	if apiKey && prov.APIKey == "" && s.KeyUnreadable(prov.ID) {
 		return model.LLMSnapshot{}, userErr(ErrInvalid, CodeSnapshotKeyUnreadable, map[string]any{"provider": prov.Name},
 			"提供商「%s」保存的 API key 无法在这台电脑或这个账户上解密，需要重新输入。输入之前，请先确认这个提供商的地址是你设置的；如果不是，先把地址改回正确的再输入", prov.Name)
 	}
-	if prov.APIKey == "" && !IsLocal(prov.BaseURL) {
-		return model.LLMSnapshot{}, userErr(ErrInvalid, CodeSnapshotNoAPIKey, map[string]any{"provider": prov.Name},
-			"提供商「%s」没有设置 API key", prov.Name)
+	// oai-step5: for an API-key type exactly the former
+	// prov.APIKey == "" && !IsLocal(prov.BaseURL) (credential.go)
+	// ManualSnapshot has no context of its own; it must not be called inside
+	// a Store.Tx (the default OAuth checker reads the database, bounded by
+	// its own timeout: credential.go)
+	ctx := context.Background()
+	if !s.CredentialReady(ctx, prov) {
+		if apiKey {
+			return model.LLMSnapshot{}, userErr(ErrInvalid, CodeSnapshotNoAPIKey, map[string]any{"provider": prov.Name},
+				"提供商「%s」没有设置 API key", prov.Name)
+		}
+		info := notSignedInInfo(prov)
+		return model.LLMSnapshot{}, userErr(ErrInvalid, info.Code, info.Params, "%s", info.Detail)
 	}
 	name := strings.TrimSpace(in.Model)
 	if name == "" {
 		return model.LLMSnapshot{}, userErr(ErrInvalid, CodeRoleModelMissing, map[string]any{"role": role},
 			"请为「%s」选择或填写模型名", RoleLabel(role))
 	}
-	params := model.RoleParams{Temperature: in.Temperature, Thinking: in.Thinking, MaxTokens: in.MaxTokens}
+	params := model.RoleParams{Temperature: in.Temperature, Thinking: in.Thinking, MaxTokens: in.MaxTokens, Effort: in.Effort, FastResponse: in.FastResponse}
 	sameProvider := false
 	if stage == model.StageTranslate {
 		w := model.SnapshotWindow(old)
 		params.Window = &w
 		// The batch size goes with the provider and the kind of model (lead
 		// after review R24 and its recheck): on the same provider, with the
-		// old and the new model both Claude or both not (IsClaudeModel, the
+		// old and the new model both Claude or both not (IsClaudeModelOn, the
 		// rule of DefaultBatch), the old snapshot's is kept (none = 1).
 		// Otherwise (another provider, the other kind of model, or no valid
 		// old snapshot, e.g. one without a model name)
@@ -187,12 +223,15 @@ func (s *Service) ManualSnapshot(stage string, in ManualTarget, old string) (mod
 		// settings would (resolveRoleParams): a default 10 written for
 		// Claude is not carried to DeepSeek or to a gateway's non-Claude
 		// model, and a job moved to a Claude model gets 10.
-		if o, ok := model.ParseLLMSnapshot(old); ok && o.ProviderID == prov.ID && IsClaudeModel(o.Model) == IsClaudeModel(name) {
+		if o, ok := model.ParseLLMSnapshot(old); ok && o.ProviderID == prov.ID && IsClaudeModelOn(prov, o.Model) == IsClaudeModelOn(prov, name) {
 			params.Batch = o.Params.Batch
 			sameProvider = true
 		}
 	}
 	if err := checkParams(role, prov, &params); err != nil {
+		return model.LLMSnapshot{}, err
+	}
+	if err := s.checkRoleCaps(ctx, prov, name, &params); err != nil {
 		return model.LLMSnapshot{}, err
 	}
 	resolved := ResolveParams(role, params)
@@ -203,7 +242,7 @@ func (s *Service) ManualSnapshot(stage string, in ManualTarget, old string) (mod
 		ProviderID:    prov.ID,
 		ProviderName:  prov.Name,
 		Model:         name,
-		Params:        resolved,
+		Params:        withoutUnsentEffort(prov, resolved), // R104 S1 (checkRoleCaps refuses one already)
 		PromptVersion: model.PromptVersionOf(stage),
 		Source:        model.SnapshotSourceManual,
 	}, nil

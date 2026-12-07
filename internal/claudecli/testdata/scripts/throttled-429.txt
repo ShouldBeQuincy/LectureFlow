@@ -1,0 +1,6 @@
+# Constructed from the documentation, not a real recording (依据文档构造，非真实录制).
+# Message: errors.md "Request rejected (429)"; api_retry as in the Agent SDK docs.
+stdout {"type":"system","subtype":"init","cwd":"C:\\Users\\user\\cwd","session_id":"00000000-0000-4000-8000-000000000001","tools":[],"mcp_servers":[],"model":"claude-sonnet-5-5","permissionMode":"default","slash_commands":[],"apiKeySource":"none","claude_code_version":"2.1.330","output_style":"default"}
+stdout {"type":"system","subtype":"api_retry","attempt":10,"max_retries":10,"retry_delay_ms":8000,"error_status":429,"error":"rate_limit_error","session_id":"00000000-0000-4000-8000-000000000001"}
+stdout {"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","api_error_status":429,"num_turns":1,"stop_reason":"stop_sequence","total_cost_usd":0,"usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0},"modelUsage":{},"permission_denials":[],"result":"Request rejected (429) · retry later"}
+exit 1

@@ -64,7 +64,7 @@ func oldDB(t *testing.T, path string, upTo int) *sql.DB {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
-		`INSERT INTO course (id, name, created_at) VALUES ('c1','CSC3631','2026-10-01T00:00:00Z')`,
+		`INSERT INTO course (id, name, created_at) VALUES ('c1','CSC1003','2026-10-01T00:00:00Z')`,
 		`INSERT INTO provider (id, name, type, base_url, api_key, created_at) VALUES ('p1','DeepSeek','openai','https://api.deepseek.com','` + upgFakeKey + `','2026-10-01T00:00:00Z')`,
 		`INSERT INTO provider (id, name, type, base_url, api_key, created_at) VALUES ('p2','Anthropic','anthropic','https://api.anthropic.com','` + upgFakeKey2 + `','2026-10-01T00:00:00Z')`,
 		`INSERT INTO kv (key, value) VALUES ('colab.credential','` + testCredential(testRefresh) + `')`,
@@ -234,7 +234,7 @@ func TestSnapshotWithoutSecretsNothingToRemove(t *testing.T) {
 	if err := migrateUpTo(ctx, d, 6); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`INSERT INTO course (id, name, created_at) VALUES ('c1','CSC3631','2026-10-01T00:00:00Z')`); err != nil {
+	if _, err := d.Exec(`INSERT INTO course (id, name, created_at) VALUES ('c1','CSC1003','2026-10-01T00:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
 	dst := filepath.Join(dir, "copy.db")

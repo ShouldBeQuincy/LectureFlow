@@ -69,6 +69,7 @@ func (e *env) tokenUpload(method, path string, fields [][2]string, filename stri
 // fixture helpers send no token); the server reads s.desktop per request.
 func (e *env) desktopOn() {
 	e.t.Helper()
+	e.srv.diag.waitStartup()
 	u, err := url.Parse(e.ts.URL)
 	if err != nil {
 		e.t.Fatal(err)

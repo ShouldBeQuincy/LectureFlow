@@ -43,6 +43,18 @@ export function clear(el) {
   return el;
 }
 
+// A status text's colour class set to tone-{tone} (U.lectureSummary's
+// tones: ok, run, warn, err, muted), the one before removed: a status
+// updated in place keeps the colour of what it says (C214: "正在转写" and
+// "转写：Colab 要求…" within the same running status).
+export function setTone(el, tone) {
+  if (!el) return;
+  const cls = String(el.className || '').split(/\s+/).filter((c) => c && !c.startsWith('tone-'));
+  if (tone) cls.push(`tone-${tone}`);
+  const next = cls.join(' ');
+  if (el.className !== next) el.className = next;
+}
+
 // Re-render while keeping keyboard focus on the element with the same
 // data-fkey, so background refreshes (SSE) do not throw the user's focus away.
 // A control that may be gone after the re-render (a row's "启动" becomes

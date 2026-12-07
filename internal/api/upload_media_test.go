@@ -64,6 +64,7 @@ func (f *fakeProbe) run(ctx context.Context, name string, args ...string) (strin
 // ffprobe path.
 func withFakeFFprobe(t *testing.T, e *env) string {
 	t.Helper()
+	e.srv.diag.waitStartup()
 	exe := ""
 	if runtime.GOOS == "windows" {
 		exe = ".exe"
@@ -367,7 +368,7 @@ func TestDataImportStagedNetworkPaths(t *testing.T) {
 		return err
 	}
 	e.pick(src)
-	res, b := e.req("POST", "/api/app/import", map[string]string{"path": src})
+	res, b := e.req("POST", "/api/app/import", map[string]string{"path": src, "review": reviewImport(t, e, src)})
 	if res.StatusCode != http.StatusAccepted {
 		t.Fatalf("%d %s", res.StatusCode, b)
 	}

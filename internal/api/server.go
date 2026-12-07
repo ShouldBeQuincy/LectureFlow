@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"lectureflow/internal/codexusage"
 	"lectureflow/internal/colab"
 	"lectureflow/internal/components"
 	"lectureflow/internal/config"
@@ -89,6 +90,27 @@ type Deps struct {
 	// SelfUpdate is the in-app update of SPEC-ext (internal/selfupdate,
 	// handlers_selfupdate.go). nil = /api/selfupdate answers 503.
 	SelfUpdate SelfUpdater
+	// Subs is the sign-in manager of the subscription providers' OAuth
+	// tracks (*subauth.Manager, the same instance the llm client asks for
+	// tokens; oai-step5, subscription.go): their accounts in the views and
+	// the login routes. nil = those providers show
+	// {state: "error", error: llm.wire_unavailable} and the login routes
+	// answer 409 provider.capability_unavailable.
+	Subs SubscriptionAuth
+	// AuthBackends are further account backends by capabilities.auth
+	// (model.Auth*; e.g. the Claude Code CLI session's cli_login), taking
+	// precedence over the one made from Subs. Optional; SetAuthBackend
+	// registers one later.
+	AuthBackends map[string]AuthBackend
+	// PlanUsage holds the subscription providers' account usage snapshots
+	// (*planusage.Service; oai-step7, codex_account.go). nil = no snapshot:
+	// every plan_usage is what it was before, and POST .../account/refresh
+	// answers 503.
+	PlanUsage PlanUsageService
+	// CodexUsage gives the account client of a provider whose
+	// capabilities.reset_credits is true (codex_compat; nil result: none).
+	// nil = the reset credit routes answer 503.
+	CodexUsage func(p model.Provider) *codexusage.Client
 }
 
 // Server is the HTTP JSON API (SPEC §8, §17.1, SPEC-v1.1) plus the embedded front end.
@@ -122,17 +144,31 @@ type Server struct {
 	dl DownloadQueue
 	// su is Deps.SelfUpdate (nil = no in-app update; handlers_selfupdate.go).
 	su SelfUpdater
+	// auths are the subscription providers' account backends by
+	// capabilities.auth (Deps.Subs, Deps.AuthBackends; subscription.go).
+	auths authBackends
+	// usage, codex: Deps.PlanUsage and Deps.CodexUsage (oai-step7,
+	// codex_account.go); unknown and consumeMu belong to the reset credit
+	// route.
+	usage          PlanUsageService
+	codex          func(p model.Provider) *codexusage.Client
+	unknown        unknownKeys
+	creditBindings creditAccountBindings
+	consumeMu      sync.Mutex
 
 	// Injected in tests.
-	maxUpload  int64                           // bytes per uploaded file (SPEC §17.4: 4 GB)
-	minFree    int64                           // refuse uploads below this free space (SPEC §17.5: 2 GB)
-	freeSpace  func(dir string) (int64, error) // bytes available on the partition of dir
-	runCmd     func(ctx context.Context, name string, args ...string) (stdout, stderr string, err error)
-	staticFS   fs.FS
-	now        func() time.Time
-	testConn   func(ctx context.Context, p model.Provider, modelName string) llm.TestResult
-	probe      func(ctx context.Context, p model.Provider) ([]string, error)
-	extractPDF func(ctx context.Context, dir, pdf string) ([]string, error)
+	maxUpload int64                           // bytes per uploaded file (SPEC §17.4: 4 GB)
+	minFree   int64                           // refuse uploads below this free space (SPEC §17.5: 2 GB)
+	freeSpace func(dir string) (int64, error) // bytes available on the partition of dir
+	runCmd    func(ctx context.Context, name string, args ...string) (stdout, stderr string, err error)
+	staticFS  fs.FS
+	now       func() time.Time
+	testConn  func(ctx context.Context, p model.Provider, modelName string, budget llm.ProbeBudget) llm.TestResult
+	probe     func(ctx context.Context, p model.Provider) ([]string, error)
+	// probeCatalog is llm.ProbeCatalog: "探测模型" of a provider whose
+	// capabilities.model_catalog is server (oai-step5).
+	probeCatalog func(ctx context.Context, p model.Provider) ([]model.CatalogModel, error)
+	extractPDF   func(ctx context.Context, dir, pdf string) ([]string, error)
 	// findClip is devices.FindClipSource, else the bundled sample (the
 	// self-test's audio, I9, SPEC-v3 V4.3); LectureID is empty for the sample.
 	findClip func(ctx context.Context) (devices.ClipSource, bool, error)
@@ -183,10 +219,11 @@ func newServer(d Deps, tweak func(*Server)) *Server {
 		freeSpace: diskFree,
 		staticFS:  web.FS,
 		now:       time.Now,
-		testConn:  llm.TestConnection,
+		testConn:  llm.TestConnectionWithBudget,
 		probe:     llm.ProbeModels,
 		balSeen:   map[string]string{},
 	}
+	s.probeCatalog = llm.ProbeCatalog
 	s.runCmd = s.runDiagnostic // (tests replace it)
 	s.extractPDF = s.runExtractPDF
 	s.grants = newPathGrants()
@@ -227,6 +264,8 @@ func newServer(d Deps, tweak func(*Server)) *Server {
 		s.dataDir = s.cfg.DataDir
 	}
 	s.inval = newInvalidator(s.invalidateCourse)
+	s.setupAuthBackends(d)                       // oai-step5 (subscription.go)
+	s.usage, s.codex = d.PlanUsage, d.CodexUsage // oai-step7 (codex_account.go)
 	if tweak != nil {
 		tweak(s)
 	}
@@ -487,7 +526,14 @@ func (s *Server) invalidateCourse(courseID string, cause state.StaleCause) {
 	if s.sc == nil {
 		return
 	}
-	if err := s.sc.InvalidateCourseWith(context.Background(), courseID, cause); err != nil {
+	ctx := context.Background()
+	var err error
+	if cause.Kind == state.StaleGlossary || cause.Kind == state.StaleJanitor {
+		err = state.CheckPendingGlossary(ctx, s.st, courseID, cause.Kind, s.sc.InvalidateCourseWith)
+	} else {
+		err = s.sc.InvalidateCourseWith(ctx, courseID, cause)
+	}
+	if err != nil {
 		slog.Error("invalidate course", "course", courseID, "err", err)
 	}
 	s.sc.Kick()

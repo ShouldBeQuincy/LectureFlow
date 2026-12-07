@@ -356,7 +356,7 @@ func (b *Backend) readAccount(ctx context.Context) error {
 	before.ReadAt, after.ReadAt = nil, nil
 	if !reflect.DeepEqual(before, after) {
 		if err != nil {
-			b.log.Info("colab: reading the account failed", "code", Code(err))
+			b.log.Info("colab: reading the account failed", append([]any{"code", Code(err)}, failFields(err)...)...)
 		}
 		b.changed()
 	}

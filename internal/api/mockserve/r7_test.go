@@ -23,7 +23,7 @@ func TestR7UsageTotal(t *testing.T) {
 	var l api.Lecture
 	doJSON(t, "GET", srv.URL+"/api/lectures/"+id+"?mock=1&usage_total=1", nil, 200, &l)
 	u, tot := l.Usage, l.UsageTotal
-	if tot == nil || tot.PromptTokens <= u.PromptTokens || tot.EstimatedCost == nil || u.EstimatedCost == nil || *tot.EstimatedCost <= *u.EstimatedCost {
+	if tot == nil || tot.PromptTokens <= u.PromptTokens || tot.EstimatedCost != nil || u.EstimatedCost != nil || tot.CostByCurrency["CNY"] <= u.CostByCurrency["CNY"] || tot.CostByCurrency["USD"] != u.CostByCurrency["USD"] {
 		t.Fatalf("Joins and Subqueries: usage %+v, usage_total %+v; want a larger total", u, tot)
 	}
 	var other api.Lecture

@@ -19,9 +19,20 @@
 // 3.1.0 M2: with nothing to transcribe with (no usable local device, Colab
 // not signed in) a prominent "cannot transcribe yet" notice with its two
 // entries comes first, also on the empty workbench (asr_ready.js).
+//
+// oai-step5: a subscription provider's row of today's usage shows the
+// tokens LectureFlow recorded and the API-equivalent cost (with the sentence
+// that it is not what the user pays; "不可用" / "部分"), never added to the
+// pay-per-use providers' estimated amount. A provider that waits (its usage
+// limit, a sign-in) gets a notice: why, how many tasks are paused and that
+// no other provider was used instead, when it goes on (every 15 minutes, or
+// the time the service gave; never one inferred), with "管理用量" first and
+// "现在重试" (provider_usage.js). Kept across renders, drawn anew only when
+// what it says changes, so it is heard once.
 
+import { mountImportPause } from './import_pause.js';
 import { api } from './api.js';
-import { h, clear, btn, skeleton, errorBlock, preserveFocus, confirmDialog, toast, everySecond } from './dom.js';
+import { h, clear, btn, skeleton, errorBlock, preserveFocus, confirmDialog, toast, everySecond, setTone } from './dom.js';
 import { icon } from './icons.js';
 import { pipelineBar, streamProgress, MODEL_RETRY_STAGES } from './pipeline.js';
 import { bindContextMenu, menuButton } from './menu.js';
@@ -40,6 +51,8 @@ import { createUpdateHint } from './update_hint.js';
 import * as C from './settings_colab.js';
 import { asrNotice } from './asr_ready.js';
 import { downloadsHint } from './downloads.js';
+import * as PU from './provider_usage.js';
+import { visibleUsageBatch } from './visible_usage.js';
 
 const enc = encodeURIComponent;
 
@@ -55,12 +68,14 @@ function retryRoundChanged() {
 
 export function mountDashboard(root, ctx) {
   let data = null;
+  let snapshotGenerations = PU.usageGenerations();
   let error = '';
   let settings = null;
   let alive = true;
   let busy = new Set(); // action keys in flight (buttons disabled meanwhile)
   const pipes = new Map(); // lecture id → {bar, lec, statusEl}
   const timers = new Map();
+  const usageLoad = visibleUsageBatch(400, () => { if (!timers.has('load')) load(); });
   // a round started or ended (retryRound): drawn busy; ended, read again
   // (the view that ran it reads again itself, run())
   const onRetryRound = () => {
@@ -73,6 +88,8 @@ export function mountDashboard(root, ctx) {
 
   const el = h('div', { class: 'page page-dashboard' });
   root.append(el);
+  const importSlot = h('div', { class: 'import-pause-slot' });
+  const refreshImportPause = mountImportPause(importSlot, () => alive);
   // SPEC-v3 V8: a quiet line at the bottom when the desktop app has an update
   const updateHint = createUpdateHint({ variant: 'dashboard' });
   // SPEC-v3 V14.5: the Colab line (kept across renders, filled in place).
@@ -84,13 +101,27 @@ export function mountDashboard(root, ctx) {
   const asrSlot = asrNotice({ variant: 'page' });
   // SPEC-ext: "正在下载 2 节录播" while the browser extension's recordings download (downloads.js)
   const dlHint = downloadsHint({ ctx });
+  // oai-step5: the waits of the subscription providers (kept across renders,
+  // filled in place: a live region, heard when a notice appears or changes)
+  const subSlot = h('div', { class: 'dash-sub-slot', role: 'status', 'aria-atomic': 'false', hidden: true });
+  // the providers' views came or changed: the notices and the usage rows follow
+  const offViews = PU.onProviderViews(() => {
+    if (!alive || !data || error) return;
+    if (subSlot.isConnected) preserveFocus(fillSub);
+    redrawUsage();
+  });
 
   async function load() {
     try {
+      const atRead = PU.usageGenerations();
       const d = await api.dashboard();
       if (!alive) return;
       data = d;
+      snapshotGenerations = atRead;
       error = '';
+      // C214: a lecture waiting for Colab's reCAPTCHA is known before the
+      // Colab warning is drawn (its bar notes it too, later in the render)
+      for (const lec of d.in_progress || []) C.noteCaptchaStage(lec.id, (lec.stages || []).find((s) => s.stage === 'asr'));
     } catch (e) {
       if (!alive) return;
       if (!data) error = e.message || t('common.load_failed');
@@ -98,12 +129,16 @@ export function mountDashboard(root, ctx) {
     render();
   }
 
-  async function loadSettings() {
+  // viewsOnly (oai-step5): read again for the subscription providers' views
+  // alone; their notices and usage rows follow (onProviderViews), the rest
+  // of the page is not drawn again
+  async function loadSettings(viewsOnly = false) {
     try {
       const s = await api.settings();
       if (!alive) return;
       settings = s;
-      if (data) render();
+      PU.takeSettings(s); // the subscription providers' views, without a second read
+      if (data && !viewsOnly) render();
     } catch {
       // optional: the usage card works without the budget line
     }
@@ -137,17 +172,20 @@ export function mountDashboard(root, ctx) {
         return;
       }
       if (data.courses.length === 0) {
-        el.append(asrSlot.el, guideNotice() || '', emptyState(), updateHint.el);
+        el.append(importSlot, asrSlot.el, guideNotice() || '', emptyState(), updateHint.el);
         return;
       }
       fillColab();
+      fillSub();
       el.append(
         head(data),
+        importSlot,
         asrSlot.el,
         // one notice at a time, the guide's first: it sets up the model
         // services the roles need too (round 8 WD-04)
         guideNotice() || rolesNotice() || '',
         colabSlot,
+        subSlot,
         dlHint.el,
         devicePrompt() || '',
         h(
@@ -300,6 +338,9 @@ export function mountDashboard(root, ctx) {
   // the resource panel's sentence (the panel may be closed), "立即关机"
   // while the session can still be shut down, and the way to end it by hand
   // while the program keeps trying.
+  // C214: while Colab asks for a reCAPTCHA (C.captchaWaiting) the warning
+  // says why the lectures wait and what to do, with "打开 Colab" (the
+  // resource panel's card says the same).
   // Redrawn only when what it shows changed: every resource snapshot (2 s)
   // calls it, and its button must not be replaced under the pointer. R76
   // L-6 (round 8 WD-10): drawn anew only when its kind or its button
@@ -359,6 +400,9 @@ export function mountDashboard(root, ctx) {
     const lo = r && r.leftover;
     const earlier = !!billing && !!lo && lo.code === 'colab.release_failed';
     const leftover = !lo ? '' : earlier ? (lo.accelerator ? t('resources.remote.leftover_earlier', { accelerator: lo.accelerator }) : t('resources.remote.leftover_earlier_any')) : C.leftoverText(lo);
+    // C214: Colab asks for a reCAPTCHA before it gives a runtime: why the
+    // lectures wait and what to do, first, with "打开 Colab"
+    const captcha = active && C.captchaWaiting(res) ? t('resources.remote.captcha') : '';
     const shown = active || !!leftover;
     // R76 I-5: a session left without its sign-in may still run (not "could
     // not be released"); its own title (the copy line's key, round 8)
@@ -371,14 +415,17 @@ export function mountDashboard(root, ctx) {
     // is folded away under a line of its own (dashboard.colab.earlier_summary),
     // with the way to end it by hand when that is about it (no session being
     // released); this session's warning and its button stay in sight
-    const textParts = (earlier ? [billing, releasing ? manual : ''] : billing || leftover ? [billing, leftover, manual] : []).filter(Boolean);
+    const retiring = active && r.retiring ? t('resources.remote.retiring') : '';
+    const textParts = [captcha, billing, earlier ? '' : leftover, !earlier || releasing ? manual : '', retiring].filter(Boolean);
     const text = textParts.length ? U.sentenceJoin(textParts) : '';
     const earlierParts = earlier ? [leftover, releasing ? '' : manual].filter(Boolean) : [];
     const earlierText = earlierParts.length ? U.sentenceJoin(earlierParts) : '';
     const withNow = !!billing && !releasing;
     // R76 L-5: busy also while the resource panel's own button runs
     const busyNow = colabBusy || (ctx.colabBusy ? ctx.colabBusy() : false);
-    const sig = JSON.stringify([shown, !!text, withNow, busyNow, earlier]);
+    // (the reCAPTCHA wait draws it anew once: the live region reads it out
+    // when it appears, not with every snapshot)
+    const sig = JSON.stringify([shown, !!text, withNow, busyNow, earlier, !!captcha]);
     if (sig === colabSig && colabText) {
       fillParts(colabText.line, lineParts, line);
       if (colabText.text) fillParts(colabText.text, textParts, text);
@@ -400,6 +447,7 @@ export function mountDashboard(root, ctx) {
       return;
     }
     const now = withNow ? btn(t('resources.remote.now'), { size: 'sm', kind: 'danger', icon: 'ban', disabled: busyNow, fkey: 'dash:colab:now', fnext: ['dash:add'], onclick: shutdownNow }) : null;
+    const open = captcha ? C.openColabButton('dash:colab:open', { kind: 'primary', fnext: ['dash:add'] }) : null;
     const titleEl = h('p', { class: 'asr-notice-title' });
     fillParts(titleEl, lineParts, line);
     const textEl = h('p', { class: 'asr-notice-text' });
@@ -421,7 +469,7 @@ export function mountDashboard(root, ctx) {
         { class: 'asr-notice dash-colab-warn', 'aria-label': t('resources.remote.title') },
         h('span', { class: 'asr-notice-icon', 'aria-hidden': 'true' }, icon('triangle-alert', { size: 18 })),
         h('div', { class: 'asr-notice-main' }, titleEl, textEl, details),
-        now ? h('div', { class: 'asr-notice-actions' }, now) : null,
+        open || now ? h('div', { class: 'asr-notice-actions' }, open, now) : null,
       ),
     );
     colabText = { line: titleEl, text: textEl, earlier: earlierEl, details };
@@ -460,6 +508,87 @@ export function mountDashboard(root, ctx) {
     if (rc) texts.push(rc.text);
     else if (r.state !== 'stopping' && r.current && r.current.step) texts.push(t('dashboard.colab.step', { step: C.stepName(r.current.step) }));
     return texts;
+  }
+
+  // ---- the subscription providers' waits (oai-step5) ----
+
+  // The tasks of the lectures in progress that wait for provider id.
+  function pausedCount(id) {
+    let n = 0;
+    for (const lec of (data && data.in_progress) || []) {
+      for (const st of lec.stages || []) if (st.model && st.model.provider_id === id && st.status === 'queued' && U.isProviderWait(st.waiting_for)) n++;
+    }
+    return n;
+  }
+
+  // One notice per provider that waits (PU.providerWaits: the views read
+  // once for every page); drawn anew only when what one says changes (the
+  // live region reads it out then, not with every refresh of the page). The
+  // number of paused tasks is not part of that: it changes in place, its
+  // sentence alone (R113 9: the live region reads out only the node that
+  // changed, not the whole notice again).
+  let subSig = null;
+  const pausedEls = new Map(); // provider id → the span of its paused-tasks sentence
+  const pausedText = (n) => (n > 0 ? t('dashboard.sub.paused', { n: U.count(n) }) : t('dashboard.sub.paused_none'));
+  function fillSub() {
+    // (the views of the settings this page reads itself: loadSettings)
+    const items = data ? PU.providerWaits({ read: false }).map(({ provider, wait }) => ({ p: provider, wait, shown: PU.shownWaitingFor(wait.waiting_for, provider), kind: PU.waitKindFor(wait.waiting_for, provider), n: pausedCount(provider.id) })) : [];
+    const sig = JSON.stringify(items.map((x) => [x.p.id, x.p.name, x.shown, PU.needsRiskAck(x.p), x.p.manage_usage_url || '', x.p.capabilities ? x.p.capabilities.auth : '']));
+    if (sig === subSig) {
+      for (const x of items) {
+        const el = pausedEls.get(x.p.id);
+        const s = pausedText(x.n);
+        if (el && el.textContent !== s) el.textContent = s;
+      }
+      return;
+    }
+    subSig = sig;
+    pausedEls.clear();
+    clear(subSlot);
+    subSlot.hidden = !items.length;
+    items.forEach((x, i) => subSlot.append(subNotice(x, items[i + 1] || items[i - 1] || null)));
+  }
+
+  // The notice of one provider: why it waits (the usage limit of the
+  // official ChatGPT sign-in in OpenAI's own example words — "已达到用量上限 /
+  // 请在 ChatGPT 设置里查看你的套餐，或此应用的用量上限。" — told apart by
+  // capabilities.auth, not by the type's name), how many tasks are paused and
+  // that no other provider was used instead, when it goes on, and its actions.
+  // (plan_limit:<word> the page does not know: no promise of a trial or a time)
+  function subNotice({ p, wait, shown, kind, n }, other) {
+    const official = !!p.capabilities && p.capabilities.auth === 'oauth_siwc';
+    const auth = kind === 'provider_auth';
+    const reack = auth && PU.needsRiskAck(p);
+    const title = reack ? t('errors.check.auth_not_acked') : auth ? t('dashboard.sub.auth_title') : official ? t('provider.openai.limit.title') : t('dashboard.sub.limit_title');
+    const before = [];
+    const after = [];
+    if (reack) before.push(PU.providerWaitText(wait, p));
+    else if (auth) before.push(t('dashboard.sub.auth_body'));
+    else if (kind === 'plan_limit_overage') before.push(t('dashboard.sub.overage_body'));
+    else if (official) before.push(t('provider.openai.limit.body'));
+    if (kind === 'plan_limit') after.push(t('dashboard.sub.retry_every'));
+    if (kind === 'plan_limit_until') after.push(t('dashboard.sub.resume_at', { time: U.fmtDateTime(U.planLimitUntil(shown)) }));
+    const paused = h('span', { class: 'dash-sub-paused' }, pausedText(n));
+    pausedEls.set(p.id, paused);
+    // the sentences as joinSentences joins them, the paused one a node of its own
+    const nodes = [];
+    let prev = '';
+    for (const s of [...before, paused, ...after]) {
+      const text = typeof s === 'string' ? s : s.textContent;
+      if (prev && U.sentenceGap(prev)) nodes.push(U.sentenceGap(prev));
+      nodes.push(s);
+      prev = text;
+    }
+    // gone with the wait: the focus goes to the next notice's actions, else the page's own
+    const next = other ? [`dash:sub:${other.p.id}:manage`, `dash:sub:${other.p.id}:signin`, `dash:sub:${other.p.id}:resume`] : [];
+    const actions = PU.providerWaitActions(wait, { provider: p, fkey: `dash:sub:${p.id}`, fnext: [...next, 'dash:add'] });
+    return h(
+      'section',
+      { class: 'asr-notice dash-sub-warn', 'aria-label': title, dataset: { provider: p.id } },
+      h('span', { class: 'asr-notice-icon', 'aria-hidden': 'true' }, icon(auth ? 'key-round' : 'circle-pause', { size: 18 })),
+      h('div', { class: 'asr-notice-main' }, h('p', { class: 'asr-notice-title' }, h('span', null, title), h('span', { class: 'dash-sub-name' }, p.name)), h('p', { class: 'asr-notice-text' }, nodes)),
+      actions.length ? h('div', { class: 'asr-notice-actions' }, actions) : null,
+    );
   }
 
   // T22 S5: a role the lectures need has no usable model (its provider was
@@ -586,6 +715,16 @@ export function mountDashboard(root, ctx) {
     return { text, tone: sum.tone };
   }
 
+  // A row's status updated in place: its text and with it its colour (C214:
+  // a lecture that begins or stops waiting for Colab's reCAPTCHA goes from
+  // "正在转写" to "转写：…" and back within the same status).
+  function showStatus(ref) {
+    const s = statusFor(ref.lec);
+    ref.statusEl.textContent = s.text;
+    ref.statusEl.title = s.text;
+    setTone(ref.statusEl, s.tone);
+  }
+
   function ipRow(lec, i, list) {
     // a card's action (取消) often takes the lecture off this list: the focus
     // goes to the next row, else the one before (L14)
@@ -604,13 +743,12 @@ export function mountDashboard(root, ctx) {
     });
     const st = statusFor(lec);
     const statusEl = h('div', { class: `ip-status tone-${st.tone}`, title: st.text }, st.text); // truncated: full text on hover (P14.5)
-    pipes.set(lec.id, { bar, lec, statusEl });
+    const ref = { bar, lec, statusEl };
+    pipes.set(lec.id, ref);
     // a retry's countdown goes on by the second (3.2.0 L12)
     if (U.backoffCounting(lec.stages))
       everySecond(statusEl, () => {
-        const s = statusFor(lec);
-        statusEl.textContent = s.text;
-        statusEl.title = s.text;
+        showStatus(ref);
         return U.backoffCounting(lec.stages);
       });
     const row = h(
@@ -1092,19 +1230,9 @@ export function mountDashboard(root, ctx) {
     return row;
   }
 
-  // The lecture's estimated cost, only when all priced stages used providers
-  // of one currency (a sum across currencies would be meaningless).
+  // The lecture's estimated cost, using the API's per-currency amounts.
   function costText(lec) {
-    if (!lec.usage || lec.usage.estimated_cost == null) return null;
-    const prov = (ctx.resources() && ctx.resources().providers) || [];
-    const curs = new Set();
-    for (const st of lec.stages) {
-      if (!st.stats || st.stats.estimated_cost == null) continue;
-      const p = st.model && prov.find((x) => x.id === st.model.provider_id);
-      curs.add(p ? p.currency || '' : '?');
-    }
-    if (curs.size !== 1 || curs.has('?')) return null;
-    return U.fmtMoney(lec.usage.estimated_cost, [...curs][0] || null);
+    return U.fmtUsageCost(lec.usage) || null;
   }
 
   // ---- today's usage ----
@@ -1132,6 +1260,10 @@ export function mountDashboard(root, ctx) {
     const sig = tariffSig();
     if (sig === tariffKey) return;
     tariffKey = sig;
+    redrawUsage();
+  }
+
+  function redrawUsage() {
     if (!data || !usageEl || !usageEl.isConnected) return;
     preserveFocus(() => {
       const n = usageCard();
@@ -1142,10 +1274,19 @@ export function mountDashboard(root, ctx) {
 
   function usageCard() {
     const list = data.usage_today;
-    const totals = new Map();
-    for (const u of list) if (u.cost != null) totals.set(u.currency || '', (totals.get(u.currency || '') || 0) + u.cost);
-    const budget = settings && settings.general && settings.general.daily_budget > 0 ? settings.general.daily_budget : 0;
-    const spent = [...totals.values()].reduce((a, b) => a + b, 0);
+    // oai-step5: a subscription provider's tokens are not unpriced pay-per-use
+    // usage (its API-equivalent cost is in its own row, never in the total)
+    // R113 3: when every provider used today is a subscription one, no
+    // estimated amount at all ("0" beside the API-equivalent cost read as
+    // "spent nothing today"); without a subscription provider, as before
+    const used = list.filter((u) => u.requests || u.prompt_tokens || u.completion_tokens);
+    const metered = used.filter((u) => !PU.isSubscriptionRow(u));
+    const { totals, unknownCosts } = U.sumLocalCosts(used.length ? metered : list, 'cost');
+    const requests = metered.reduce((n, row) => n + (row.requests || 1), 0);
+    const counts = U.unpricedCurrencies(metered);
+    const onlySubs = !totals.size && (used.length ? used.every(PU.isSubscriptionRow) : list.length > 0 && list.every(PU.isSubscriptionRow) && list.some(hasAccountWindows));
+    const general = settings && settings.general;
+    const budgets = U.currencyBudgets(general);
     return card(
       'card-usage',
       'wallet',
@@ -1155,40 +1296,51 @@ export function mountDashboard(root, ctx) {
       h(
         'div',
         { class: 'ucard' },
-        h(
-          'div',
-          { class: 'usage-total' },
-          totals.size
-            ? [...totals.entries()].map(([cur, v]) => h('span', { class: 'usage-money' }, U.fmtMoney(v, cur || null)))
-            : h('span', { class: 'usage-money is-quiet' }, list.some((u) => u.prompt_tokens) ? t('dashboard.usage.no_prices') : '0'),
-          h('span', { class: 'usage-total-k' }, t('dashboard.usage.estimated')),
-        ),
-        budget
-          ? h(
+        onlySubs
+          ? null
+          : h(
               'div',
-              { class: 'usage-budget', title: t('dashboard.usage.budget_tip') },
+              { class: 'usage-total' },
+              totals.size || unknownCosts.length
+                ? [...[...totals.entries()].map(([cur, v]) => U.fmtMoney(v, cur)), ...unknownCosts.map((v) => U.fmtCurrencyCosts({ estimated_cost: v }))].map((cost) => h('span', { class: 'usage-money' }, cost))
+                : h('span', { class: 'usage-money is-quiet' }, t('dashboard.usage.no_prices')),
+              h('span', { class: 'usage-total-k' }, t('dashboard.usage.estimated')),
+            ),
+        ...Object.entries(budgets).filter(([, budget]) => budget > 0).map(([currency, budget]) => {
+          const coverage = U.currencyBudgetCoverage(currency, totals, unknownCosts, counts, requests);
+          const unavailable = coverage === 'unavailable';
+          const spent = totals.get(currency) || 0;
+          return h(
+              'div',
+              { class: 'usage-budget', title: t('dashboard.usage.budget_tip_currency') },
               h(
                 'div',
                 { class: 'usage-budget-top' },
-                h('span', null, t('dashboard.usage.budget', { amount: budget })),
-                h('span', { class: spent >= budget ? 'tone-err' : 'dim' }, t('dashboard.usage.used', { pct: Math.min(999, Math.round((spent / budget) * 100)) })),
+                h('span', null, t('dashboard.usage.budget', { amount: U.fmtMoney(budget, currency) })),
+                h('span', { class: spent >= budget ? 'tone-err' : 'dim' }, unavailable ? t('dashboard.usage.no_prices') : [t('dashboard.usage.used', { pct: Math.min(999, Math.round((spent / budget) * 100)) }), coverage === 'partial' ? t('common.budget_partial') : ''].filter(Boolean).join(' · ')),
               ),
-              h('div', { class: 'meter ' + (spent >= budget ? 'meter-warn' : 'meter-accent') }, h('span', { class: 'meter-fill', style: { width: `${Math.min(100, (spent / budget) * 100).toFixed(1)}%` } })),
-            )
-          : null,
+              unavailable ? null : h('div', { class: 'meter ' + (spent >= budget ? 'meter-warn' : 'meter-accent') }, h('span', { class: 'meter-fill', style: { width: `${Math.min(100, (spent / budget) * 100).toFixed(1)}%` } })),
+            );
+        }),
         list.length ? h('div', { class: 'usage-list' }, list.map(usageRow)) : emptyLine('wallet', t('dashboard.usage.no_providers')),
       ),
     );
+  }
+
+  function hasAccountWindows(u) {
+    return PU.isSubscriptionRow(u) && PU.providerView(u.provider_id, { read: false })?.capabilities?.account_usage === 'plan_windows';
   }
 
   function usageRow(u) {
     const ts = tariffOf(u.provider_id);
     const unpriced = u.cost_unpriced_requests > 0 ? u.cost_unpriced_requests : 0;
     const unpricedTip = unpriced ? t('resources.unpriced_tip', { n: unpriced }) : '';
-    if (!u.requests && !u.prompt_tokens && !u.completion_tokens) {
+    if (!u.requests && !u.prompt_tokens && !u.completion_tokens && !hasAccountWindows(u)) {
       const idle = h('div', { class: 'urow is-idle' }, h('span', { class: 'urow-name' }, u.name), h('span', { class: 'urow-idle' }, t('dashboard.usage.idle')));
       return ts ? h('div', { class: 'urow-wrap' }, idle, tariffUsageBlock(ts)) : idle;
     }
+    if (PU.isSubscriptionRow(u)) return subUsageRow(u, ts);
+    const cost = U.fmtCurrencyCosts({ ...u, estimated_cost: u.cost });
     return h(
       'div',
       { class: 'urow' },
@@ -1200,11 +1352,12 @@ export function mountDashboard(root, ctx) {
           'span',
           { class: 'urow-cost' },
           // D3: without an estimate (cost null) only tokens are shown
-          u.cost != null ? U.fmtMoney(u.cost, u.currency) : h('span', { class: 'dim', title: unpriced ? unpricedTip : undefined }, t('dashboard.usage.no_price')),
+          cost || h('span', { class: 'dim', title: unpriced ? unpricedTip : undefined }, t('dashboard.usage.no_price')),
+          u.currency_assumed ? h('span', { class: 'dim small' }, t('settings.provider.currency_legacy_note')) : null,
         ),
       ),
       // part of today's requests had no price: the amount is too low
-      u.cost != null && unpriced ? h('div', { class: 'urow-tariff-gap', title: unpricedTip }, icon('info', { size: 12 }), t('resources.unpriced')) : null,
+      cost && unpriced ? h('div', { class: 'urow-tariff-gap', title: unpricedTip }, icon('info', { size: 12 }), t('resources.unpriced')) : null,
       h(
         'div',
         { class: 'urow-nums' },
@@ -1219,6 +1372,39 @@ export function mountDashboard(root, ctx) {
         h('div', { class: 'meter meter-ok' }, h('span', { class: 'meter-fill', style: { width: `${((u.cache_hit_rate || 0) * 100).toFixed(1)}%` } })),
         h('span', { class: 'urow-rate' }, u.cache_hit_rate != null ? U.fmtPercent(u.cache_hit_rate) : '--'),
       ),
+      ts ? tariffUsageBlock(ts) : null,
+    );
+  }
+
+  // oai-step5: a subscription provider's row — no estimated amount (it is
+  // not billed per use here): the tokens LectureFlow recorded, named so, and
+  // the usage cells (provider_usage.js: the API-equivalent cost with its
+  // sentence, "不可用" / "部分", the requests without usage; the service's
+  // own usage and "实际费用" only where its capabilities have them).
+  function subUsageRow(u, ts) {
+    const v = PU.providerView(u.provider_id, { read: false });
+    const missing = PU.allTokensMissing(u);
+    const na = t('provider.sub.usage.unavailable');
+    return h(
+      'div',
+      { class: 'urow is-sub' },
+      h('div', { class: 'urow-top' }, h('span', { class: 'urow-name' }, u.name)),
+      h('div', { class: 'urow-k' }, t('provider.sub.usage.tokens')),
+      h(
+        'div',
+        { class: 'urow-nums' },
+        h('span', null, h('span', { class: 'dim' }, `${t('dashboard.usage.input')} `), missing ? na : U.fmtTokens(u.prompt_tokens)),
+        h('span', null, h('span', { class: 'dim' }, `${t('dashboard.usage.output')} `), missing ? na : U.fmtTokens(u.completion_tokens)),
+        h('span', null, h('span', { class: 'dim' }, `${t('dashboard.usage.requests')} `), String(u.requests)),
+      ),
+      h(
+        'div',
+        { class: 'urow-cache', title: t('dashboard.usage.cache_tip') },
+        h('span', { class: 'dim' }, t('dashboard.usage.cache')),
+        !missing && h('div', { class: 'meter meter-ok' }, h('span', { class: 'meter-fill', style: { width: `${((u.cache_hit_rate || 0) * 100).toFixed(1)}%` } })),
+        h('span', { class: 'urow-rate' }, missing ? na : u.cache_hit_rate != null ? U.fmtPercent(u.cache_hit_rate) : '--'),
+      ),
+      h('div', { class: 'pu-cells is-compact' }, PU.usageCells(PU.currentUsageRow(u, v, snapshotGenerations), v ? v.capabilities : null, { compact: true, tokens: false, account: !PU.needsRiskAck(v), family: v ? v.family : '' })),
       ts ? tariffUsageBlock(ts) : null,
     );
   }
@@ -1283,9 +1469,7 @@ export function mountDashboard(root, ctx) {
     const st = ref.lec.stages.find((s) => s.stage === ev.stage);
     if (st && st.status === ev.status) {
       ref.bar.setProgress(ev.stage, ev.progress);
-      const s = statusFor(ref.lec);
-      ref.statusEl.textContent = s.text;
-      ref.statusEl.title = s.text;
+      showStatus(ref);
     } else {
       schedule('load', load);
     }
@@ -1297,9 +1481,17 @@ export function mountDashboard(root, ctx) {
   const tick = setInterval(() => alive && data && render(), 60000); // relative times
   const onKinds = () => alive && data && render(); // kind names (lecture kinds)
   window.addEventListener('kindschange', onKinds);
+  // C214: a lecture began or stopped waiting for Colab's reCAPTCHA (a job
+  // event, a bar drawn): the Colab warning follows (after the render that
+  // may be drawing the bar, when its slot is in the page)
+  const offCaptcha = C.onCaptchaChange(() =>
+    schedule('captcha', () => {
+      if (alive && data && !error && colabSlot.isConnected) preserveFocus(fillColab);
+    }, 0),
+  );
 
   return {
-    refresh: load,
+    refresh: () => Promise.all([load(), refreshImportPause()]),
     onJob,
     onResources(r) {
       refreshUsage();
@@ -1318,12 +1510,21 @@ export function mountDashboard(root, ctx) {
     },
     onChanged(ev) {
       if (['lecture', 'course', 'patches', 'devices'].includes(ev.kind)) schedule('load', load); // devices: the I9 notice
+      // (a load already due is not put off: a steady stream of usage events
+      // after every Codex answer still reloads every 400 ms)
+      if (ev.kind === 'provider_usage') usageLoad.add(ev.id);
       if (ev.kind === 'settings') loadSettings();
+      // oai-step5: a provider's wait began or ended (system), its sign-in
+      // changed: read the settings again, only while a provider signs in
+      if ((ev.kind === 'system' || ev.kind === 'provider_auth') && PU.anySubscription()) schedule('settings', () => loadSettings(true), 300);
       updateHint.onChanged(ev);
       asrSlot.onChanged(ev);
     },
     destroy() {
       alive = false;
+      offCaptcha();
+      offViews();
+      usageLoad.stop();
       retryRound.views.delete(onRetryRound);
       updateHint.destroy();
       asrSlot.destroy();

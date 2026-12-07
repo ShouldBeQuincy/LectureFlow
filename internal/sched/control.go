@@ -301,6 +301,14 @@ func (s *Scheduler) resumeIncremental(ctx context.Context) error {
 	return nil
 }
 
+func (s *Scheduler) importDispatchPaused(ctx context.Context) bool {
+	held, _, err := s.st.GetKV(ctx, "import.dispatch_paused")
+	if err != nil && ctx.Err() == nil {
+		slog.Error("read import dispatch pause", "err", err)
+	}
+	return err != nil || held == "1"
+}
+
 // resumeDeferred runs the resume Start left to the first scan. Caller holds
 // scanMu (scan, after its dispatch-hold check).
 func (s *Scheduler) resumeDeferred(ctx context.Context) {
@@ -310,6 +318,12 @@ func (s *Scheduler) resumeDeferred(ctx context.Context) {
 	s.resumePending = false
 	if err := s.resumeIncrementalNow(ctx); err != nil && ctx.Err() == nil {
 		slog.Error("resume incremental translate", "err", err)
+	}
+	if s.resumeImported {
+		s.resumeImported = false
+		if err := s.resumeReviewFlags(ctx); err != nil && ctx.Err() == nil {
+			slog.Error("resume glossary review flags", "err", err)
+		}
 	}
 }
 
@@ -377,9 +391,12 @@ func (s *Scheduler) fallbackMayRun(ctx context.Context) bool {
 // WaitingFor answers "what is this job waiting for" (SPEC §9.5) for pending
 // and queued jobs: dependencies (pending), retry backoff, or the reason of
 // the last scan (queued: dependencies re-checked, cpu_slot, gpu_*, vram,
-// api_slot, budget, offpeak:{HH:MM}). For a running job held in the API
-// pool by the daily budget it returns "budget", by the off-peak rule of its
-// provider (v2 P12.6) "offpeak:{HH:MM}". Otherwise "".
+// api_slot, budget, offpeak:{HH:MM}, and for a provider that waits
+// plan_limit, plan_limit:{unix}, plan_limit:overage, provider_auth). For a
+// running job held in the API pool by the daily budget it returns "budget",
+// by the off-peak rule of its provider (v2 P12.6) "offpeak:{HH:MM}", by its
+// provider's trial request (oai-step4) api_slot or the provider's wait.
+// Otherwise "".
 func (s *Scheduler) WaitingFor(j model.Job) string {
 	switch j.Status {
 	case model.StatusPending:
@@ -404,6 +421,11 @@ func (s *Scheduler) WaitingFor(j model.Job) string {
 		// v2 P12.6: its next request is held for the off-peak period.
 		if until, ok := s.pool.OffpeakBlocked(j.ID); ok {
 			return OffpeakReason(until)
+		}
+		// oai-step4: its next request waits for its provider's trial
+		// request (provider_hold.go).
+		if reason, ok := s.pool.ProviderBlocked(j.ID); ok {
+			return reason
 		}
 	}
 	return ""

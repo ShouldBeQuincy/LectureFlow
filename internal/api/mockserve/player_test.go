@@ -47,10 +47,12 @@ func playerServer(t *testing.T, media []byte) *httptest.Server {
 
 func fastPlayer(t *testing.T) {
 	t.Helper()
-	old := playerTiming
-	playerTiming.chapters = 30 * time.Millisecond
-	playerTiming.stream = 50 * time.Millisecond
-	t.Cleanup(func() { playerTiming = old })
+	old := playerTiming.Load()
+	fast := old
+	fast.chapters = 30 * time.Millisecond
+	fast.stream = 50 * time.Millisecond
+	playerTiming.Store(fast)
+	t.Cleanup(func() { playerTiming.Store(old) })
 }
 
 func get(t *testing.T, url string, header map[string]string) (*http.Response, []byte) {

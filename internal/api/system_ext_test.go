@@ -110,7 +110,8 @@ func TestAria2cCheck(t *testing.T) {
 	if c.Status != statusWarn || c.DetailInfo.Code != codeAria2cMissing || c.HintInfo.Code != codeHintAria2cDev {
 		t.Fatalf("missing (web): %+v", c)
 	}
-	e.srv.diag.desktop = true
+	e.srv.diag.waitStartup()
+	e.srv.diag.desktop.Store(true)
 	c = e.srv.checkAria2c(ctx)
 	if c.Status != statusError || c.HintInfo.Code != codeHintAria2cDesktop {
 		t.Fatalf("missing (desktop): %+v", c)
@@ -225,7 +226,8 @@ func TestBrowserExtCheck(t *testing.T) {
 	}
 	// the desktop application's hint is "重新登记"; why the last
 	// registration failed is the detail
-	e.srv.diag.desktop = true
+	e.srv.diag.waitStartup()
+	e.srv.diag.desktop.Store(true)
 	st := base(browsers(not, none, none))
 	st.LastRegister = &nmhost.RegisterResult{Error: "registry write denied"}
 	e.srv.SetNMHost(&fakeNM{st: st})

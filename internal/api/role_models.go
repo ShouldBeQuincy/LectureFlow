@@ -111,7 +111,7 @@ func (s *Server) roleModelChecks(ctx context.Context) []SystemCheck {
 		}
 		views = append(views, v)
 	}
-	return RoleModelChecks(s.roleViews(), views)
+	return RoleModelChecks(s.roleViews(ctx), views)
 }
 
 // WithRoleModelChecks inserts the role-model rows before the live disk

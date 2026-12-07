@@ -7,10 +7,46 @@ package secrets
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/windows"
 )
+
+func TestUserScopedKeyBlobFlag(t *testing.T) {
+	blob := make([]byte, 44)
+	if !userScopedKeyBlob(blob) {
+		t.Fatal("user-scoped blob rejected")
+	}
+	binary.LittleEndian.PutUint32(blob[40:44], windows.CRYPTPROTECT_LOCAL_MACHINE)
+	if userScopedKeyBlob(blob) {
+		t.Fatal("machine-scoped blob trusted")
+	}
+	if userScopedKeyBlob(blob[:43]) {
+		t.Fatal("truncated blob trusted")
+	}
+}
+
+func TestPeekTrustedImportKeyRejectsMachineScopeFlag(t *testing.T) {
+	dir := t.TempDir()
+	blob := make([]byte, 44)
+	binary.LittleEndian.PutUint32(blob[40:44], windows.CRYPTPROTECT_LOCAL_MACHINE)
+	file, err := json.Marshal(map[string]any{"format": keyFileFormat, "version": 1, "protection": "dpapi", "key": base64.StdEncoding.EncodeToString(blob)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, KeyFileName), file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PeekTrustedImportKey(dir); err == nil || !strings.Contains(err.Error(), "machine-scoped") {
+		t.Fatalf("machine-scoped key: %v", err)
+	}
+}
 
 // DPAPI round trip for the current account; a changed blob, or one made
 // without LectureFlow's entropy, does not open.

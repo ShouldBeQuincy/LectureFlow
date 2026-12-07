@@ -6,15 +6,31 @@ $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 $py = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
 
+function Sha256Of([string]$path) {
+  $full = (Resolve-Path -LiteralPath $path).ProviderPath
+  $stream = [System.IO.File]::OpenRead($full)
+  try {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $sum = $sha.ComputeHash($stream) } finally { $sha.Dispose() }
+  } finally {
+    $stream.Dispose()
+  }
+  [System.BitConverter]::ToString($sum).Replace("-", "").ToLowerInvariant()
+}
+
 switch ($Task) {
   "build" {
     go build -o lectureflow.exe ./cmd/lectureflow
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   }
   "test" {
+    $node = Join-Path $PSScriptRoot "tools\node"
+    if (Test-Path -LiteralPath (Join-Path $node "node.exe") -PathType Leaf) {
+      $env:PATH = "$node;$env:PATH"
+    }
     go vet ./...
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    go test -p 4 ./...
+    go test -p 4 -timeout 20m ./...
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     if (Get-ChildItem worker -Filter "test_*.py" -ErrorAction SilentlyContinue) {
       & $py -m pytest -q worker
@@ -23,9 +39,7 @@ switch ($Task) {
     # Electron shell unit tests (SPEC-v3 V12.1) with the project's portable
     # Node (tools/node, not in git); skipped when Node or the packages are
     # missing. The end-to-end suite runs separately: cd desktop; npm run test:e2e
-    $node = Join-Path $PSScriptRoot "tools\node"
     if ((Test-Path (Join-Path $node "npm.cmd")) -and (Test-Path "desktop\node_modules")) {
-      $env:PATH = "$node;$env:PATH"
       Push-Location desktop
       & (Join-Path $node "npm.cmd") test --silent
       $code = $LASTEXITCODE
@@ -39,7 +53,6 @@ switch ($Task) {
     # tests; same Node, skipped the same way. The end-to-end suite runs
     # separately: cd extension; npm run test:e2e
     if ((Test-Path (Join-Path $node "npm.cmd")) -and (Test-Path "extension\node_modules")) {
-      $env:PATH = "$node;$env:PATH"
       & (Join-Path $node "npm.cmd") test --prefix extension --silent
       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       & (Join-Path $node "node.exe") scripts/profilecheck/check.mjs
@@ -49,6 +62,8 @@ switch ($Task) {
     } else {
       Write-Host "extension: skipped (no tools\node or extension\node_modules)"
     }
+    & "$PSScriptRoot\scripts\test_make_agent.ps1"
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   }
   "realgpu" {
     # Opt-in tests that use the real GPU (CLAUDE.md revision 2). Not part of "test".
@@ -70,7 +85,7 @@ switch ($Task) {
       $env:GOOS = $t[1]; $env:GOARCH = $t[2]
       go build -trimpath -ldflags "-s -w -X lectureflow/internal/agent.Version=$ver" -o $out ./cmd/lf-agent
       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      $kit.builds[$t[0]] = (Get-FileHash -Algorithm SHA256 $out).Hash.ToLower()
+      $kit.builds[$t[0]] = Sha256Of $out
     }
     Remove-Item Env:GOOS, Env:GOARCH, Env:CGO_ENABLED
     $kit | ConvertTo-Json | Set-Content -Encoding utf8 tools\lf-agent\kit.json

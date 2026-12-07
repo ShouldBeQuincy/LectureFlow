@@ -20,9 +20,8 @@ import (
 // fastSelfUpdate shortens the mock's timing for one test.
 func fastSelfUpdate(t *testing.T) {
 	t.Helper()
-	c, d, i, k := suCheckDur, suDownloadDur, suImportDur, suTickEvery
-	suCheckDur, suDownloadDur, suImportDur, suTickEvery = 10*time.Millisecond, 300*time.Millisecond, 10*time.Millisecond, 20*time.Millisecond
-	t.Cleanup(func() { suCheckDur, suDownloadDur, suImportDur, suTickEvery = c, d, i, k })
+	old := suTiming.Swap(&selfUpdateTiming{10 * time.Millisecond, 300 * time.Millisecond, 10 * time.Millisecond, 20 * time.Millisecond})
+	t.Cleanup(func() { suTiming.Store(old) })
 }
 
 // suDecode decodes a Status strictly (the fields of selfupdate.Status only).

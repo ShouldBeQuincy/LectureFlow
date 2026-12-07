@@ -55,7 +55,7 @@ function lecture(id, o = {}) {
     stages: names.map((n) => stage(n, 'pending')), ...o,
   };
 }
-const usage = (cost) => ({ prompt_tokens: 1000, cache_hit_tokens: 0, completion_tokens: 100, estimated_cost: cost });
+const usage = (cost) => ({ prompt_tokens: 1000, cache_hit_tokens: 0, completion_tokens: 100, estimated_cost: cost, currency: 'CNY' });
 const glossaryReason = { code: 'glossary_updated', params: { from: 0, to: 1 } };
 // a lecture whose correction and translation are out of date (the glossary
 // changed): "更新" reruns them and the export
@@ -122,7 +122,7 @@ async function mountLecture(lec, { extra = () => null, res = null } = {}) {
   for (const s of ['repair', 'translate', 'export']) assert.ok(text.includes(U.stageName(s)), `it names ${s}`);
   assert.ok(text.includes(U.staleReasonText(glossaryReason)), 'and why');
   assert.ok(text.includes(t('course.confirm.update_replace_keep')), 'that the results are replaced and billed again');
-  assert.ok(text.includes(U.usageText({ prompt_tokens: 2000, cache_hit_tokens: 0, completion_tokens: 200, estimated_cost: 0.2 })), 'and what those stages took the last time');
+  assert.ok(text.includes(U.usageText({ prompt_tokens: 2000, cache_hit_tokens: 0, completion_tokens: 200, estimated_cost: 0.2, currency: 'CNY' })), 'and what those stages took the last time');
   assert.ok(cancelOf(dlg).getAttribute('autofocus') != null, 'the focus starts on "cancel"');
   cancelOf(dlg).click();
   await settle();

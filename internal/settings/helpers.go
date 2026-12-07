@@ -133,7 +133,7 @@ func (s *Service) TestModel(ctx context.Context, providerID string) string {
 	}
 	s.mu.RUnlock()
 	if pm, ok, err := s.ProbedModels(ctx, providerID); err == nil && ok && len(pm.Models) > 0 {
-		return pm.Models[0]
+		return model.FirstOrdinaryCatalogModel(pm.Models, pm.Catalog)
 	}
 	return ""
 }
@@ -262,6 +262,11 @@ func ResolveParams(role string, p model.RoleParams) model.RoleParams {
 		v := *p.Batch
 		out.Batch = &v
 	}
+	// oai-step5: the reasoning effort of a per_model provider is carried as
+	// it is (SetRole and ManualSnapshot validated it; every other provider's
+	// is always empty, so its params resolve to what they did before).
+	out.Effort = p.Effort
+	out.FastResponse = p.FastResponse
 	return out
 }
 
@@ -411,6 +416,12 @@ func applyInput(p *model.Provider, in ProviderInput) error {
 	if p.BalanceAPI == "" {
 		p.BalanceAPI = model.BalanceNone
 	}
+	if in.AllowPaidOverage != nil {
+		p.AllowOverage = *in.AllowPaidOverage
+	} else if !p.Caps().DetectsPaidOverage {
+		// Older versions accepted this bit for Codex. It must not block unrelated edits.
+		p.AllowOverage = false
+	}
 	if err := applyTariff(p, in); err != nil {
 		return err
 	}
@@ -424,12 +435,21 @@ func validateProvider(p model.Provider) error {
 	if len([]rune(p.Name)) > 64 {
 		return userErr(ErrInvalid, CodeProviderNameTooLong, map[string]any{"max": 64}, "提供商名称不能超过 64 个字符")
 	}
-	if p.Type != model.ProviderOpenAI && p.Type != model.ProviderAnthropic {
+	if !model.ValidProviderType(p.Type) {
+		// the text predates the subscription types; it stays as the error
+		// catalog has it
 		return userErr(ErrInvalid, CodeProviderTypeInvalid, nil, "提供商类型只能是 OpenAI 兼容（openai）或 Anthropic（anthropic）")
 	}
-	u, err := url.Parse(p.BaseURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return userErr(ErrInvalid, CodeBaseURLInvalid, nil, "base_url 必须是 http:// 或 https:// 开头的完整地址")
+	caps := model.CapsFor(p.Type)
+	if caps.Auth == model.AuthAPIKey {
+		u, err := url.Parse(p.BaseURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return userErr(ErrInvalid, CodeBaseURLInvalid, nil, "base_url 必须是 http:// 或 https:// 开头的完整地址")
+		}
+	} else if f := unsupportedProviderField(p); f != "" {
+		// oai-step5 (capability.go); the message never holds the value
+		return userErr(ErrInvalid, CodeProviderFieldUnsupported, map[string]any{"field": f},
+			"这种类型的提供商不使用 %s，请留空", f)
 	}
 	if p.MaxConcurrency < 1 || p.MaxConcurrency > MaxConcurrencyLimit {
 		return userErr(ErrInvalid, CodeConcurrencyInvalid, map[string]any{"min": 1, "max": MaxConcurrencyLimit},
@@ -446,6 +466,10 @@ func validateProvider(p model.Provider) error {
 		if f != nil && (!(*f >= 0) || math.IsInf(*f, 0)) {
 			return userErr(ErrInvalid, CodePriceInvalid, nil, "价格必须是不小于 0 的数")
 		}
+	}
+	if p.AllowOverage && !caps.DetectsPaidOverage {
+		return userErr(ErrInvalid, CodeProviderFieldUnsupported, map[string]any{"field": "allow_paid_overage"},
+			"这种类型的提供商不使用 %s，请留空", "allow_paid_overage")
 	}
 	return nil
 }
@@ -505,6 +529,9 @@ func importLegacy(ctx context.Context, tx db.Store, cfg *config.Config) (noKey [
 		}
 	}
 	g := cfg.LLM.Roles[model.RoleGlossary]
+	if model.ModelRisk(g.Model, "") != "" {
+		g.Model = ""
+	}
 	if err := upsert(model.RoleSyllabusFormat, config.Role{Provider: g.Provider, Model: g.Model}); err != nil {
 		return nil, err
 	}

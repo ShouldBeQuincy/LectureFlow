@@ -215,30 +215,32 @@ func TestParallelWarmFirstItemFailsWhileOthersWait(t *testing.T) {
 // The second step (batch translation on DeepSeek): item 1 starts when item 0
 // finished, the others when item 1 finished; then up to workers at once.
 func TestParallelWarmSecondStep(t *testing.T) {
-	var r spans
-	err := parallelWarm(context.Background(), 12, 4, translateBatchDeepSeekWarmup, func(ctx context.Context, i int) (bool, error) {
-		r.run(i, func() {
-			if i <= 1 {
-				time.Sleep(30 * time.Millisecond)
-			} else {
-				time.Sleep(10 * time.Millisecond)
-			}
+	for _, w := range []warmup{translateBatchDeepSeekWarmup, translateSingleWarmup} {
+		var r spans
+		err := parallelWarm(context.Background(), 12, 4, w, func(ctx context.Context, i int) (bool, error) {
+			r.run(i, func() {
+				if i <= 1 {
+					time.Sleep(30 * time.Millisecond)
+				} else {
+					time.Sleep(10 * time.Millisecond)
+				}
+			})
+			return false, nil
 		})
-		return false, nil
-	})
-	if err != nil || len(r.s) != 12 {
-		t.Fatalf("err %v, %d items ran", err, len(r.s))
-	}
-	if r.s[1].start.Before(r.s[0].end) {
-		t.Error("item 1 started before item 0 finished")
-	}
-	for i := 2; i < 12; i++ {
-		if r.s[i].start.Before(r.s[1].end) {
-			t.Errorf("item %d started before item 1 finished", i)
+		if err != nil || len(r.s) != 12 {
+			t.Fatalf("err %v, %d items ran", err, len(r.s))
 		}
-	}
-	if r.peak < 2 || r.peak > 4 {
-		t.Errorf("peak %d, want 2..4", r.peak)
+		if r.s[1].start.Before(r.s[0].end) {
+			t.Error("item 1 started before item 0 finished")
+		}
+		for i := 2; i < 12; i++ {
+			if r.s[i].start.Before(r.s[1].end) {
+				t.Errorf("item %d started before item 1 finished", i)
+			}
+		}
+		if r.peak < 2 || r.peak > 4 {
+			t.Errorf("peak %d, want 2..4", r.peak)
+		}
 	}
 }
 
@@ -379,11 +381,18 @@ func TestWarmSteps(t *testing.T) {
 		{4, 4, translateBatchDeepSeekWarmup, 2},
 		{43, 8, translateBatchDeepSeekWarmup, 2},
 		{43, 8, translateWarmup, 1},
+		{40, 16, translateSingleWarmup, 2}, // a cold single-sentence run needs a second request alone
 		{2, 4, translateWarmup, 0},
 	} {
 		if got := warmSteps(c.n, c.workers, c.w); got != c.want {
 			t.Errorf("warmSteps(%d, %d, second %d) = %d, want %d", c.n, c.workers, c.w.second, got, c.want)
 		}
+	}
+}
+
+func TestTranslateSingleWarmupDefaultCap(t *testing.T) {
+	if translateSingleWarmup.max != 15*time.Second {
+		t.Errorf("single-sentence warm-up cap = %s, want 15s", translateSingleWarmup.max)
 	}
 }
 

@@ -37,17 +37,23 @@ func mockDo(t *testing.T, method, url, body string) (int, []byte, http.Header) {
 }
 
 func TestMockAppSettingsSection(t *testing.T) {
-	oldCopy, oldVerify, oldGap := setCopyDuration, setVerifyDuration, setRestartGap
-	setCopyDuration, setVerifyDuration, setRestartGap = 200*time.Millisecond, 100*time.Millisecond, 100*time.Millisecond
-	t.Cleanup(func() { setCopyDuration, setVerifyDuration, setRestartGap = oldCopy, oldVerify, oldGap })
+	oldCopy, oldVerify, oldGap := setCopyDuration.Load(), setVerifyDuration.Load(), setRestartGap.Load()
+	setCopyDuration.Store(200 * time.Millisecond)
+	setVerifyDuration.Store(100 * time.Millisecond)
+	setRestartGap.Store(100 * time.Millisecond)
+	t.Cleanup(func() {
+		setCopyDuration.Store(oldCopy)
+		setVerifyDuration.Store(oldVerify)
+		setRestartGap.Store(oldGap)
+	})
 	// The move's clock is stepped by the test, 20 ms per poll: polling the
 	// wall clock, a loaded machine could sleep past the 100 ms verifying or
 	// restart window and miss that state (flaky under go test -p 4).
 	var clockMu sync.Mutex
 	clock := time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC)
-	oldNow := setNow
-	setNow = func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return clock }
-	t.Cleanup(func() { setNow = oldNow })
+	oldNow := setNow.Load()
+	setNow.Store(func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return clock })
+	t.Cleanup(func() { setNow.Store(oldNow) })
 	advance := func(d time.Duration) { clockMu.Lock(); clock = clock.Add(d); clockMu.Unlock() }
 	srv := testServer(t)
 	u := srv.URL
@@ -68,8 +74,8 @@ func TestMockAppSettingsSection(t *testing.T) {
 		t.Fatalf("move: %d %s", code, b)
 	}
 	seen := map[string]bool{}
-	deadline := setNow().Add(3 * time.Second)
-	for setNow().Before(deadline) {
+	deadline := setNow.Load()().Add(3 * time.Second)
+	for setNow.Load()().Before(deadline) {
 		code, b, _ = mockDo(t, "GET", u+"/api/app/data-dir?mock=1", "")
 		if code == 503 {
 			seen["restart"] = true

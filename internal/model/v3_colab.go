@@ -51,7 +51,8 @@ type RemoteStats struct {
 	// Stage is the remote worker's stage during remote_transcribe (check,
 	// install, download_model, load_model, transcribe, write).
 	Stage string `json:"stage,omitempty"`
-	// WaitingFor is WaitRemoteQueue while Colab has no accelerator for us.
+	// WaitingFor is WaitRemoteQueue while Colab has no accelerator for us,
+	// WaitRemoteCaptcha while Colab asks for a reCAPTCHA first.
 	WaitingFor string `json:"waiting_for,omitempty"`
 	// Reconnect (v3.2.x, lead freeze 2026-11-11): the runtime does not
 	// answer and the lecture is trying again in place (colab.Event's

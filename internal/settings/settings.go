@@ -24,6 +24,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -85,17 +87,18 @@ func DefaultBaseURL(providerType string) string {
 // empty for local servers) or patches (nil = unchanged; APIKey nil or ""
 // = unchanged, A5.2) a provider.
 type ProviderInput struct {
-	Name           *string
-	Type           *string
-	BaseURL        *string
-	APIKey         *string
-	MaxConcurrency *int
-	RPM            *int
-	BalanceAPI     *string
-	PriceInput     *float64
-	PriceCacheHit  *float64
-	PriceOutput    *float64
-	Currency       *string
+	Name            *string
+	Type            *string
+	BaseURL         *string
+	APIKey          *string
+	MaxConcurrency  *int
+	RPM             *int
+	BalanceAPI      *string
+	PriceInput      *float64
+	PriceCacheHit   *float64
+	PriceOutput     *float64
+	Currency        *string
+	RequireCurrency bool // API writes require a currency for newly priced providers
 	// ClearPrices removes all three prices (a PATCH cannot send null through *float64).
 	ClearPrices bool
 	// v2 P12.2 / D3: Tariff replaces the time-of-day pricing (raw JSON of
@@ -107,6 +110,10 @@ type ProviderInput struct {
 	// OffpeakOnly is the P12.6 switch; it needs a tariff with peak windows
 	// and is switched off when the tariff is removed. nil = unchanged.
 	OffpeakOnly *bool
+	// AllowPaidOverage is the API's allow_paid_overage (oai-step5, shared
+	// contract §5; model.Provider.AllowOverage): true only for a type whose
+	// wire detects paid overage. nil keeps a supported value (a new provider: off).
+	AllowPaidOverage *bool
 }
 
 // DeleteInfo is the result of DeleteProvider: SnapshotRefs is the number of
@@ -145,6 +152,19 @@ type Service struct {
 	// unsealed: providers whose key is stored in the clear (sec3 L2,
 	// keys.go: saved while there was no data key).
 	unsealed map[string]bool
+	// acks: the risk confirmations of the Experimental provider types
+	// (oai-step5, experimental.go), by type; ackWarned: the invalid stored
+	// values already warned about, by type (warnInvalidAcks).
+	acks      map[string]ExperimentalAck
+	ackWarned map[string]string
+	// cli: the Claude Code CLI's kv settings (ccli-step3, claudecli.go).
+	cli claudeCLISettings
+
+	// checkers: the CredentialChecker of each sign-in kind other than
+	// api_key (oai-step5, credential.go), under cmu. Never called with mu,
+	// cmu or wmu held.
+	cmu      sync.RWMutex
+	checkers map[string]CredentialChecker
 
 	// wmu serialises writes (database write + cache reload) so a slower
 	// reload can never store an older state over a newer one. It is never
@@ -160,8 +180,10 @@ func New(st db.Store, cfg *config.Config) *Service {
 	if cfg == nil {
 		cfg = config.Default()
 	}
-	return &Service{st: st, cfg: cfg, roles: map[string]model.RoleSetting{},
+	s := &Service{st: st, cfg: cfg, roles: map[string]model.RoleSetting{},
 		tariffs: map[string]tariff.Tariff{}, holidays: tariff.HolidaysCN()}
+	s.checkers = s.defaultCheckers()
+	return s
 }
 
 // Open is New + ImportLegacy + Load (what main and most tests want).
@@ -258,6 +280,41 @@ func (s *Service) Load(ctx context.Context) error {
 		}
 	}
 	general = normalizeGeneral(general)
+	// Keep the old numeric limit effective in every priced currency until
+	// the user confirms their per-currency limits. Retain archived limits.
+	if general.DailyBudget > 0 && (general.DailyBudgets == nil || !general.DailyBudgetsConfirmed) {
+		changed := false
+		if general.DailyBudgets == nil {
+			general.DailyBudgets = map[string]float64{}
+		}
+		add := func(c string) {
+			if _, ok := general.DailyBudgets[c]; !ok {
+				general.DailyBudgets[c], changed = general.DailyBudget, true
+			}
+		}
+		for _, p := range provs {
+			if !HasAnyPrice(p) || !p.Caps().DailyBudget {
+				continue
+			}
+			if p.HasPrices() {
+				add(priceCurrency(p, ""))
+			}
+			if tf := parseProviderTariff(p.Tariff); tf != nil {
+				for _, price := range tf.Models {
+					add(priceCurrency(p, price.Currency))
+				}
+			}
+		}
+		if len(general.DailyBudgets) == 0 {
+			add("CNY")
+		}
+		if changed {
+			b, _ := json.Marshal(general)
+			if err := s.st.SetKV(ctx, model.KVSettingsGeneral, string(b)); err != nil {
+				slog.Warn("budget migration could not be persisted; using in-memory limits", "err", err)
+			}
+		}
+	}
 	roles := make(map[string]model.RoleSetting, len(rows))
 	for _, r := range rows {
 		roles[r.Role] = r
@@ -279,11 +336,21 @@ func (s *Service) Load(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("读取提供商失败: %w", err)
 	}
+	acks, invalidAcks, err := loadAcks(ctx, s.st)
+	if err != nil {
+		return err
+	}
+	cli, err := loadClaudeCLI(ctx, s.st)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	s.providers, s.roles, s.asr, s.general, s.defaults = provs, roles, asr, general, defaults
 	s.tariffs, s.holidays, s.holidaysEdited = tariffs, holidays, edited
-	s.unreadable, s.unsealed = unreadable, unsealed
+	s.unreadable, s.unsealed, s.acks = unreadable, unsealed, acks
+	s.cli = cli
 	s.mu.Unlock()
+	s.warnInvalidAcks(invalidAcks)
 	return nil
 }
 
@@ -392,7 +459,7 @@ func (s *Service) roleTarget(role string, snapshot bool) (model.LLMSnapshot, err
 		ProviderID:   p.ID,
 		ProviderName: p.Name,
 		Model:        strings.TrimSpace(*r.Model),
-		Params:       params,
+		Params:       withoutUnsentEffort(p, params),
 	}, nil
 }
 
@@ -431,7 +498,12 @@ func (s *Service) SnapshotUsable(stage, raw string) (ok bool, reason string) {
 
 // SnapshotUsableInfo implements state.UsableFunc (A4.3): an LLM snapshot is
 // usable when its provider exists and has a non-empty key (local servers
-// without a key: base_url host is 127.0.0.1/localhost). An empty LLM
+// without a key: base_url host is 127.0.0.1/localhost); a provider that
+// signs in (oai-step5) when CredentialReady says so, else
+// CodeSnapshotNotSignedIn; a provider of an Experimental type whose current
+// risk notice is not confirmed here never (CodeExperimentalNotAcked). The
+// credential check may read the database (the default OAuth checker): not
+// inside a Store.Tx. An empty LLM
 // snapshot is not usable ("没有记录原模型配置": keeping it would fail again,
 // lead ruling after settings-builder's report). ASR and non-LLM snapshots are
 // always usable. The reason is coded (v2 P14.3, codes.go) with the Chinese
@@ -455,15 +527,35 @@ func (s *Service) SnapshotUsableInfo(stage, raw string) (ok bool, reason *model.
 		return false, &model.ErrorInfo{Code: CodeSnapshotProviderDeleted, Params: map[string]any{"provider": name},
 			Detail: fmt.Sprintf("提供商「%s」已删除", name)}
 	}
-	if p.APIKey == "" && s.KeyUnreadable(p.ID) { // cred-enc (keys.go)
+	if !s.experimentalOK(p.Type) {
+		// R104 S4: an Experimental provider whose current notice is not
+		// confirmed here (experimental.go); the precise reason, before the
+		// credential check that would only say "not ready"
+		return false, experimentalNotAckedInfo()
+	}
+	apiKey := p.Caps().Auth == model.AuthAPIKey
+	if apiKey && p.APIKey == "" && s.KeyUnreadable(p.ID) { // cred-enc (keys.go)
 		return false, &model.ErrorInfo{Code: CodeSnapshotKeyUnreadable, Params: map[string]any{"provider": p.Name},
 			Detail: fmt.Sprintf("提供商「%s」保存的 API key 无法在这台电脑或这个账户上解密，需要重新输入。输入之前，请先确认这个提供商的地址是你设置的；如果不是，先把地址改回正确的再输入", p.Name)}
 	}
-	if p.APIKey == "" && !IsLocal(p.BaseURL) {
-		return false, &model.ErrorInfo{Code: CodeSnapshotNoAPIKey, Params: map[string]any{"provider": p.Name},
-			Detail: fmt.Sprintf("提供商「%s」没有设置 API key", p.Name)}
+	// oai-step5: for an API-key type CredentialReady is exactly the former
+	// p.APIKey != "" || IsLocal(p.BaseURL); a type that signs in asks its
+	// checker (credential.go)
+	if !s.CredentialReady(context.Background(), p) {
+		if apiKey {
+			return false, &model.ErrorInfo{Code: CodeSnapshotNoAPIKey, Params: map[string]any{"provider": p.Name},
+				Detail: fmt.Sprintf("提供商「%s」没有设置 API key", p.Name)}
+		}
+		return false, notSignedInInfo(p)
 	}
 	return true, nil
+}
+
+// notSignedInInfo is the reason a provider that signs in cannot be used
+// now (CodeSnapshotNotSignedIn).
+func notSignedInInfo(p model.Provider) *model.ErrorInfo {
+	return &model.ErrorInfo{Code: CodeSnapshotNotSignedIn, Params: map[string]any{"provider": p.Name},
+		Detail: fmt.Sprintf("提供商「%s」尚未登录或现在无法使用，请先在设置中检查它的登录状态", p.Name)}
 }
 
 // ProbedModels returns the cached "探测模型" result of a provider (kv provider_models:{id}).
@@ -496,9 +588,24 @@ func probedModels(ctx context.Context, st db.Store, providerID string) (model.Pr
 // none|deepseek, prices >= 0, tariff) and inserts a provider with a new
 // ULID. v2 P12.2 / D3: a DeepSeek provider (IsDeepSeek) created without a
 // tariff in the input gets tariff.DeepSeekPreset().
+//
+// oai-step5: type is one of model.ProviderTypes. A type whose Auth is not
+// api_key needs no base_url and must leave base_url, api_key, balance_api
+// (none), the prices, the currency and the tariff empty
+// (CodeProviderFieldUnsupported). Only a wire that detects paid overage may
+// opt in. An Experimental type requires AckExperimental (CodeExperimentalNotAcked).
 func (s *Service) CreateProvider(ctx context.Context, in ProviderInput) (model.Provider, error) {
-	if in.Name == nil || in.Type == nil || in.BaseURL == nil {
+	if in.Name == nil || in.Type == nil {
 		return model.Provider{}, userErr(ErrInvalid, CodeProviderFieldsMissing, nil, "请填写提供商的名称、类型和 base_url")
+	}
+	if in.BaseURL == nil {
+		// oai-step5: a type that signs in has no base_url (capability.go);
+		// an API-key type (and an unknown one) still needs it
+		if model.CapsFor(strings.TrimSpace(*in.Type)).Auth == model.AuthAPIKey {
+			return model.Provider{}, userErr(ErrInvalid, CodeProviderFieldsMissing, nil, "请填写提供商的名称、类型和 base_url")
+		}
+		none := ""
+		in.BaseURL = &none
 	}
 	p := model.Provider{
 		ID:             db.NewID(),
@@ -511,6 +618,11 @@ func (s *Service) CreateProvider(ctx context.Context, in ProviderInput) (model.P
 		// limit of its own (the 429 handling lowers the concurrency); an rpm
 		// in the input still wins. Existing providers keep their values.
 		p.MaxConcurrency, p.RPM = DefaultAnthropicMaxConcurrency, DefaultAnthropicRPM
+	} else if model.CapsFor(strings.TrimSpace(*in.Type)).Wire == model.WireCLIStream {
+		// ccli-step3: every request of the Claude Code CLI is a process of
+		// its own (claudecli.go, DefaultClaudeCLIMaxConcurrency); a
+		// max_concurrency in the input still wins.
+		p.MaxConcurrency = DefaultClaudeCLIMaxConcurrency
 	}
 	if in.BalanceAPI == nil {
 		// Prefill like the settings page does: DeepSeek has a balance API.
@@ -527,8 +639,18 @@ func (s *Service) CreateProvider(ctx context.Context, in ProviderInput) (model.P
 	if err := applyInput(&p, in); err != nil {
 		return model.Provider{}, err
 	}
+	if in.RequireCurrency && HasAnyPrice(p) && ProviderCurrency(p) == nil {
+		return model.Provider{}, userErr(ErrInvalid, CodeCurrencyRequired, nil, "填写价格后请选择币种")
+	}
 	s.wmu.Lock()
-	err := s.st.InsertProvider(ctx, p)
+	var err error
+	if !s.experimentalOK(p.Type) {
+		// oai-step5: checked under wmu, where RevokeExperimental runs
+		err = experimentalNotAcked()
+	}
+	if err == nil {
+		err = s.st.InsertProvider(ctx, p)
+	}
 	if err == nil {
 		err = s.Load(ctx)
 	}
@@ -546,6 +668,11 @@ func (s *Service) CreateProvider(ctx context.Context, in ProviderInput) (model.P
 // host it was not issued for (sec2-app L2); the user enters it again.
 // A changed base_url or type also clears the probe cache
 // (kv provider_models:{id}); the OnChange hooks then tell the front end.
+// oai-step5: the type may change only to one that signs in the same way
+// (the same ProviderCaps.Auth: openai and anthropic, as before), else
+// CodeProviderTypeLocked; allow_paid_overage nil keeps a supported value; a
+// provider of an Experimental type is not changed while its notice is not
+// confirmed (CodeExperimentalNotAcked).
 func (s *Service) UpdateProvider(ctx context.Context, id string, in ProviderInput) (model.Provider, error) {
 	s.wmu.Lock()
 	p, err := s.st.GetProvider(ctx, id)
@@ -554,10 +681,30 @@ func (s *Service) UpdateProvider(ctx context.Context, id string, in ProviderInpu
 		return model.Provider{}, userErr(db.ErrNotFound, CodeProviderNotFound, nil, "提供商不存在（可能已被删除）")
 	}
 	if err == nil {
+		old := p
 		oldBase, oldType := p.BaseURL, p.Type
-		if err = applyInput(&p, in); err != nil {
+		if err = typeChangeErr(oldType, in.Type); err != nil {
 			s.wmu.Unlock()
 			return model.Provider{}, err
+		}
+		err = applyInput(&p, in)
+		if !s.experimentalOK(p.Type) {
+			// R104 S4: a provider of an Experimental type (one that came with
+			// an imported database, or a later type reached by a type
+			// change) is not changed while its notice is not confirmed here
+			s.wmu.Unlock()
+			return model.Provider{}, experimentalNotAcked()
+		}
+		if err != nil {
+			s.wmu.Unlock()
+			return model.Provider{}, err
+		}
+		if in.RequireCurrency && HasAnyPrice(p) && ProviderCurrency(p) == nil &&
+			(!HasAnyPrice(old) || !reflect.DeepEqual(old.PriceInput, p.PriceInput) ||
+				!reflect.DeepEqual(old.PriceCacheHit, p.PriceCacheHit) ||
+				!reflect.DeepEqual(old.PriceOutput, p.PriceOutput) || !reflect.DeepEqual(old.Tariff, p.Tariff)) {
+			s.wmu.Unlock()
+			return model.Provider{}, userErr(ErrInvalid, CodeCurrencyRequired, nil, "填写价格后请选择币种")
 		}
 		newKey := in.APIKey != nil && strings.TrimSpace(*in.APIKey) != ""
 		clearKey := !newKey && !SameOrigin(oldBase, p.BaseURL)
@@ -567,7 +714,23 @@ func (s *Service) UpdateProvider(ctx context.Context, id string, in ProviderInpu
 		}
 		// cred-enc / sec3 I4: a key to enter again stays stored while other
 		// fields change; moving to another origin clears it explicitly
-		err = s.updateProviderRow(ctx, p, clearKey)
+		was, next := EffectiveProviderCurrency(old), EffectiveProviderCurrency(p)
+		if dayCostBoundaryChanged(old, p) {
+			err = s.st.Tx(ctx, func(tx db.Store) error {
+				if err := updateProviderRow(ctx, tx, p, clearKey); err != nil {
+					return err
+				}
+				if err := freezeDayCost(ctx, tx, old, time.Now().Local().Format(time.DateOnly)); err != nil {
+					return err
+				}
+				if next == nil && was != nil {
+					return tx.SetKV(ctx, "provider_currency:"+id, *was)
+				}
+				return nil
+			})
+		} else {
+			err = updateProviderRow(ctx, s.st, p, clearKey)
+		}
 		if err == nil && (p.BaseURL != oldBase || p.Type != oldType) {
 			// T041: the cached "探测模型" result came from the old address or
 			// API type; drop it (as DeleteProvider does) so the settings page
@@ -595,13 +758,10 @@ func (s *Service) DeleteProvider(ctx context.Context, id string) (DeleteInfo, er
 	if err != nil {
 		return DeleteInfo{}, err
 	}
-	hadKey := false
-	if p, ok := s.Provider(id); ok {
-		hadKey = p.APIKey != "" || s.KeyUnreadable(id)
-	}
 	s.wmu.Lock()
 	err = s.st.Tx(ctx, func(tx db.Store) error {
-		if _, err := tx.GetProvider(ctx, id); err != nil {
+		p, err := tx.GetProvider(ctx, id)
+		if err != nil {
 			if errors.Is(err, db.ErrNotFound) {
 				return userErr(db.ErrNotFound, CodeProviderNotFound, nil, "提供商不存在（可能已被删除）")
 			}
@@ -614,15 +774,25 @@ func (s *Service) DeleteProvider(ctx context.Context, id string) (DeleteInfo, er
 		if used := rolesUsing(rows, id); len(used) > 0 {
 			return inUseErr(used)
 		}
+		if p.Caps().DailyBudget {
+			if err := freezeDayCost(ctx, tx, p, time.Now().Local().Format(time.DateOnly)); err != nil {
+				return err
+			}
+		}
+		if c := EffectiveProviderCurrency(p); c != nil {
+			if err := tx.SetKV(ctx, "provider_currency:"+id, *c); err != nil {
+				return err
+			}
+		}
+		if err := archiveSubscription(ctx, tx, p); err != nil {
+			return err
+		}
 		if err := tx.DeleteProvider(ctx, id); err != nil {
 			return err
 		}
 		// The Store has no kv delete: an empty value reads as "no cache".
 		return tx.SetKV(ctx, model.KVProviderModelsPref+id, "")
 	})
-	if err == nil && hadKey {
-		s.scrubFreedKey(ctx) // cred-enc / L5: the deleted key leaves no copy (keys.go)
-	}
 	if err == nil {
 		err = s.Load(ctx)
 	}
@@ -678,6 +848,11 @@ func (s *Service) SnapshotRefs(ctx context.Context, providerID string) (int, err
 // (translate only) absent or in [1, MaxBatch] (checkParams, manual.go).
 // The params replace the stored ones, so leaving a field out clears it.
 // It clears the role's appendix D1 default mark (RoleDefault).
+// oai-step5: then by the provider type's capabilities (checkRoleCaps):
+// temperature, max_tokens and batch only where the type sends them;
+// effort only for a per_model type, one of the levels the model declares.
+// A provider of an Experimental type whose notice is not confirmed here
+// cannot be chosen (CodeExperimentalNotAcked).
 func (s *Service) SetRole(ctx context.Context, role, providerID, modelName string, params model.RoleParams) error {
 	if !validRole(role) {
 		return userErr(ErrInvalid, CodeRoleUnknown, map[string]any{"role": role}, "未知的角色 %q", role)
@@ -686,11 +861,17 @@ func (s *Service) SetRole(ctx context.Context, role, providerID, modelName strin
 	if !ok || providerID == "" {
 		return userErr(ErrInvalid, CodeRoleProviderMissing, map[string]any{"role": role}, "请为「%s」选择一个已存在的提供商", RoleLabel(role))
 	}
+	if !s.experimentalOK(prov.Type) { // R104 S4
+		return experimentalNotAcked()
+	}
 	modelName = strings.TrimSpace(modelName)
 	if modelName == "" {
 		return userErr(ErrInvalid, CodeRoleModelMissing, map[string]any{"role": role}, "请为「%s」选择或填写模型名", RoleLabel(role))
 	}
 	if err := checkParams(role, prov, &params); err != nil {
+		return err
+	}
+	if err := s.checkRoleCaps(ctx, prov, modelName, &params); err != nil {
 		return err
 	}
 	b, _ := json.Marshal(params)
@@ -823,11 +1004,48 @@ func (s *Service) UpdateGeneral(ctx context.Context, edit func(*model.GeneralSet
 
 func (s *Service) updateGeneralLocked(ctx context.Context, edit func(*model.GeneralSettings) error) error {
 	g := s.General() // a clone: edit cannot write through to the cache
+	before := cloneGeneral(g)
 	if err := edit(&g); err != nil {
 		return err
 	}
+	var conflict bool
+	g.DailyBudgets, conflict = NormalizeBudgets(g.DailyBudgets)
+	if conflict {
+		return userErr(ErrInvalid, CodeBudgetInvalid, nil, "同一币种的预算值冲突")
+	}
+	if g.DailyBudget != before.DailyBudget && maps.Equal(g.DailyBudgets, before.DailyBudgets) && len(g.DailyBudgets) == 1 {
+		for currency := range g.DailyBudgets {
+			g.DailyBudgets[currency] = g.DailyBudget
+		}
+	}
+	if g.DailyBudget == before.DailyBudget && before.DailyBudget > 0 && !maps.Equal(g.DailyBudgets, before.DailyBudgets) {
+		legacy := "CNY"
+		if before.DailyBudgets[legacy] != before.DailyBudget {
+			for currency, amount := range before.DailyBudgets {
+				if amount == before.DailyBudget && (before.DailyBudgets[legacy] != before.DailyBudget || currency < legacy) {
+					legacy = currency
+				}
+			}
+		}
+		if next, ok := g.DailyBudgets[legacy]; ok {
+			g.DailyBudget = next
+		}
+	}
+	if g.DailyBudgetsConfirmed {
+		g.DailyBudget = 0
+		for _, amount := range g.DailyBudgets {
+			if amount > 0 && (g.DailyBudget == 0 || amount < g.DailyBudget) {
+				g.DailyBudget = amount
+			}
+		}
+	}
 	if !(g.DailyBudget >= 0) || g.DailyBudget > 1e12 {
 		return userErr(ErrInvalid, CodeBudgetInvalid, nil, "每日预算必须是不小于 0 的数（0 表示不限制）")
+	}
+	for currency, amount := range g.DailyBudgets {
+		if len(currency) == 0 || len(currency) > 8 || !(amount >= 0) || amount > 1e12 {
+			return userErr(ErrInvalid, CodeBudgetInvalid, nil, "invalid currency budget")
+		}
 	}
 	if v := g.LLMIdleTimeoutS; v != nil && !validIdleTimeoutS(*v) {
 		return userErr(ErrInvalid, CodeIdleTimeoutInvalid, map[string]any{"min": MinLLMIdleTimeoutS, "max": MaxLLMIdleTimeoutS},

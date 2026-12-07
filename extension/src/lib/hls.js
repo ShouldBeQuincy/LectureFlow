@@ -85,12 +85,16 @@ export const HLS_LIMITS = Object.freeze({
 // Key systems that mean DRM, as opposed to plain AES-128 with a key URL.
 const DRM_KEYFORMAT = /widevine|playready|streamingkeydelivery|fairplay|com\.microsoft|urn:uuid:(edef8ba9|9a04f079|94ce86fb)/i;
 
+export function drmKeyFormat(value) {
+  return DRM_KEYFORMAT.exec(value)?.[0].toLowerCase() || '';
+}
+
 function isDrmKey(m) {
   const method = (attr(m, 'METHOD') || '').toUpperCase();
   if (method === 'NONE' || method === '') return false;
   if (method.startsWith('SAMPLE-AES')) return true;
   const fmt = attr(m, 'KEYFORMAT') || '';
-  return DRM_KEYFORMAT.test(fmt);
+  return !!drmKeyFormat(fmt);
 }
 
 /**

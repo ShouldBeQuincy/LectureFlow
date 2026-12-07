@@ -15,11 +15,22 @@
 //     colab.credential, checked strictly before every use; expired =
 //     deleted, never renewed past the limit; Disconnect revokes at Google
 //     and deletes the local copy.
-//  2. Accelerator (session.go, api.go): /tun/m/assign with exponential
-//     back-off while Colab refuses for capacity (waiting_for remote_queue)
-//     up to Settings.MaxQueueWaitMin, then boot until the runtime's Jupyter
-//     server answers. The session record (kv colab.session, no tokens)
-//     lets Startup release a session a crash left behind.
+//  2. Accelerator (session.go, api.go): /tun/m/assign again and again
+//     while Colab refuses (waiting_for remote_queue) up to
+//     Settings.MaxQueueWaitMin, then boot until the runtime's Jupyter
+//     server answers. Without an accelerator to give, Colab does not answer
+//     412: it holds the POST about 30 s and answers a generic 503 (observed
+//     2026-11-23), a long poll, so such a refusal is asked again after
+//     3 s (Backoff.Requery); quick refusals (412, 429, a quick 5xx or
+//     transport failure) and a GET without an answer back off 5 s doubling
+//     to 2 min. While GET /tun/m/assign's "p" says Colab wants a reCAPTCHA
+//     (every POST is then refused at once; it lifted by itself after 2–3
+//     minutes when observed) the lecture waits with remote_captcha and the
+//     back-off stays at 30 s at most; opening Colab once in a browser with
+//     the same Google account answers it. Every refusal asked again is
+//     logged (status or transport failure kind, duration, reCAPTCHA, next
+//     pause). The session record (kv colab.session, no tokens) lets Startup
+//     release a session a crash left behind.
 //  3. Lecture (job.go, runtime.go, ws.go, events.go): once per runtime the
 //     first kernel, the memory probe, the worker scripts; per lecture a cell
 //     that attaches to the runtime's resident worker
@@ -45,6 +56,15 @@
 //     and credential checks.
 //  5. Release: queue drained, idle, window used up, failure, cancel,
 //     "处理完当前这节后关机", "立即关机" (the lecture goes back to the queue).
+//     A failed release is tried again by Tick. While a runtime is held — a
+//     lecture runs, it waits between lectures until its idle release is due
+//     (plus 15 minutes), or its release is retried (15 minutes at most) —
+//     NeedsAwake keeps the machine awake through the scheduler (awake.go);
+//     a release given up makes the session a lost runtime the card warns
+//     about. Known limit: on macOS only the desktop shell's sleep blocker
+//     works, and it follows /api/app/activity, which does not say so. A runtime to which two lectures in a row could not
+//     upload (uploadFailLimit) takes no more and is released at once, or,
+//     when another lecture still transcribes there, once that one ends.
 //  6. Account and readings (account.go, samples.go; colab-obs-core): the
 //     level follows ccu-info (paid with a paid balance, else free), the
 //     accelerators beyond T4 unlock from eligibleGpus with a paid
@@ -91,6 +111,7 @@
 //	b.Status(ctx)                   // resource bar / 工作台 line (no network): account, machine, usage
 //	b.TouchAccount(ctx); b.RefreshAccountSoon(ctx); b.RefreshAccount(ctx) // the account (account.go)
 //	b.SetViewers(res.Clients)       // the resources poll only while a front end watches
+//	b.NeedsAwake()                  // keep the machine awake: a runtime is held, for a bounded time (awake.go)
 //	b.DetectADC(); b.ImportADC(ctx, lifecycle); b.Credential(ctx); b.Disconnect(ctx)
 //	l := b.Login(opts); l.Start(lifecycle); l.Status(); l.Cancel(wait) // in-app gcloud sign-in (login.go)
 //	b.Settings(); b.UserSettings(); b.SetSettings(ctx, s) // in effect / the user's pick
@@ -98,11 +119,22 @@
 // Event (onEvent) carries the hover card's step (wait_accelerator →
 // upload_audio → remote_transcribe → download_result → verify), the remote
 // stage, the step's and the lecture's progress, an ETA, the session state
-// and, while waiting for an accelerator, WaitingFor = model.WaitRemoteQueue
-// (and "" once assigned).
+// and, while waiting for an accelerator, WaitingFor = model.WaitRemoteQueue,
+// or model.WaitRemoteCaptcha while Colab asks for a reCAPTCHA first (and ""
+// once assigned); Status.Jobs says the same (JobInfo.WaitingFor, only during
+// that step), and so does the resource card's job (remote.CardJob).
 //
 // The backend never sends audio-derived text anywhere but result.json, and
 // no exported value, error or log line carries a credential or token
 // (secretSet scrubs errors as a last line of defence; tests check logs,
-// errors, kv and Status).
+// errors, kv and Status). A failure that ends a lecture's run on Colab, a
+// release, or a reading of the account or the runtime is logged with what
+// the request got (faillog.go: endpoint name, method, HTTP status or kind of
+// transport failure, duration, timeout) — fixed names and numbers only,
+// never a URL, the error's text or an id. Two keys name where: step is the
+// operation (a step retried in place: mkdir, upload_worker, start_kernel,
+// upload_audio, upload_job, download_result; or release, assign_check,
+// account, credential), lecture_step the lecture's hover-card step on the
+// lines of a lecture that failed (wait_accelerator, upload_audio,
+// remote_transcribe, download_result, verify).
 package colab

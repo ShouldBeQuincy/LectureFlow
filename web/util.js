@@ -129,6 +129,11 @@ export function joinSentences(parts) {
     .reduce((a, b) => (a === '' ? b : a + (FULL_WIDTH_STOP.test(a) ? '' : ' ') + b), '');
 }
 
+/** What joinSentences puts after the sentence a before the next one: '' after a full-width end, else one space. */
+export function sentenceGap(a) {
+  return FULL_WIDTH_STOP.test(String(a || '')) ? '' : ' ';
+}
+
 /**
  * The text with its first letter in upper case, in the UI language's rules
  * ("пекинское время · …" → "Пекинское время · …"); scripts without letter
@@ -168,8 +173,16 @@ export const THINKING_LEVELS = ['off', 'low', 'high', 'max'];
 // precision · language" since phase 3b, no language words) and older
 // responses without params keep the back end's preformatted label; an
 // empty side is "(none)".
-export function modelLabel(m) {
+export function modelLabel(m, providersOrTemperature = true) {
   if (!m) return '';
+  let showTemperature = providersOrTemperature !== false;
+  if (Array.isArray(providersOrTemperature)) {
+    const provider = providersOrTemperature.find((p) => p && (p.id === m.provider_id || p.name === m.provider_name));
+    // Settings providers carry the capability table. Resource snapshots do
+    // not, but a subscription row is identified by equiv_partial/plan_usage;
+    // all current sign-in and CLI subscription types ignore temperature.
+    showTemperature = provider?.capabilities?.temperature !== false && !(provider && (typeof provider.equiv_partial === 'boolean' || provider.plan_usage));
+  }
   // asr (SPEC-v2 I6, gate round 2): an automatic snapshot not bound to a
   // device yet has no device name: "Automatic (waiting for a device) · model
   // · precision · language" from the structured snapshot (SnapshotView.asr)
@@ -180,11 +193,12 @@ export function modelLabel(m) {
     const parts = [[m.provider_name, m.model].filter(Boolean).join(' / ')];
     // with thinking on the temperature is not sent to the model
     const thinking = p.thinking === 'low' || p.thinking === 'high' || p.thinking === 'max';
-    if (typeof p.temperature === 'number' && !thinking) parts.push(t('common.model.temperature', { value: fmtDecimal(p.temperature) }));
+    if (typeof p.temperature === 'number' && !thinking && showTemperature) parts.push(t('common.model.temperature', { value: fmtDecimal(p.temperature) }));
     if (typeof p.window === 'number') parts.push(t('common.model.window', { n: p.window }));
     if (p.thinking === 'low') parts.push(t('common.model.thinking_low'));
     else if (p.thinking === 'high') parts.push(t('common.model.thinking_high'));
     else if (p.thinking === 'max') parts.push(t('common.model.thinking_max'));
+    if (p.fast_response) parts.push(t('common.model.fast_response'));
     return parts.join(' · ');
   }
   if (!m.model && !m.asr && !m.provider_id) return t('common.model.none');
@@ -215,11 +229,11 @@ export function retryFutile(st) {
 // Error codes of a failure that the same request cannot get past, and that
 // is billed again when retried as it is (T24 B1): the model refused
 // (llm.refusal), or the answer was still coming at the total time limit
-// (llm.time_limit). The way out is another model: where such a failure is
+// (llm.time_limit; llm.sub.time_limit on a subscription wire). The way out is another model: where such a failure is
 // shown, "retry with another model…" is the action offered first, not a
 // plain retry. Shared by the lecture page, the stage cards, the dashboard
 // and the lecture rows: codes may be added here, the names stay.
-export const MODEL_RETRY_CODES = new Set(['llm.refusal', 'llm.time_limit']);
+export const MODEL_RETRY_CODES = new Set(['llm.refusal', 'llm.time_limit', 'llm.sub.time_limit']);
 
 /** Whether a failed stage (or a dashboard failure) needs another model rather than a plain retry. */
 export function retryNeedsModel(st) {
@@ -422,12 +436,24 @@ const CHECK_PRODUCTS = { ffmpeg: 'ffmpeg', python: 'Python', 'faster-whisper': '
 // SPEC-v2 I10 added openvino_venv, openvino_devices and npu_driver; 3.1.0
 // (mac-opti M3) mlx_python and mlx_model
 const CHECK_KEYS = new Set(['data_dir', 'credentials', 'data_dir_location', 'install_dir', 'cuda', 'disk', 'openvino_venv', 'openvino_devices', 'npu_driver', 'mlx_python', 'mlx_model']);
+// The prefix of a sign-in provider's diagnostics row (internal/api
+// system_subscription.go checkAuthPrefix).
+export const CHECK_AUTH = 'auth:';
+
+/** Whether a diagnostics row is one of a model provider's (its key or sign-in, its connection, a role's model). */
+export function providerCheck(name) {
+  const n = String(name || '');
+  return n.startsWith('api_key:') || n.startsWith('api:') || n.startsWith('role_model:') || n.startsWith(CHECK_AUTH);
+}
 
 export function checkName(name) {
   if (CHECK_KEYS.has(name)) return t(`common.check.${name}`);
   if (CHECK_PRODUCTS[name]) return CHECK_PRODUCTS[name];
   if (name.startsWith('api_key:')) return t('common.check.api_key', { name: name.slice('api_key:'.length) });
   if (name.startsWith('api:')) return t('common.check.api', { name: name.slice('api:'.length) });
+  // oai-step5: a provider that signs in (capabilities.auth not api_key) has
+  // an "auth:{name}" row with its sign-in state in place of the key row
+  if (name.startsWith(CHECK_AUTH)) return t('common.check.auth', { name: name.slice(CHECK_AUTH.length) });
   // "role_model:{provider}/{model}": a role's model missing from the provider's list
   if (name.startsWith('role_model:')) {
     const rest = name.slice('role_model:'.length);
@@ -457,6 +483,123 @@ const WAIT_COMPONENT_INSTALLING = 'component_installing:';
 const WAIT_DEVICE_SELFTEST = 'device_selftest:';
 const WAIT_POWER_QUEUE = 'power_queue:';
 const WAIT_POWER_SWITCH = 'power_switch_pending:';
+
+// ---- the subscription providers' waits (oai-step5; model.WaitPlanLimit*) ----
+// A job of a provider that waits shows exactly one of (sched
+// ProviderWaitState.WaitingFor):
+//   plan_limit            the usage limit is reached and the service gave no
+//                         reset time: one request tries again every 15 minutes
+//   plan_limit:<unix s>   the service said when it resets (Unix seconds)
+//   plan_limit:overage    the service reports paid overage being spent and
+//                         the provider does not allow it: it waits for the user
+//   provider_auth         the user has to sign in again (or otherwise make
+//                         the provider usable)
+// Not failures: the job is queued and goes on by itself.
+const WAIT_PLAN_LIMIT = 'plan_limit';
+const WAIT_PLAN_LIMIT_PREFIX = 'plan_limit:';
+const WAIT_PLAN_LIMIT_OVERAGE = 'plan_limit:overage';
+const WAIT_PROVIDER_AUTH = 'provider_auth';
+
+// A reset time is believed from 2020-01-01 (UTC) to a year from now; any
+// other number is no time at all (R113 7).
+const RESET_EARLIEST_MS = Date.UTC(2020, 0, 1);
+const RESET_LATEST_AHEAD_MS = 366 * 86400 * 1000;
+
+/**
+ * A waiting_for that reads as plan_limit_other: shown in place of a reset
+ * time that is not to be shown (provider_usage.js shownWaitingFor).
+ */
+export const PLAN_LIMIT_OTHER = 'plan_limit:other';
+
+/**
+ * The kind of a subscription provider's wait: 'plan_limit',
+ * 'plan_limit_until', 'plan_limit_overage', 'plan_limit_other' or
+ * 'provider_auth'; '' for any other waiting_for. Any other plan_limit:<…> —
+ * a number that is no plausible time (planLimitUntil), a word this page
+ * does not know — is plan_limit_other: the scheduler then does not try
+ * every 15 minutes (it waits for the time, or for something this version
+ * does not know), so nothing is promised.
+ */
+export function providerWaitKind(w) {
+  if (typeof w !== 'string' || !w) return '';
+  if (w === WAIT_PROVIDER_AUTH) return 'provider_auth';
+  if (w === WAIT_PLAN_LIMIT) return 'plan_limit';
+  if (w === WAIT_PLAN_LIMIT_OVERAGE) return 'plan_limit_overage';
+  if (!w.startsWith(WAIT_PLAN_LIMIT_PREFIX)) return '';
+  return planLimitUntil(w) ? 'plan_limit_until' : 'plan_limit_other';
+}
+
+/** Whether a waiting_for is a subscription provider's wait (providerWaitKind). */
+export function isProviderWait(w) {
+  return providerWaitKind(w) !== '';
+}
+
+/**
+ * When the limit of plan_limit:<unix seconds> resets (a Date), or null: the
+ * service said nothing (plan_limit), or it is no plausible time (not a
+ * number, before 2020, more than a year ahead). Only the time the service
+ * gave is ever shown; none is inferred.
+ */
+export function planLimitUntil(w, now = Date.now()) {
+  if (typeof w !== 'string' || !w.startsWith(WAIT_PLAN_LIMIT_PREFIX)) return null;
+  const raw = w.slice(WAIT_PLAN_LIMIT_PREFIX.length);
+  if (!/^[0-9]{1,12}$/.test(raw)) return null;
+  const ms = Number(raw) * 1000;
+  if (!(ms >= RESET_EARLIEST_MS) || ms > now + RESET_LATEST_AHEAD_MS) return null;
+  const d = new Date(ms);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+// R113 8: providers whose capabilities say the service never tells when a
+// limit resets (limit_reset_known false: the official sign-in). A time in
+// their stages' waiting_for is not shown (provider_usage.js fills this from
+// the provider views it reads; stageWaitingText reads it).
+const resetUnknown = new Set();
+
+/** The providers (ids) whose limits come without a reset time, as the provider views say. */
+export function setResetUnknownProviders(ids) {
+  resetUnknown.clear();
+  for (const id of ids || []) if (id) resetUnknown.add(id);
+}
+
+/** Whether provider id's limits come without a reset time (setResetUnknownProviders). */
+export function resetTimeUnknown(id) {
+  return !!id && resetUnknown.has(id);
+}
+
+// The error codes a job of a waiting provider carries (internal/llm
+// subscription_codes.go): the usage limit, the sign-in. A queued stage with
+// one is waiting, not failed: its text is the waiting reason, never "上次错误".
+// Exported and open: the modules of the other subscription providers may add
+// their own waiting codes to it (PROVIDER_WAIT_CODES.add('…')) where they are
+// loaded. The Codex compatibility waits (internal/llm codex_codes.go) and the
+// Claude Code CLI's (internal/llm cli_errors.go: the plan_limit and
+// provider_auth waits of the claude_cli wire) are listed here, so that a
+// lecture page drawn before the settings page ever loaded knows them too.
+export const PROVIDER_WAIT_CODES = new Set([
+  'llm.sub.plan_limit',
+  'llm.sub.sign_in_needed',
+  'llm.codex.usage_limit',
+  'llm.codex.quota_exhausted',
+  'llm.cli.plan_limit',
+  'llm.cli.signed_out',
+  'llm.cli.wrong_billing',
+  'llm.cli.not_installed',
+  'llm.cli.too_old',
+  'llm.cli.hooks_active',
+  'llm.cli.incompatible',
+]);
+
+/**
+ * Whether a stage waits for its subscription provider: queued with one of
+ * its waits, or with one of its waiting errors (the provider's trial request
+ * runs meanwhile). The provider is the stage's snapshot's (st.model).
+ */
+export function providerWaitStage(st) {
+  if (!st || st.status !== 'queued') return false;
+  if (isProviderWait(st.waiting_for)) return true;
+  return !!(st.error_info && PROVIDER_WAIT_CODES.has(st.error_info.code));
+}
 
 // ---- transcription devices (SPEC-v2 I6-I10) ----
 
@@ -498,12 +641,14 @@ export function isPowerWait(w, res) {
 
 /**
  * What waitingForText takes from a resources snapshot (the devices' names,
- * the power policy's single-active state): views that render waiting texts
- * before the first snapshot redraw them when this changes.
+ * the power policy's single-active state), and the summaries (C214: whether
+ * the Colab session waits for its runtime, colabCaptchaWait): views that
+ * render waiting texts before the first snapshot redraw them when this
+ * changes.
  */
 export function waitContextKey(res) {
   if (!res) return '';
-  return JSON.stringify([((res && res.devices) || []).map((d) => [d.id, d.label]), singleActive(res), batteryMachine(res)]);
+  return JSON.stringify([((res && res.devices) || []).map((d) => [d.id, d.label]), singleActive(res), batteryMachine(res), colabQueued(res)]);
 }
 
 /** A device's own name (its label, never translated) from the latest device lists; its id when unknown. */
@@ -619,6 +764,10 @@ export function waitingForText(w, sys, res) {
   // or a shutdown holds the automatic dispatch while no local device can
   // take it (the asr stage then offers use_colab)
   if (w === 'remote_queue') return t('waiting.remote_queue');
+  // Colab asks for a reCAPTCHA before it assigns a GPU (model.WaitRemoteCaptcha):
+  // it refuses every request meanwhile; opening Colab once in a browser
+  // answers it (it was also seen to end by itself after a few minutes)
+  if (w === 'remote_captcha') return t('waiting.remote_captcha');
   if (w === 'remote_window') return t('waiting.remote_window');
   if (w === 'remote_auth') return t('waiting.remote_auth');
   if (w === 'remote_balance') return t('waiting.remote_balance');
@@ -658,7 +807,43 @@ export function waitingForText(w, sys, res) {
   }
   // v2 P12.6: offpeak:{local HH:MM} — the provider only takes requests off-peak
   if (w.startsWith(WAIT_OFFPEAK)) return t('waiting.offpeak', { time: w.slice(WAIT_OFFPEAK.length) });
+  // oai-step5: a subscription provider waits (its usage limit, a sign-in);
+  // a reset time only when the service gave one, in local time
+  switch (providerWaitKind(w)) {
+    case 'plan_limit':
+      return t('waiting.plan_limit');
+    case 'plan_limit_until':
+      return t('waiting.plan_limit_until', { time: fmtDateTime(planLimitUntil(w)) });
+    case 'plan_limit_overage':
+      return t('waiting.plan_limit_overage');
+    case 'plan_limit_other':
+      return t('waiting.plan_limit_other');
+    case 'provider_auth':
+      return t('waiting.provider_auth');
+  }
   return w;
+}
+
+/**
+ * Whether an asr stage runs on Colab and waits for its runtime while Colab
+ * asks for a reCAPTCHA (stats.remote.waiting_for remote_captcha at the step
+ * wait_accelerator, C214): nothing comes until the user opens Colab once in
+ * a browser. stats.remote is what the lecture was read with or what the last
+ * job event brought; res (a resources snapshot), when given, must still have
+ * the Colab session waiting for its runtime (state queued).
+ */
+export function colabCaptchaWait(st, res) {
+  const rs = st && st.stage === 'asr' && st.status === 'running' && st.stats ? st.stats.remote : null;
+  if (!rs || rs.waiting_for !== 'remote_captcha' || (rs.step && rs.step !== 'wait_accelerator')) return false;
+  return !res || colabQueued(res);
+}
+
+// Whether a resources snapshot has the Colab session waiting for its
+// runtime (its status, else the device card's Colab part).
+function colabQueued(res) {
+  const card = res && Array.isArray(res.remotes) ? res.remotes.find((c) => c && c.kind === 'colab') : null;
+  const r = (res && res.remote) || (card && card.colab) || null;
+  return !!r && r.state === 'queued';
 }
 
 // The power-aware waits that hold a transcription until the computer is
@@ -728,7 +913,12 @@ export function stageWaitingText(st, sys, res) {
   const left = backoffLeft(st);
   if (left === 0) return t('waiting.retry_backoff_due');
   if (left != null) return t('waiting.retry_backoff', { n: left });
-  return waitingForText(st.waiting_for, sys, res);
+  // oai-step5 (R113 8): a provider whose service never gives a reset time
+  // shows none, whatever its job carries — nor the trial every 15 minutes:
+  // the scheduler waits for that time (plan_limit_other promises nothing)
+  if (providerWaitKind(st.waiting_for) === 'plan_limit_until' && st.model && resetTimeUnknown(st.model.provider_id)) return t('waiting.plan_limit_other');
+  const wait = waitingForText(st.waiting_for, sys, res);
+  return st.waiting_for === 'budget' && st.budget_currency ? t('waiting.budget_currency', { wait, currency: st.budget_currency }) : wait;
 }
 
 // ---- coded back-end texts (SPEC-v2 P14.3) ----
@@ -745,6 +935,11 @@ export function stageWaitingText(st, sys, res) {
 const GROUPED_INT_PARAMS = { 'check.gpu_vram': ['total', 'free'] };
 
 function paramValue(ns, name, v, code) {
+  if (code === 'model_choice.manual_incomplete' && name === 'field') {
+    if (v === 'provider_id') return t('common.model_choice.f_provider');
+    if (v === 'model') return t('common.model_choice.f_model');
+    if (v === 'manual') return listJoin([t('common.model_choice.f_provider'), t('common.model_choice.f_model')]);
+  }
   if (name === 'role' && typeof v === 'string') return roleName(v);
   if (name === 'roles' && Array.isArray(v)) return listJoin(v.map(roleName));
   if (name === 'stage' && typeof v === 'string') return stageName(v);
@@ -783,7 +978,8 @@ export function codedText(ns, info, fallback = '') {
   const raw = info.params || {};
   const params = {};
   for (const [k, v] of Object.entries(raw)) if (k !== 'extra') params[k] = paramValue(ns, k, v, info.code);
-  const main = t(key, params);
+  const main = info.code === 'stage.budget_paused' && params.currency && has('notes.stage.budget_paused_currency')
+    ? t('notes.stage.budget_paused_currency', params) : t(key, params);
   const extra = Array.isArray(raw.extra) ? raw.extra.map((x) => codedText(ns, x, '')).filter(Boolean) : [];
   return extra.length ? sentenceJoin([main, ...extra]) : main;
 }
@@ -985,6 +1181,12 @@ function pipelineSummary(stages, extra) {
     const w = wait(st);
     const stage = stageName(st.stage);
     return { text: w ? t('common.summary.failed_wait', { stage, wait: w }) : t('common.summary.failed', { stage }), tone: 'err', kind: 'failed', stage: st };
+  }
+  // C214: an asr stage on Colab that waits for the user to answer Colab's
+  // reCAPTCHA says why, as a queued stage says its remote waiting reason
+  // (remote_auth, remote_balance …), instead of "正在转写"
+  if ((st = stages.find((s) => colabCaptchaWait(s, opt.res)))) {
+    return { text: t('common.summary.pending', { stage: stageName(st.stage), wait: waitingForText('remote_captcha', opt.sys, opt.res) }), tone: 'muted', kind: 'remote_wait', stage: st };
   }
   if ((st = find('running'))) return { text: t('common.summary.running', { stage: stageName(st.stage) }), tone: 'run', kind: 'running', stage: st };
   if ((st = stages.find((s) => s.status === 'queued' && s.error && s.waiting_for && s.waiting_for.startsWith(WAIT_RETRY_BACKOFF)))) {
@@ -1316,6 +1518,13 @@ function dateText(d, withYear) {
   return dateFormat(d, opts);
 }
 
+// A calendar day ("23 Nov", with the year when it is not this year): the
+// day the public API prices were read (oai-step5).
+export function fmtDay(date) {
+  const d = toDate(date);
+  return d ? dateText(d, d.getFullYear() !== new Date().getFullYear()) : '';
+}
+
 // RFC3339 -> now / 3 minutes ago / 2 hours ago (Intl.RelativeTimeFormat),
 // today 09:12 / yesterday 14:20 (the catalog's words around the Intl time),
 // else a date (with the year when it is not this year).
@@ -1337,6 +1546,22 @@ export function relTime(iso, now = Date.now()) {
   return dateText(d, d.getFullYear() !== today.getFullYear());
 }
 
+export function normalizeCurrency(currency) {
+  const code = String(currency || '').trim().toUpperCase();
+  return code === 'RMB' ? 'CNY' : code;
+}
+
+export function currencyBudgets(general) {
+  const limits = new Map();
+  const raw = general?.daily_budgets ?? (general?.daily_budget > 0 ? { CNY: general.daily_budget } : {});
+  for (const [key, value] of Object.entries(raw)) {
+    const c = normalizeCurrency(key);
+    const prev = limits.get(c);
+    if (!limits.has(c) || (value > 0 && (prev === 0 || value < prev))) limits.set(c, value);
+  }
+  return Object.fromEntries(limits);
+}
+
 // 2.1415, "CNY" -> Intl's currency format of the provider's currency
 // (P14.4 keeps the currency the provider reports; RMB is CNY); an unknown
 // code -> "2.14 XYZ"; none -> "2.14".
@@ -1345,12 +1570,86 @@ export function fmtMoney(amount, currency) {
   const digits = amount > 0 && amount < 0.01 ? 4 : 2;
   const plain = { minimumFractionDigits: digits, maximumFractionDigits: digits };
   if (!currency) return numberFormat(amount, plain);
-  const code = currency.toUpperCase() === 'RMB' ? 'CNY' : currency.toUpperCase();
+  const code = normalizeCurrency(currency);
   try {
     return numberFormat(amount, { ...plain, style: 'currency', currency: code });
   } catch {
     return `${numberFormat(amount, plain)} ${currency}`;
   }
+}
+
+// Dashboard and resource rows from older servers carry a single local estimate.
+export function sumLocalCosts(rows, scalarField) {
+  const totals = new Map();
+  const unknownCosts = [];
+  for (const row of rows) {
+    let costs = row.cost_by_currency;
+    if (!Object.keys(costs || {}).length && !row.unknown_costs?.length && row[scalarField] != null) {
+      if (row.currency) costs = { [normalizeCurrency(row.currency)]: row[scalarField] };
+      else unknownCosts.push(row[scalarField]);
+    }
+    for (const [raw, amount] of Object.entries(costs || {})) {
+      const c = normalizeCurrency(raw);
+      if (c) totals.set(c, (totals.get(c) || 0) + amount);
+      else unknownCosts.push(amount);
+    }
+    unknownCosts.push(...(row.unknown_costs || []));
+  }
+  return { totals, unknownCosts };
+}
+
+// A configured limit has no measurable percentage when none of today's
+// metered responses has an estimate in a known currency.
+export function budgetCoverage(requests, unpriced, totals, unknownCosts) {
+  if (requests === 0 && !unpriced) return 'complete';
+  if (!totals.size || (unpriced > 0 && unpriced >= requests)) return 'unavailable';
+  return unpriced || unknownCosts.length ? 'partial' : 'complete';
+}
+
+// Older servers only counted unpriced requests globally. An unassigned
+// request (or a historical amount without a currency) can affect any limit.
+export function unpricedCurrencies(rows) {
+  const counts = new Map();
+  for (const row of rows) {
+    let remaining = row.cost_unpriced_requests || 0;
+    for (const [raw, n] of Object.entries(row.cost_unpriced_by_currency || {})) {
+      const c = normalizeCurrency(raw);
+      if (n > 0) counts.set(c, (counts.get(c) || 0) + n);
+      remaining -= n;
+    }
+    if (remaining > 0) counts.set('', (counts.get('') || 0) + remaining);
+  }
+  return counts;
+}
+
+export function currencyBudgetCoverage(currency, totals, unknownCosts, counts, requests) {
+  if (!counts.size) {
+    if (!requests) return 'complete';
+    if (!totals.size) return 'unavailable';
+  }
+  if (!counts.get(currency) && !counts.get('') && !unknownCosts.length) return 'complete';
+  if (!totals.has(currency)) return 'unavailable';
+  const unpriced = Array.from(counts.values()).reduce((sum, n) => sum + n, 0);
+  return unpriced > 0 && unpriced >= requests ? 'unavailable' : 'partial';
+}
+
+export function fmtCurrencyCosts(usage) {
+  if (!usage) return '';
+  const { totals, unknownCosts } = sumLocalCosts([usage], 'estimated_cost');
+  const costs = Object.fromEntries(totals);
+  const unknown = unknownCosts.map((v) => `${fmtMoney(v, '')} (${t('common.currency_unknown')})`);
+  // Older servers used a single zero bucket with a null scalar for an unknown day.
+  if (usage.estimated_cost == null && !(usage.requests > (usage.cost_unpriced_requests || 0)) && Object.keys(costs || {}).length === 1 && Object.values(costs)[0] === 0 && !unknown.length) return '';
+  const joinCosts = (parts) => parts.reduce((left, right) => left ? t('common.money_join', { left, right }) : right, '');
+  if (costs && Object.keys(costs).length) return joinCosts([...Object.entries(costs).sort(([a], [b]) => a.localeCompare(b)).map(([c, v]) => fmtMoney(v, c)), ...unknown]);
+  if (unknown.length) return joinCosts(unknown);
+  return usage.estimated_cost == null ? '' : usage.currency ? fmtMoney(usage.estimated_cost, usage.currency) : `${fmtMoney(usage.estimated_cost, '')} (${t('common.currency_unknown')})`;
+}
+
+export function fmtUsageCost(usage) {
+  const cost = fmtCurrencyCosts(usage);
+  if (!usage?.cost_unpriced_requests) return cost;
+  return cost ? cost + ' · ' + t('common.budget_partial') : t('system.usage.no_price');
 }
 
 // A temperature in degrees Celsius ("72 °C", "72°" when narrow: the resource rail).
@@ -1362,6 +1661,12 @@ export function fmtCelsius(c, narrow = false) {
 export function fmtPercent(rate, digits = 1) {
   if (rate == null || !isFinite(rate)) return '';
   return numberFormat(rate, { style: 'percent', minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+
+// Already a percentage, not a ratio: keep the service's decimal precision
+// without dividing and multiplying a floating-point number by 100.
+export function reportedPercent(percent) {
+  return numberFormat(percent, { style: 'unit', unit: 'percent', unitDisplay: 'narrow', maximumSignificantDigits: 21 });
 }
 
 // Course code + lecture label: "CSC1003 L03" (label only without a code).
@@ -1390,12 +1695,13 @@ export function usageText(u) {
   const tokens = fmtTokens(u.prompt_tokens);
   parts.push(rate != null ? t('common.usage.input_cached', { tokens, rate: fmtPercent(rate, 1) }) : t('common.usage.input', { tokens }));
   parts.push(t('common.usage.output', { tokens: fmtTokens(u.completion_tokens) }));
-  if (u.estimated_cost != null) parts.push(t('common.usage.cost', { cost: fmtCost(u.estimated_cost) }));
+  const cost = fmtUsageCost(u);
+  if (cost) parts.push(t('common.usage.cost', { cost }));
   return parts.join(' · ');
 }
 
 export function hasUsage(u) {
-  return !!u && (u.prompt_tokens > 0 || u.completion_tokens > 0);
+  return !!u && (u.prompt_tokens > 0 || u.completion_tokens > 0 || u.cost_unpriced_requests > 0 || u.unknown_costs?.length > 0 || u.estimated_cost > 0 || Object.values(u.cost_by_currency || {}).some((amount) => amount > 0));
 }
 
 // First n characters (code points, not UTF-16 units) of an error text.

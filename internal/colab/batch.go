@@ -167,6 +167,11 @@ func (b *Backend) othersLocked(s *liveSession, j *jobState) int {
 func (b *Backend) runningOthers(j *jobState) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.runningOthersLocked(j)
+}
+
+// runningOthersLocked is runningOthers with b.mu held.
+func (b *Backend) runningOthersLocked(j *jobState) int {
 	n := 0
 	for _, x := range b.jobs {
 		if x != j {
@@ -231,7 +236,7 @@ func (b *Backend) planStep() {
 	for _, e := range b.plan {
 		keep[e.Key] = true
 	}
-	stopping := s.rec.State != StateRunning || b.afterCurrent || b.drained
+	stopping := s.rec.State != StateRunning || b.afterCurrent || b.drained || s.retiring
 	var drop []*preUpload
 	for k, u := range s.uploads {
 		if !u.claimed && (stopping || !keep[k]) {
@@ -428,6 +433,7 @@ func (b *Backend) uploadAhead(ctx context.Context, s *liveSession, prep *session
 	b.mu.Lock()
 	u.ok, u.name, u.sha = true, pa.Name, pa.SHA256
 	b.mu.Unlock()
+	b.noteUploadWorked(s) // the uploads to this runtime work (uploadFailLimit)
 	b.log.Info("colab: a lecture's audio is on the runtime ahead of its turn", "audio_min", int(u.sec/60))
 }
 

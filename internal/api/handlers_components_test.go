@@ -790,8 +790,8 @@ func TestRegionFrom(t *testing.T) {
 	_ = systemRegion() // runs on this machine without failing
 }
 
-// sseEvents reads "event: components" payloads with their arrival times.
-func sseComponents(t *testing.T, ctx context.Context, base string, out chan<- ComponentsEvent, at chan<- time.Time) {
+// sseComponents reads "event: components" payloads.
+func sseComponents(t *testing.T, ctx context.Context, base string, out chan<- ComponentsEvent) {
 	req, _ := http.NewRequestWithContext(ctx, "GET", base+"/api/events", nil)
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -812,7 +812,6 @@ func sseComponents(t *testing.T, ctx context.Context, base string, out chan<- Co
 				t.Errorf("components event: %v", err)
 				return
 			}
-			at <- time.Now()
 			out <- p
 		}
 	}
@@ -820,40 +819,132 @@ func sseComponents(t *testing.T, ctx context.Context, base string, out chan<- Co
 
 func TestComponentsSSEThrottled(t *testing.T) {
 	const interval = 200 * time.Millisecond
-	ce := newCompEnv(t, func(_ *Server, cs *compState) { cs.interval = interval })
+	type scheduled struct {
+		wait time.Duration
+		fire func()
+	}
+	clock := time.Unix(1, 0)
+	var clockMu sync.Mutex
+	now := func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return clock }
+	scheduledCalls := make(chan scheduled, 10)
+	var timers []*time.Timer
+	var timersMu sync.Mutex
+	ce := newCompEnv(t, func(_ *Server, cs *compState) {
+		cs.interval = interval
+		cs.evNow = now
+		cs.evAfter = func(wait time.Duration, fire func()) *time.Timer {
+			timer := time.NewTimer(time.Hour)
+			timersMu.Lock()
+			timers = append(timers, timer)
+			timersMu.Unlock()
+			scheduledCalls <- scheduled{wait, fire}
+			return timer
+		}
+	})
+	t.Cleanup(func() {
+		timersMu.Lock()
+		defer timersMu.Unlock()
+		for _, timer := range timers {
+			timer.Stop()
+		}
+	})
 	ce.fs.mu.Lock()
 	ce.fs.slow["/default/hf/big/model.bin"] = 15 * time.Millisecond // ~40 blocks: ~0.6 s of progress
 	ce.fs.mu.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	evs, ats := make(chan ComponentsEvent, 1000), make(chan time.Time, 1000)
-	go sseComponents(t, ctx, ce.ts.URL, evs, ats)
+	evs := make(chan ComponentsEvent, 1000)
+	go sseComponents(t, ctx, ce.ts.URL, evs)
 	waitUntil(t, "SSE client", func() bool { return ce.hub.Clients() > 0 })
 	task := ce.install(tcBig)
-	var times []time.Time
-	var last ComponentsEvent
-	deadline := time.After(20 * time.Second)
-	for done := false; !done; {
-		select {
-		case at := <-ats:
-			times = append(times, at)
-			last = <-evs
-			for _, tk := range last.Tasks {
-				if tk.ID == task.ID && tk.State == "done" {
-					done = true
-				}
+	var first scheduled
+	select {
+	case first = <-scheduledCalls:
+	case <-time.After(10 * time.Second):
+		t.Fatal("first components event was not scheduled")
+	}
+	if first.wait != 0 {
+		t.Fatalf("first event scheduled after %v", first.wait)
+	}
+	first.fire()
+	select {
+	case <-evs:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no first components event")
+	}
+	var second scheduled
+	select {
+	case second = <-scheduledCalls:
+	case <-time.After(10 * time.Second):
+		t.Fatal("next components event was not scheduled")
+	}
+	if second.wait != interval {
+		t.Fatalf("next event scheduled after %v, want %v", second.wait, interval)
+	}
+	waitUntil(t, "completed download", func() bool {
+		for _, tk := range ce.tasks() {
+			if tk.ID == task.ID && tk.State == "done" {
+				return true
 			}
-		case <-deadline:
-			t.Fatalf("no final components event; %d events", len(times))
 		}
+		return false
+	})
+	select {
+	case <-evs:
+		t.Fatal("components event sent before the throttle timer fired")
+	default:
 	}
-	if len(times) < 2 {
-		t.Fatalf("only %d events", len(times))
+	select {
+	case extra := <-scheduledCalls:
+		t.Fatalf("extra timer before coalesced event: %v", extra.wait)
+	default:
 	}
-	for i := 1; i < len(times); i++ {
-		if gap := times[i].Sub(times[i-1]); gap < interval-50*time.Millisecond {
-			t.Errorf("events %d and %d only %v apart", i-1, i, gap)
+	clockMu.Lock()
+	clock = clock.Add(interval)
+	clockMu.Unlock()
+	second.fire()
+	select {
+	case last := <-evs:
+		found := false
+		for _, tk := range last.Tasks {
+			if tk.ID == task.ID && tk.State == "done" {
+				found = true
+			}
 		}
+		if !found {
+			t.Fatalf("final event did not contain completed task: %+v", last)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no final components event")
+	}
+}
+
+func TestComponentsDefaultTimerThrottles(t *testing.T) {
+	s := &Server{}
+	cs := s.compState()
+	defaultAfter := cs.evAfter
+	fired := make(chan time.Time, 2)
+	cs.evAfter = func(wait time.Duration, fire func()) *time.Timer {
+		return defaultAfter(wait, func() {
+			fire()
+			fired <- time.Now()
+		})
+	}
+	cs.kick(s)
+	var first time.Time
+	select {
+	case first = <-fired:
+	case <-time.After(10 * time.Second):
+		t.Fatal("first default timer did not fire")
+	}
+	cs.kick(s)
+	select {
+	case second := <-fired:
+		if gap := second.Sub(first); gap < cs.interval-10*time.Millisecond {
+			t.Fatalf("default timer gap %v, want at least %v", gap, cs.interval-10*time.Millisecond)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("second default timer did not fire")
 	}
 }
 

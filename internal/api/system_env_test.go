@@ -478,8 +478,8 @@ func newColabTestEnv(t *testing.T, authorised bool) *colabTestEnv {
 			}
 		},
 	})
-	ce.srv.desktop = nil // HTTP without the token; the checks stay the desktop mode's
 	ce.srv.diag.waitStartup()
+	ce.srv.desktop = nil // HTTP without the token; the checks stay the desktop mode's
 	return ce
 }
 

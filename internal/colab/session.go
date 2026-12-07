@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -59,6 +60,17 @@ const (
 	// the runtime were gone: the failure goes to the retry instead.
 	proxyStaleUse  = 2 * time.Minute
 	releaseTimeout = 60 * time.Second
+	// longPollMin: a refused assign call whose GET answered and whose POST
+	// (5xx or no answer) took the call to at least this long was Colab
+	// looking for an accelerator (observed 2026-11-23: the POST is held
+	// 30.3–30.6 s, then a generic 503); acquire asks again after
+	// Backoff.Requery instead of backing off. A GET without an answer (a
+	// network black hole) backs off as a quick refusal however long it took.
+	longPollMin = 20 * time.Second
+	// captchaMaxWait caps the back-off while Colab asks for a reCAPTCHA:
+	// its refusals then come within a second, and the request is lifted by
+	// itself after a few minutes (observed 2026-11-23).
+	captchaMaxWait = 30 * time.Second
 )
 
 // sessionRecord is kv colab.session: no token, only what releasing needs.
@@ -116,6 +128,20 @@ type liveSession struct {
 	// (QueueDrained, Tick's retry) records it instead of its own, unless
 	// the user asked for the release (userRelease).
 	handBackReason string
+	// stoppingAt: when the session became stopping (stopLocked; zero
+	// before): a release still retried releaseAwakeMax later no longer keeps
+	// the machine awake and the session becomes a lost runtime (awake.go);
+	// stopReason: the reason of the release that began then.
+	stoppingAt time.Time
+	stopReason string
+	// uploadFails: lectures in a row whose upload to this runtime failed
+	// for good (noteUploadFailed, uploadFailLimit; guarded by Backend.mu).
+	uploadFails int
+	// retiring: uploadFailLimit was reached while other lectures ran here:
+	// no new lecture goes to the runtime (CanDispatch, Transcribe, the
+	// uploads ahead stop), and the end of the last one running releases it
+	// (Transcribe; Tick as a backstop). Guarded by Backend.mu.
+	retiring bool
 }
 
 // persist saves s's record (kv colab.session) while s is the backend's
@@ -148,25 +174,35 @@ func (b *Backend) writeRecord(ctx context.Context, rec sessionRecord) {
 // a credential, or a crash left it behind): it is kept among the lost
 // runtimes first, so that the new record does not overwrite the only trace
 // of it (SEC2 H1).
-func (b *Backend) persistNew(ctx context.Context, s *liveSession) {
+func (b *Backend) persistNew(ctx context.Context, s *liveSession) error {
 	b.recMu.Lock()
 	defer b.recMu.Unlock()
-	if old, err := b.loadRecord(ctx); err == nil && old != nil && old.NotebookHash != s.rec.NotebookHash {
+	old, err := b.loadRecord(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the earlier runtime before a new session: %w", err)
+	}
+	if old != nil && old.NotebookHash != s.rec.NotebookHash {
+		b.mu.Lock()
+		list := mergeLost(slices.Clone(b.lost), lostOf(*old))
+		b.mu.Unlock()
+		if err := b.writeLostRecLocked(ctx, list); err != nil {
+			return fmt.Errorf("saving the earlier runtime before a new session: %w", err)
+		}
 		b.mu.Lock()
 		b.addLostLocked(lostOf(*old), nil)
 		b.leftover = nil // the lost runtime stands for it on the card now (leftoverLocked)
 		b.mu.Unlock()
-		b.saveLostRecLocked(ctx)
 		b.log.Warn("colab: a session not released yet is kept among the runtimes to release", "accelerator", old.Accelerator)
 	}
 	b.mu.Lock()
 	if b.sess != s {
 		b.mu.Unlock()
-		return
+		return nil
 	}
 	rec := s.rec
 	b.mu.Unlock()
 	b.writeRecord(ctx, rec)
+	return nil
 }
 
 // dropSession forgets s when it is still the backend's session (locked,
@@ -217,16 +253,27 @@ func (b *Backend) newRuntime(p proxyInfo) *runtimeClient {
 }
 
 // acquire returns the running session, borrowing a runtime first when
-// there is none: assign with exponential back-off while Colab refuses for
-// capacity (412) or fails transiently (waiting_for remote_queue), up to the
-// user's limit; then boot until the Jupyter server answers. A failed boot
-// returns the session with the error: the caller releases it (jobErr). A
-// session released by someone else meanwhile gives IsBusy.
+// there is none: assign again and again while Colab refuses (412) or fails
+// transiently, up to the user's limit (waiting_for remote_queue, or
+// remote_captcha while the last GET's "p" says Colab wants a reCAPTCHA);
+// then boot until the Jupyter server answers. Without an accelerator to
+// give, Colab holds the POST about 30 s and answers a generic 503 (observed
+// 2026-11-23): such a long-polled refusal is asked again after
+// Backoff.Requery; quick refusals back off exponentially (Backoff). Every
+// refusal that is asked again is logged (status or transport failure kind,
+// duration, reCAPTCHA, next pause; no token, endpoint or account). A failed
+// boot returns the session with the error: the caller releases it (jobErr).
+// A session released by someone else meanwhile gives IsBusy.
 func (b *Backend) acquire(ctx context.Context, set Settings, jp *jobProgress) (*liveSession, error) {
 	b.mu.Lock()
 	if s := b.sess; s != nil {
-		state, ready := s.rec.State, s.ready
+		state, ready, retiring := s.rec.State, s.ready, s.retiring
 		b.mu.Unlock()
+		if retiring {
+			// the uploads to it failed for lectures in a row: it takes no
+			// more (backend.go retire)
+			return nil, busyErr(errors.New("the remote runtime takes no more lectures"))
+		}
 		if state == StateRunning {
 			return s, nil
 		}
@@ -240,13 +287,19 @@ func (b *Backend) acquire(ctx context.Context, set Settings, jp *jobProgress) (*
 				return nil, ctx.Err()
 			}
 			b.mu.Lock()
-			ok := b.sess == s && s.rec.State == StateRunning
+			ok := b.sess == s && s.rec.State == StateRunning && !s.retiring
 			b.mu.Unlock()
 			if ok {
 				return s, nil
 			}
 		}
 		return nil, busyErr(errors.New("the remote session is busy (starting or stopping)"))
+	}
+	if b.lostBlocksLocked() {
+		// the runtime given up after its release kept failing is not
+		// released yet: no second runtime (awake.go giveUpRelease)
+		b.mu.Unlock()
+		return nil, busyErr(errors.New("an earlier runtime of this run is not released yet"))
 	}
 	if now := b.now(); now.Before(b.cooldownUntil) {
 		left := b.cooldownUntil.Sub(now)
@@ -267,15 +320,37 @@ func (b *Backend) acquire(ctx context.Context, set Settings, jp *jobProgress) (*
 	b.pollFail, b.reach = false, reachState{}
 	b.mu.Unlock()
 	defer close(s.ready)
-	b.persistNew(ctx, s)
+	if err := b.persistNew(ctx, s); err != nil {
+		b.mu.Lock()
+		if b.sess == s {
+			b.sess = nil
+		}
+		b.mu.Unlock()
+		return nil, busyErr(err)
+	}
 	b.log.Info("colab: requesting a runtime", "accelerator", set.Accelerator)
 
-	wait := b.o.Backoff.Initial
+	bo := b.o.Backoff
+	wait := bo.Initial // the next quick refusal's pause
 	deadline := s.rec.RequestedAt.Add(time.Duration(set.MaxQueueWaitMin) * time.Minute)
+	captcha := false // the last answered GET's "p"
 	var a assignment
-	for {
+	for try := 1; ; try++ {
+		start := b.now()
+		var info assignInfo
 		var err error
-		a, err = b.tun.assign(ctx, s.rec.NotebookHash, s.rec.Accelerator, s.rec.Shape, b.o.AllowHTTP)
+		a, info, err = b.tun.assign(ctx, s.rec.NotebookHash, s.rec.Accelerator, s.rec.Shape, b.o.AllowHTTP)
+		took := b.now().Sub(start)
+		if info.answered && info.captcha != captcha {
+			// logged when it changes, not at every try
+			captcha = info.captcha
+			if captcha {
+				b.log.Warn("colab: Colab asks for a reCAPTCHA before it assigns a runtime; open Colab once in the browser with this Google account (still asking meanwhile)",
+					"accelerator", set.Accelerator, "try", try)
+			} else {
+				b.log.Info("colab: Colab no longer asks for a reCAPTCHA", "accelerator", set.Accelerator, "try", try)
+			}
+		}
 		if err == nil {
 			break
 		}
@@ -294,15 +369,47 @@ func (b *Backend) acquire(ctx context.Context, set Settings, jp *jobProgress) (*
 		st := statusOf(err)
 		switch {
 		case st == 412 || transient(err):
-			if b.now().Add(wait).After(deadline) {
+			// A refusal Colab held for longPollMin or longer (the GET
+			// answered, the POST got a 5xx or no answer at all) was a search
+			// for an accelerator all along: ask again after a short pause,
+			// and the doubling starts over. Anything else backs off
+			// exponentially — a quick refusal, and a GET that got no answer
+			// however long it took (no network: nothing was searched); while
+			// Colab wants a reCAPTCHA (its refusals are quick then) at most
+			// captchaMaxWait, so that its end is noticed soon.
+			longPoll := info.answered && !captcha && took >= longPollMin && (st >= 500 || st == 0)
+			var next time.Duration
+			if longPoll {
+				next, wait = bo.Requery, bo.Initial
+			} else {
+				limit := bo.Max
+				if captcha {
+					limit = min(limit, captchaMaxWait)
+				}
+				next = min(wait, limit)
+				wait = min(2*next, bo.Max)
+			}
+			status, netKind := refusalOf(err)
+			refusal := []any{"accelerator", set.Accelerator, "try", try, "status", status}
+			if status == 0 {
+				refusal = append(refusal, "net", netKind)
+			}
+			refusal = append(refusal, "ms", took.Milliseconds(), "captcha", captcha)
+			if b.now().Add(next).After(deadline) {
 				b.dropUnassigned(ctx, s)
 				b.log.Info("colab: no accelerator within the wait limit; back to the local devices",
-					"accelerator", set.Accelerator, "minutes", set.MaxQueueWaitMin)
+					append([]any{"minutes", set.MaxQueueWaitMin}, refusal...)...)
 				return nil, fallbackErr(CodeQueueTimeout, map[string]any{"accelerator": set.Accelerator, "minutes": set.MaxQueueWaitMin},
 					fmt.Errorf("no %s runtime within %d minutes (last answer: %s)", set.Accelerator, set.MaxQueueWaitMin, err))
 			}
-			jp.waiting(model.WaitRemoteQueue)
-			if err := b.o.Sleep(ctx, wait); err != nil {
+			b.log.Info("colab: no runtime yet; asking again",
+				append(refusal, "long_poll", longPoll, "next_ms", next.Milliseconds())...)
+			if captcha {
+				jp.waiting(model.WaitRemoteCaptcha)
+			} else {
+				jp.waiting(model.WaitRemoteQueue)
+			}
+			if err := b.o.Sleep(ctx, next); err != nil {
 				b.dropUnassigned(ctx, s)
 				return nil, err
 			}
@@ -310,7 +417,6 @@ func (b *Backend) acquire(ctx context.Context, set Settings, jp *jobProgress) (*
 				b.dropUnassigned(ctx, s)
 				return nil, busyErr(errors.New("the remote session was released while a runtime was being assigned"))
 			}
-			wait = min(2*wait, b.o.Backoff.Max)
 		case st == 400:
 			b.dropUnassigned(ctx, s)
 			return nil, fallbackErr(CodeAcceleratorUnavailable, map[string]any{"accelerator": set.Accelerator},
@@ -505,23 +611,27 @@ func (b *Backend) dropUnassigned(ctx context.Context, s *liveSession) {
 	rec := s.rec
 	b.mu.Unlock()
 	l := lostOf(rec)
-	a, _, ok, err := b.tun.getAssign(ctx, rec.NotebookHash, rec.Accelerator, rec.Shape, b.o.AllowHTTP)
+	g, err := b.tun.getAssign(ctx, rec.NotebookHash, rec.Accelerator, rec.Shape, b.o.AllowHTTP)
+	a, ok := g.a, g.assigned
 	switch {
 	case err != nil:
 		// Colab cannot tell now whether a POST whose answer was lost
 		// assigned a runtime: asked again later with the notebook hash.
 		err = codedHTTP("tun/m/assign", err)
-		b.log.Warn("colab: cannot tell whether a runtime was assigned after giving up; asking again later", "code", Code(err))
+		b.log.Warn("colab: cannot tell whether a runtime was assigned after giving up; asking again later",
+			append([]any{"code", Code(err), "step", "assign_check"}, failFields(err)...)...)
 		b.dropSession(ctx, s, rec.NotebookHash, nil)
 		b.addLost(ctx, l, err)
 		return
 	case ok:
 		if err := b.unassignRetry(ctx, a.Endpoint, rec.Accelerator); err != nil {
-			b.log.Warn("colab: releasing a runtime assigned after giving up", "code", Code(err))
+			b.log.Warn("colab: releasing a runtime assigned after giving up",
+				append([]any{"code", Code(err), "step", "release"}, failFields(err)...)...)
 			b.mu.Lock()
 			mine := b.sess == s
 			if mine {
-				s.rec.Endpoint, s.rec.State = a.Endpoint, StateStopping
+				s.rec.Endpoint = a.Endpoint
+				b.stopLocked(s, "")
 			}
 			b.mu.Unlock()
 			if mine {
@@ -550,7 +660,8 @@ func (b *Backend) giveBackLost(ctx context.Context, l lostRuntime) {
 		err = b.unassignIfListed(ctx, l.Endpoint)
 	}
 	if err != nil {
-		b.log.Warn("colab: releasing a runtime assigned to a session already released failed; will retry", "code", Code(err))
+		b.log.Warn("colab: releasing a runtime assigned to a session already released failed; will retry",
+			append([]any{"code", Code(err), "step", "release"}, failFields(err)...)...)
 		b.addLost(ctx, l, err)
 		return
 	}
@@ -631,8 +742,11 @@ func (b *Backend) releaseWith(ctx context.Context, reason string, o releaseOpts)
 	if s.handBackReason != "" && !userRelease(reason) {
 		reason = s.handBackReason // the lecture's failure, not the drain or Tick's retry
 	}
+	if s.rec.State == StateStopping && s.stopReason != "" && !userRelease(reason) {
+		reason = s.stopReason
+	}
 	file := o.file
-	s.rec.State = StateStopping
+	b.stopLocked(s, reason)
 	b.samples.Reset() // the runtime's readings go with it (the account stays)
 	for _, j := range b.jobs {
 		j.reconnect, j.reconnects = nil, nil
@@ -656,16 +770,23 @@ func (b *Backend) releaseWith(ctx context.Context, reason string, o releaseOpts)
 		}
 		for _, kid := range kids {
 			if err := rt.deleteKernel(ctx, kid); err != nil {
-				b.log.Info("colab: shutting down a kernel before release failed (ignored)", "code", Code(codedHTTP("api/kernels", err)))
+				b.log.Info("colab: shutting down a kernel before release failed (ignored)",
+					append([]any{"code", Code(codedHTTP("api/kernels", err))}, failFields(err)...)...)
 			}
 		}
 	}
+	start := b.now()
 	err := b.unassignIfListed(ctx, rec.Endpoint)
+	var failed []any // a failure's line: what the request got, how long the attempt took (faillog.go)
+	if err != nil {
+		failed = append([]any{"reason", reason, "code", Code(err), "step", "release", "ms", b.now().Sub(start).Milliseconds()},
+			failFields(err)...)
+	}
 	if err != nil && WaitingFor(err) == model.WaitRemoteAuth {
 		// No usable credential (its lifecycle ended, or Google rejects it):
 		// the runtime cannot be released now. Keep the record for the next
 		// import or start, stop retrying, and tell the user.
-		b.log.Warn("colab: the runtime cannot be released without a credential; kept for later", "reason", reason, "code", Code(err))
+		b.log.Warn("colab: the runtime cannot be released without a credential; kept for later", failed...)
 		b.mu.Lock()
 		if b.sess == s {
 			b.sess = nil
@@ -676,7 +797,7 @@ func (b *Backend) releaseWith(ctx context.Context, reason string, o releaseOpts)
 		return err
 	}
 	if err != nil {
-		b.log.Warn("colab: releasing the runtime failed; will retry", "reason", reason, "code", Code(err))
+		b.log.Warn("colab: releasing the runtime failed; will retry", failed...)
 		b.mu.Lock()
 		b.noteErrLocked(infoOf(b.secrets.scrubErr(err)))
 		b.mu.Unlock()
@@ -751,7 +872,8 @@ func (b *Backend) cleanupLeftover(ctx context.Context, rec *sessionRecord) error
 		b.mu.Lock()
 		b.leftover = &LeftoverInfo{Accelerator: rec.Accelerator, Since: rec.RequestedAt, Code: Code(err)}
 		b.mu.Unlock()
-		b.log.Warn("colab: releasing the session of an earlier run failed", "code", Code(err))
+		b.log.Warn("colab: releasing the session of an earlier run failed",
+			append([]any{"code", Code(err), "step", "release"}, failFields(err)...)...)
 		return err
 	}
 	// a session borrowed meanwhile keeps its record (dropSession)
@@ -764,55 +886,57 @@ func (b *Backend) cleanupLeftover(ctx context.Context, rec *sessionRecord) error
 // getAssign is the GET half of assign (upstream _get_assignment): an
 // existing assignment of the notebook hash (assigned true), or the XSRF
 // token for the POST (the answer was GetAssignmentResponse {acc, nbh,
-// token, variant}).
-func (t *tunnel) getAssign(ctx context.Context, nbh, accelerator, shape string, allowHTTP bool) (assignment, string, bool, error) {
+// token, variant}), with the answer's "p" (captcha). It logs nothing about
+// "p": acquire does, once the state changes.
+func (t *tunnel) getAssign(ctx context.Context, nbh, accelerator, shape string, allowHTTP bool) (assignGet, error) {
 	const ep = "tun/m/assign"
 	o, ok, err := t.do(ctx, "GET", tunPrefix+"/assign", ep, assignQuery(nbh, accelerator, shape), nil, tunnelTimeout)
 	if err != nil {
-		return assignment{}, "", false, err
+		return assignGet{}, err
 	}
 	if !ok {
-		return assignment{}, "", false, apiChanged(ep, "empty answer")
+		return assignGet{}, apiChanged(ep, "empty answer")
+	}
+	// "p": Colab wants a reCAPTCHA before it assigns (colab-vscode's older
+	// schema; read leniently, the boolean only; colab-obs-core: false on the
+	// free and the paid account, 2026-10-27). LectureFlow cannot and does
+	// not answer one. Observed 2026-11-23: while it is true every POST is
+	// refused within a second (HTTP 503), whatever the accelerator, and it
+	// turned false by itself after 2–3 minutes; acquire keeps asking and
+	// shows remote_captcha meanwhile.
+	var captcha bool
+	if raw, ok := o.m["p"]; ok {
+		var p bool
+		captcha = json.Unmarshal(raw, &p) == nil && p
 	}
 	if o.has("endpoint") && o.has("runtimeProxyInfo") {
 		a := assignment{Variant: -1, Shape: -1}
 		if a.Endpoint, err = t.endpointField(o); err != nil {
-			return assignment{}, "", false, err
+			return assignGet{}, err
 		}
 		if a.Proxy, err = t.proxyInfo(o, allowHTTP); err != nil {
-			return assignment{}, "", false, err
+			return assignGet{}, err
 		}
-		return a, "", true, nil
+		return assignGet{a: a, assigned: true, captcha: captcha}, nil
 	}
 	if _, err := o.str("acc"); err != nil {
-		return assignment{}, "", false, err
+		return assignGet{}, err
 	}
 	if _, err := o.str("nbh"); err != nil {
-		return assignment{}, "", false, err
+		return assignGet{}, err
 	}
 	xsrf, err := o.str("token")
 	if err != nil {
-		return assignment{}, "", false, err
+		return assignGet{}, err
 	}
 	if xsrf == "" {
-		return assignment{}, "", false, apiChanged(ep, "field token empty")
-	}
-	// "p": Colab wants a reCAPTCHA before it assigns (colab-vscode's older
-	// schema; read leniently, the boolean only). LectureFlow cannot and
-	// does not answer one: the borrowing then fails as Colab decides; the
-	// log says why (colab-obs-core: false on the free and the paid account,
-	// 2026-10-27).
-	if raw, ok := o.m["p"]; ok {
-		var p bool
-		if json.Unmarshal(raw, &p) == nil && p {
-			t.log.Warn("colab: Colab asks for a reCAPTCHA before it assigns a runtime; if the borrowing fails, open Colab once in the browser with this Google account")
-		}
+		return assignGet{}, apiChanged(ep, "field token empty")
 	}
 	if v, err := o.str("variant"); err != nil {
-		return assignment{}, "", false, err
+		return assignGet{}, err
 	} else if v != "DEFAULT" && v != "GPU" && v != "TPU" {
-		return assignment{}, "", false, apiChanged(ep, "unknown variant "+safeToken(v))
+		return assignGet{}, apiChanged(ep, "unknown variant "+safeToken(v))
 	}
 	t.secrets.add(xsrf)
-	return assignment{}, xsrf, false, nil
+	return assignGet{xsrf: xsrf, captcha: captcha}, nil
 }

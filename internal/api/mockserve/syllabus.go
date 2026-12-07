@@ -43,7 +43,7 @@ import (
 )
 
 // sylTiming is how long the simulated work takes (tests shorten it).
-var sylTiming = struct {
+var sylTiming = newRaceConfig(struct {
 	format        time.Duration // POST syllabus/format (A8.1 step 3 "正在整理…")
 	queued, run   time.Duration // glossary_seed: queued → running → done
 	matQueued     time.Duration // a slide's stage waits this long in the queue
@@ -52,7 +52,7 @@ var sylTiming = struct {
 	reviewQueued  time.Duration // v2 glossary_review: queued → running
 	review        time.Duration // v2 glossary_review: running → done (janitor.go)
 }{2 * time.Second, 1500 * time.Millisecond, 5 * time.Second, 1500 * time.Millisecond, 2 * time.Second, 4 * time.Second, 1500 * time.Millisecond,
-	1500 * time.Millisecond, 4 * time.Second}
+	1500 * time.Millisecond, 4 * time.Second})
 
 const (
 	maxSyllabusBytes = 8 << 20
@@ -430,7 +430,7 @@ func (m *mock) formatSyllabus(w http.ResponseWriter, r *http.Request, s *store) 
 		return
 	}
 	select {
-	case <-time.After(sylTiming.format):
+	case <-time.After(sylTiming.Load().format):
 	case <-r.Context().Done():
 		return
 	}
@@ -443,6 +443,12 @@ func (m *mock) formatSyllabus(w http.ResponseWriter, r *http.Request, s *store) 
 	if prov.PriceInput != nil && prov.PriceOutput != nil {
 		cost := round4((float64(u.PromptTokens)**prov.PriceInput + float64(u.CompletionTokens)**prov.PriceOutput) / 1e6)
 		u.EstimatedCost = &cost
+		currency := "CNY"
+		if prov.Currency != nil && *prov.Currency != "" {
+			currency = *prov.Currency
+		}
+		u.Currency = currency
+		u.CostByCurrency = map[string]float64{currency: cost}
 	}
 	writeJSON(w, http.StatusOK, api.SyllabusFormatResult{Markdown: md, Usage: u})
 }
@@ -618,13 +624,13 @@ func (s *store) startGlossarySeed(c *api.Course, sc *sylCourse) {
 	now := time.Now()
 	c.Stages = setStage(c.Stages, model.StageGlossarySeed, model.StatusQueued, 0, now)
 	s.courseChanged(c)
-	s.after(sylTiming.queued, sc, gen, func(now time.Time) {
+	s.after(sylTiming.Load().queued, sc, gen, func(now time.Time) {
 		if c, err := s.findCourse(id); err == nil && stageOf(c.Stages, model.StageGlossarySeed) == model.StatusQueued {
 			c.Stages = setStage(c.Stages, model.StageGlossarySeed, model.StatusRunning, 0.15, now)
 			s.courseChanged(c)
 		}
 	})
-	s.after(sylTiming.queued+sylTiming.run, sc, gen, func(now time.Time) {
+	s.after(sylTiming.Load().queued+sylTiming.Load().run, sc, gen, func(now time.Time) {
 		c, err := s.findCourse(id)
 		if err != nil || stageOf(c.Stages, model.StageGlossarySeed) != model.StatusRunning {
 			return
@@ -665,14 +671,14 @@ func (s *store) startMaterial(c *api.Course, sc *sylCourse, mid, from string) {
 		m.Stages = setStage(m.Stages, model.StageMaterialTerms, model.StatusDone, 1, now)
 		s.mergeTerms(c, sc, materialTerms(*c, m.Filename), model.SourceMaterial)
 	}
-	q := sylTiming.matQueued
+	q := sylTiming.Load().matQueued
 	if from == model.StageMaterialTerms {
 		step(q, func(c *api.Course, m *api.Material, now time.Time) {
 			if stageOf(m.Stages, model.StageMaterialTerms) == model.StatusQueued {
 				m.Stages = setStage(m.Stages, model.StageMaterialTerms, model.StatusRunning, 0.2, now)
 			}
 		})
-		step(q+sylTiming.term, termsDone)
+		step(q+sylTiming.Load().term, termsDone)
 		return
 	}
 	step(q, func(c *api.Course, m *api.Material, now time.Time) {
@@ -680,7 +686,7 @@ func (s *store) startMaterial(c *api.Course, sc *sylCourse, mid, from string) {
 			m.Stages = setStage(m.Stages, model.StageMaterialExtract, model.StatusRunning, 0.3, now)
 		}
 	})
-	step(q+sylTiming.extract, func(c *api.Course, m *api.Material, now time.Time) {
+	step(q+sylTiming.Load().extract, func(c *api.Course, m *api.Material, now time.Time) {
 		if stageOf(m.Stages, model.StageMaterialExtract) != model.StatusRunning {
 			return
 		}
@@ -699,7 +705,7 @@ func (s *store) startMaterial(c *api.Course, sc *sylCourse, mid, from string) {
 		m.Stages = setStage(m.Stages, model.StageMaterialExtract, model.StatusDone, 1, now)
 		m.Stages = setStage(m.Stages, model.StageMaterialTerms, model.StatusRunning, 0.2, now)
 	})
-	step(400*time.Millisecond+sylTiming.extract+sylTiming.term, termsDone)
+	step(400*time.Millisecond+sylTiming.Load().extract+sylTiming.Load().term, termsDone)
 }
 
 func materialRunning(m api.Material) bool {
@@ -1043,9 +1049,20 @@ func (m *mock) listTerms(w http.ResponseWriter, r *http.Request, s *store) {
 		return
 	}
 	if scenario(r) == "slow" {
-		select {
-		case <-time.After(sylTiming.slowTerms):
-		case <-r.Context().Done():
+		if m.slowTermsWait != nil {
+			m.slowTermsWait(r.Context())
+		} else {
+			start := time.Now()
+			select {
+			case <-time.After(sylTiming.Load().slowTerms):
+			case <-r.Context().Done():
+				return
+			}
+			if m.slowTermsElapsed != nil {
+				m.slowTermsElapsed(time.Since(start))
+			}
+		}
+		if r.Context().Err() != nil {
 			return
 		}
 	}

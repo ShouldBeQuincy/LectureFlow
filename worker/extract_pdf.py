@@ -58,7 +58,7 @@ MAGIC_SEARCH_BYTES = 1024  # the PDF header may be preceded by up to 1 KB of jun
 # CMaps, object and xref streams; images are not decoded for text) in one document, counting a
 # large stream again each time it is decoded again after a page released it (a huge content
 # stream drawn by every page is parsed again for every page: the budget bounds that work too).
-# Measured on the CSC3631 decks (65-104 pages, 0.4-1 MB files): 0.7-1.2 MB decoded per deck.
+# Measured on the CSC1003 decks (65-104 pages, 0.4-1 MB files): 0.7-1.2 MB decoded per deck.
 # Content streams compress 4-10x, so a real PDF decodes about 1-10x its file size; a
 # decompression bomb decodes 100-1000x (zlib's ceiling is ~1000x). Hence 32x the file size, at
 # least 512 MiB (dense vector slides, long books: still far more than they need) and at most

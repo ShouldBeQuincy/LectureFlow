@@ -26,7 +26,7 @@
 // supplement; a make-up lecture is listed in the week whose content it is,
 // after that week's own lectures, with a yellow "补" tag.
 
-import { h, append, clear, btn, iconBtn, preserveFocus, everySecond } from './dom.js';
+import { h, append, clear, btn, iconBtn, preserveFocus, everySecond, setTone } from './dom.js';
 import { icon } from './icons.js';
 import { pipelineBar, streamProgress, cardActions } from './pipeline.js';
 import { bindContextMenu, menuButton, openMenu } from './menu.js';
@@ -444,9 +444,7 @@ export function createLectureList(opts) {
     // a retry's countdown goes on by the second (3.2.0 L12)
     if (U.backoffCounting(lec.stages))
       everySecond(statusEl, () => {
-        const s = statusLine(lec);
-        statusEl.textContent = s.text;
-        statusEl.title = s.text;
+        showStatus(statusEl, statusLine(lec));
         return U.backoffCounting(lec.stages);
       });
     const check = h('input', { type: 'checkbox', class: 'check', checked: isSel, 'aria-label': t('course.lectures.select', { label: lectureTagText(lec), title: lec.title }), dataset: { fkey: `${fk}:check` }, onclick: (e) => onCheck(lec, e) });
@@ -870,8 +868,7 @@ export function createLectureList(opts) {
     for (const ref of refs.values()) {
       if (!ref.el || !ref.el.isConnected) continue;
       const s = statusLine(ref.lec);
-      ref.statusEl.textContent = s.text;
-      ref.statusEl.title = s.text;
+      showStatus(ref.statusEl, s);
       if (ref.metaEl && s.meta.length) {
         const m = s.meta.join(' · ');
         ref.metaEl.textContent = m;
@@ -888,10 +885,17 @@ export function createLectureList(opts) {
     const st = ref.lec.stages.find((s) => s.stage === ev.stage);
     if (!st || st.status !== ev.status) return false;
     ref.bar.setProgress(ev.stage, ev.progress);
-    const s = statusLine(ref.lec);
-    ref.statusEl.textContent = s.text;
-    ref.statusEl.title = s.text;
+    showStatus(ref.statusEl, statusLine(ref.lec));
     return true;
+  }
+
+  // A row's status updated in place: its text and with it its colour (C214:
+  // a lecture that begins or stops waiting for Colab's reCAPTCHA goes from
+  // "正在转写" to "转写：…" and back within the same status).
+  function showStatus(el, s) {
+    el.textContent = s.text;
+    el.title = s.text;
+    setTone(el, s.sum.tone);
   }
 
   function has(id) {

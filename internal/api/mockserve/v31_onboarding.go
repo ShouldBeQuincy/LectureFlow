@@ -58,8 +58,8 @@ import (
 
 // The simulated sign-in: waiting for the browser, then importing.
 var (
-	colabLoginWait   = 4 * time.Second
-	colabLoginImport = 1200 * time.Millisecond
+	colabLoginWait   = newRaceConfig(4 * time.Second)
+	colabLoginImport = newRaceConfig(1200 * time.Millisecond)
 )
 
 // The onboarding's data folder move (a fresh install: little data).
@@ -166,12 +166,14 @@ func (m *mock) setCheckDir(w http.ResponseWriter, r *http.Request, _ *store) {
 // ---------- Colab sign-in ----------
 
 type colabLoginRun struct {
-	state   string // waiting | importing | done | failed | cancelled
-	url     string
-	started time.Time
-	forever bool             // ob_login_wait / ob_login_nourl: no browser ever answers
-	fail    *model.ErrorInfo // ob_login_fail / ob_login_timeout: the error after the wait
-	err     *model.ErrorInfo
+	state          string // waiting | importing | done | failed | cancelled
+	url            string
+	started        time.Time
+	wait           time.Duration
+	importDuration time.Duration
+	forever        bool             // ob_login_wait / ob_login_nourl: no browser ever answers
+	fail           *model.ErrorInfo // ob_login_fail / ob_login_timeout: the error after the wait
+	err            *model.ErrorInfo
 }
 
 // colabLoginView is ColabLogin of the brief.
@@ -190,14 +192,14 @@ func (c *colabMock) loginAdvance(now time.Time) bool {
 		return false
 	}
 	before := l.state
-	if l.state == "waiting" && !l.forever && now.Sub(l.started) >= colabLoginWait {
+	if l.state == "waiting" && !l.forever && now.Sub(l.started) >= l.wait {
 		if l.fail != nil {
 			l.state, l.err = "failed", l.fail
 		} else {
 			l.state = "importing"
 		}
 	}
-	if l.state == "importing" && now.Sub(l.started) >= colabLoginWait+colabLoginImport {
+	if l.state == "importing" && now.Sub(l.started) >= l.wait+l.importDuration {
 		l.state = "done"
 		c.auth = colabAuth("7d", 7, now, colab.SourceApp)
 	}
@@ -236,7 +238,7 @@ func (m *mock) colabLoginStart(w http.ResponseWriter, r *http.Request, s *store)
 		return
 	}
 	mode := obMode(r)
-	l := &colabLoginRun{state: "waiting", url: colabLoginURL, started: now, forever: mode == "login_wait" || mode == "login_nourl"}
+	l := &colabLoginRun{state: "waiting", url: colabLoginURL, started: now, wait: colabLoginWait.Load(), importDuration: colabLoginImport.Load(), forever: mode == "login_wait" || mode == "login_nourl"}
 	switch mode {
 	case "login_fail":
 		l.fail = &model.ErrorInfo{Code: "colab.login_failed", Params: map[string]any{"exit_code": 1},
@@ -250,7 +252,7 @@ func (m *mock) colabLoginStart(w http.ResponseWriter, r *http.Request, s *store)
 	c.login = l
 	if !l.forever {
 		// the SSE "changed colab" of each step (the page also polls)
-		for _, d := range []time.Duration{colabLoginWait, colabLoginWait + colabLoginImport} {
+		for _, d := range []time.Duration{l.wait, l.wait + l.importDuration} {
 			time.AfterFunc(d+20*time.Millisecond, func() {
 				c.mu.Lock()
 				changed := c.login == l && c.loginAdvance(time.Now())

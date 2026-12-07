@@ -64,6 +64,8 @@ const componentsEventInterval = time.Second
 type compState struct {
 	// interval throttles SSE "components" events.
 	interval time.Duration
+	evNow    func() time.Time
+	evAfter  func(time.Duration, func()) *time.Timer
 	// region returns "cn" when the system's region is mainland China
 	// (suggest_mirror), "" otherwise.
 	region func() string
@@ -96,6 +98,8 @@ func (s *Server) compState() *compState {
 	}
 	v, _ := compStates.LoadOrStore(s, &compState{
 		interval: componentsEventInterval,
+		evNow:    time.Now,
+		evAfter:  time.AfterFunc,
 		region:   systemRegion,
 		getenv:   os.Getenv,
 		detect:   hwdetect.Detect,
@@ -134,14 +138,14 @@ func (cs *compState) kick(s *Server) {
 	if cs.evTimer != nil {
 		return
 	}
-	wait := cs.interval - time.Since(cs.evLast)
+	wait := cs.interval - cs.evNow().Sub(cs.evLast)
 	if wait < 0 {
 		wait = 0
 	}
-	cs.evTimer = time.AfterFunc(wait, func() {
+	cs.evTimer = cs.evAfter(wait, func() {
 		cs.evMu.Lock()
 		cs.evTimer = nil
-		cs.evLast = time.Now()
+		cs.evLast = cs.evNow()
 		cs.evMu.Unlock()
 		if s.hub != nil && s.comps != nil {
 			s.hub.Components(ComponentsEvent{Tasks: taskViews(s.comps.Tasks())})

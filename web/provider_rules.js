@@ -29,9 +29,18 @@ export const OLD_LIMITS = Object.freeze({ max_concurrency: 8, rpm: 300 });
 export const ANTHROPIC_LIMITS = Object.freeze({ max_concurrency: 4, rpm: 0 });
 export const DEFAULT_LIMITS = Object.freeze({ max_concurrency: 4, rpm: 60 });
 
-export function limitsPrefill(type) {
+export function limitsPrefill(type, family = '') {
+  // oai-step5: the DeepSeek choice of the provider dialog starts with the
+  // DeepSeek preset's limits (the onboarding's), never the old ones it
+  // would then be offered to replace (hasOldLimits)
+  if (family === 'deepseek' && type === 'openai') return DEEPSEEK_LIMITS;
   return type === 'anthropic' ? ANTHROPIC_LIMITS : DEFAULT_LIMITS;
 }
+
+// oai-step5: the DeepSeek API's address, as the DeepSeek preset has it
+// (internal/api/handlers_envkeys.go); the provider dialog's DeepSeek choice
+// fills it in.
+export const DEEPSEEK_BASE_URL = 'https://api.deepseek.com';
 
 // The official page on Anthropic's rate limits (checked 2026-11-11; the
 // older docs.anthropic.com address redirects here).
@@ -49,17 +58,21 @@ export const MAX_IDLE_TIMEOUT_S = 3600;
 
 // v3.2.x P2 (user 2026-11-11; Claude models only after review R24): the
 // translate batch an empty role setting means. The provider view's
-// default_batch_claude (settings.ClaudeBatch: 10 on an Anthropic provider
-// that is not DeepSeek, 1 otherwise) applies to a Claude model, a name
-// containing "claude" in any case (settings.IsClaudeModel); every other
-// model is 1. web/batch_default_test.go runs this and settings.DefaultBatch
-// on the same cases.
+// default_batch_claude (settings.ClaudeBatch: 10 on a provider of the
+// Anthropic family that is not DeepSeek, 1 otherwise) applies to a Claude
+// model: a name containing "claude" in any case (settings.IsClaudeModel),
+// or any model of a provider type in CLAUDE_ONLY_TYPES (ccli-step3: the
+// Claude Code CLI runs Claude's models only, and its aliases fable, opus,
+// sonnet and haiku do not say "claude"; settings.IsClaudeModelOn). Every
+// other model is 1. web/batch_default_test.go runs this and
+// settings.DefaultBatch on the same cases, every provider type included.
+export const CLAUDE_ONLY_TYPES = Object.freeze(['claude_cli']);
 export function isClaudeModel(model) {
   return String(model || '').toLowerCase().includes('claude');
 }
 export function defaultBatch(prov, model) {
   const n = prov && Number.isInteger(prov.default_batch_claude) ? prov.default_batch_claude : 1;
-  return n > 1 && isClaudeModel(model) ? n : 1;
+  return n > 1 && (isClaudeModel(model) || CLAUDE_ONLY_TYPES.includes(prov.type)) ? n : 1;
 }
 
 // thinkingFloorsAtLow: the model cannot switch thinking off; "off" runs at
@@ -100,6 +113,14 @@ const NON_ASCII = /[^\x00-\x7f]|%[89a-fA-F][0-9a-fA-F]/;
 
 const utf8 = new TextEncoder();
 
+// Go's net/url host characters (shouldEscape(c, encodeHost) false): the
+// letters, digits, unreserved marks, sub-delims, ":" (the port) and the
+// brackets and <, >, " that url.Parse lets through.
+const GO_HOST_CHAR = /^[A-Za-z0-9\-._~!$&'()*+,;=:[\]<>"]$/;
+
+// validUserinfo of net/url.
+const GO_USERINFO = /^[A-Za-z0-9\-._:~!$&'()*+,;=%@]*$/;
+
 // goUnescape is net/url's unescape: the bytes s stands for, or null where Go
 // refuses it (a "%" without two hex digits; in a host, an escaped ASCII byte
 // other than %25, or an ASCII character a host cannot have).
@@ -116,54 +137,96 @@ function goUnescape(s, host) {
       continue;
     }
     const ch = String.fromCodePoint(s.codePointAt(i));
-    if (host && ch < '\x80' && !/[A-Za-z0-9\-._~!$&'()*+,;=:\]<>"]/.test(ch)) return null;
+    if (host && ch < '\x80' && !GO_HOST_CHAR.test(ch)) return null;
     out.push(...utf8.encode(ch));
     i += ch.length;
   }
   return out;
 }
 
-// goHost is what db.BaseURLOrigin reads from text (trimmed) with Go's
-// url.Parse: {scheme, host (bytes), port}, or null where it is "raw:" (Go
-// refuses the URL, or it has no host). Only for text with a byte outside
-// ASCII; an IP literal with one is left "raw:" (never a weaker check: a
-// "raw:" origin equals only the same text, and then so does Go's).
-function goHost(text) {
-  if (/[\x00-\x1f\x7f]/.test(text)) return null;
+// goParse is url.Parse(text) of Go 1.27 (text trimmed already) as far as
+// the host depends on it: {scheme (lower case), host: the host's bytes
+// without the port as Hostname() splits it off, or null when the URL has
+// no authority, port, bracket: the host is an IP literal in brackets (its
+// bytes are not read)}; null where Go refuses the URL. One reading for
+// sameOrigin (db.BaseURLOrigin) and isDeepSeek (settings.IsDeepSeek).
+function goParse(text) {
   const hash = text.indexOf('#');
   const u = hash < 0 ? text : text.slice(0, hash);
   if (hash >= 0 && !goUnescape(text.slice(hash + 1), false)) return null;
-  const sm = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(u);
-  if (!sm) return null; // no scheme: no http(s) base_url either
-  const scheme = asciiLower(sm[1]);
-  let rest = u.slice(sm[0].length);
-  const q = rest.indexOf('?');
-  if (q >= 0) rest = rest.slice(0, q);
-  if (!rest.startsWith('//')) return null; // opaque, or no authority
-  let auth = rest.slice(2);
-  let path = '';
-  const slash = auth.indexOf('/');
-  if (slash >= 0) [auth, path] = [auth.slice(0, slash), auth.slice(slash)];
-  if (!goUnescape(path, false)) return null;
-  const at = auth.lastIndexOf('@');
-  if (at >= 0) {
-    const user = auth.slice(0, at);
-    if (!/^[A-Za-z0-9\-._:~!$&'()*+,;=%@]*$/.test(user) || !goUnescape(user, false)) return null;
+  if (/[\x00-\x1f\x7f]/.test(u)) return null;
+  // getScheme: letters, then letters, digits, "+", "-", "." up to ":"
+  let scheme = '';
+  let rest = u;
+  for (let i = 0; i < u.length; i++) {
+    const c = u[i];
+    if (/[A-Za-z]/.test(c)) continue;
+    if (/[0-9+.-]/.test(c)) {
+      if (i === 0) break;
+      continue;
+    }
+    if (c === ':') {
+      if (i === 0) return null;
+      scheme = asciiLower(u.slice(0, i));
+      rest = u.slice(i + 1);
+    }
+    break;
   }
-  let host = auth.slice(at + 1);
-  if (host === '' || host.includes('[')) return null;
-  let port = '';
-  const first = host.indexOf(':');
-  if (first >= 0) {
-    const last = host.lastIndexOf(':');
-    // http(s): one colon at most (Go's strict colons); else the last one
-    const i = last !== first && scheme !== 'http' && scheme !== 'https' ? last : first;
-    if (!/^:[0-9]*$/.test(host.slice(i))) return null;
-    port = host.slice(last + 1);
-    host = host.slice(0, last);
+  if (rest.endsWith('?') && rest.indexOf('?') === rest.length - 1) rest = rest.slice(0, -1);
+  else if (rest.includes('?')) rest = rest.slice(0, rest.indexOf('?'));
+  const out = { scheme, host: null, port: '', bracket: false };
+  if (!rest.startsWith('/')) {
+    if (scheme) return out; // opaque
+    if (rest.split('/')[0].includes(':')) return null;
   }
-  const bytes = goUnescape(host, true);
-  return bytes ? { scheme, host: bytes, port } : null;
+  if ((scheme || !rest.startsWith('///')) && rest.startsWith('//')) {
+    let auth = rest.slice(2);
+    rest = '';
+    const slash = auth.indexOf('/');
+    if (slash >= 0) [auth, rest] = [auth.slice(0, slash), auth.slice(slash)];
+    const at = auth.lastIndexOf('@');
+    const hp = auth.slice(at + 1);
+    // parseHost
+    const open = hp.lastIndexOf('[');
+    if (open > 0) return null;
+    if (open === 0) {
+      out.host = [];
+      out.bracket = true;
+    } else {
+      let host = hp;
+      const first = hp.indexOf(':');
+      if (first >= 0) {
+        const last = hp.lastIndexOf(':');
+        // http(s): one colon at most (Go's strict colons); else the last one
+        const i = last !== first && scheme !== 'http' && scheme !== 'https' ? last : first;
+        if (!/^:[0-9]*$/.test(hp.slice(i))) return null;
+        out.port = hp.slice(last + 1);
+        host = hp.slice(0, last);
+      }
+      const bytes = goUnescape(host, true);
+      if (!bytes) return null;
+      out.host = bytes;
+    }
+    if (at >= 0) {
+      const user = auth.slice(0, at);
+      if (!GO_USERINFO.test(user) || !goUnescape(user, false)) return null;
+    }
+  }
+  if (!goUnescape(rest, false)) return null;
+  return out;
+}
+
+// goHost is what db.BaseURLOrigin reads from text (trimmed) with Go's
+// url.Parse: {scheme, host (bytes), port}, or null where it is "raw:" (Go
+// refuses the URL, or it has no scheme or no host). Only for text with a
+// byte outside ASCII; an IP literal with one is left "raw:" (never a weaker
+// check: a "raw:" origin equals only the same text, and then so does Go's),
+// and so is text with a control character anywhere.
+function goHost(text) {
+  if (/[\x00-\x1f\x7f]/.test(text)) return null;
+  const g = goParse(text);
+  if (!g || !g.scheme || g.bracket || !g.host || !g.host.length) return null;
+  return { scheme: g.scheme, host: g.host, port: g.port };
 }
 
 function originOf(u) {
@@ -198,6 +261,203 @@ function originOf(u) {
 // one the dialog warns about (web/provider_origin_test.go).
 export function sameOrigin(a, b) {
   return originOf(a) === originOf(b);
+}
+
+// ---- oai-step5: the host as settings.IsDeepSeek reads it ----
+
+// goHostname is url.Parse(strings.TrimSpace(raw)).Hostname() of Go 1.27
+// (goParse): the host as text (escapes decoded, a byte sequence that is
+// not UTF-8 read as U+FFFD, as strings.ToLower then has it), '' when the
+// URL has none, "[" for an IP literal (never a domain name), or null when
+// Go refuses the URL.
+function goHostname(raw) {
+  const g = goParse(goTrim(String(raw == null ? '' : raw)));
+  if (!g) return null;
+  if (g.bracket) return '[';
+  return g.host ? new TextDecoder().decode(new Uint8Array(g.host)) : '';
+}
+
+// strings.ToLower of Go, as far as a comparison with an ASCII name needs it:
+// A–Z, and the two letters Go lowers to ASCII (U+0130 to "i", U+212A KELVIN
+// SIGN to "k"); everything else stays (it never equals ASCII text).
+function goLowerASCII(s) {
+  let out = '';
+  for (const ch of s) {
+    if (ch >= 'A' && ch <= 'Z') out += String.fromCharCode(ch.charCodeAt(0) + 32);
+    else if (ch === '\u0130') out += 'i';
+    else if (ch === '\u212A') out += 'k';
+    else out += ch;
+  }
+  return out;
+}
+
+// hostIs: the host of base_url (as Go reads it, lower-cased) is domain or
+// one of its subdomains.
+function hostIs(baseURL, domain) {
+  const h = goHostname(baseURL);
+  if (!h) return false;
+  const l = goLowerASCII(h);
+  return l === domain || l.endsWith('.' + domain);
+}
+
+// isDeepSeek mirrors settings.IsDeepSeek: balance_api "deepseek", or the
+// host of base_url (url.Parse after strings.TrimSpace, Hostname(),
+// strings.ToLower) is deepseek.com or a subdomain of it.
+// web/provider_family_test.go runs both on the same cases.
+export function isDeepSeek(baseURL, balanceAPI) {
+  return balanceAPI === 'deepseek' || hostIs(baseURL, 'deepseek.com');
+}
+
+// isOpenAIHost: base_url is on openai.com (the OpenAI Platform API; a relay
+// or Azure's endpoints are other compatible services). The same reading as
+// isDeepSeek; the back end has no such rule, it only names the family.
+export function isOpenAIHost(baseURL) {
+  return hostIs(baseURL, 'openai.com');
+}
+
+// providerFamilyOf: the family a provider view belongs to ('openai' |
+// 'anthropic' | 'deepseek' | '' for another OpenAI-compatible service). A
+// sign-in type's view names it (family); an API-key type's view does not,
+// so it is read from the type and the address: DeepSeek first (as
+// settings.IsDeepSeek, the address or the balance query), then Anthropic's
+// type, then OpenAI's own host.
+export function providerFamilyOf(p) {
+  if (!p) return '';
+  const caps = p.capabilities;
+  if (caps && caps.auth && caps.auth !== 'api_key') return typeof p.family === 'string' ? p.family : '';
+  if (isDeepSeek(p.base_url, p.balance_api)) return 'deepseek';
+  if (p.type === 'anthropic') return 'anthropic';
+  if (p.type === 'openai' && isOpenAIHost(p.base_url)) return 'openai';
+  return '';
+}
+
+// markFamilyOf: the vendor whose mark a provider shows. As providerFamilyOf,
+// but DeepSeek only by its host (deepseek.com or a subdomain): a provider
+// that queries DeepSeek's balance at another address (a relay) is not
+// shown with DeepSeek's mark. The dialog's family is providerFamilyOf.
+export function markFamilyOf(p) {
+  if (!p) return '';
+  const caps = p.capabilities;
+  if (caps && caps.auth && caps.auth !== 'api_key') return typeof p.family === 'string' ? p.family : '';
+  if (hostIs(p.base_url, 'deepseek.com')) return 'deepseek';
+  if (p.type === 'anthropic') return 'anthropic';
+  if (p.type === 'openai' && isOpenAIHost(p.base_url)) return 'openai';
+  return '';
+}
+
+// ---- oai-step5: capabilities (model.ProviderCaps, as the views send them) ----
+
+// The capabilities of the two API-key types before the back end listed them
+// (GET /api/provider-types): what the page did before the subscription
+// providers, so an older back end or a missing list changes nothing.
+const LEGACY_CAPS = Object.freeze({
+  auth: 'api_key',
+  wire: 'chat_completions',
+  model_catalog: 'probe',
+  effort: 'tiers4',
+  max_output_tokens: true,
+  temperature: true,
+  batch: true,
+  account_usage: 'none',
+  reset_credits: false,
+  equiv_cost: false,
+  daily_budget: true,
+  startup_ping: true,
+  limit_reset_known: false,
+  experimental: false,
+});
+
+// capsOf: the capabilities of a provider view: its own (a sign-in type's
+// view carries them), else its type's from GET /api/provider-types (types:
+// {type: {family, capabilities}}), else those of an API-key provider as the
+// page has always treated one.
+export function capsOf(p, types) {
+  if (p && p.capabilities && typeof p.capabilities === 'object') return p.capabilities;
+  const tv = p && types && types[p.type];
+  if (tv && tv.capabilities) return tv.capabilities;
+  return LEGACY_CAPS;
+}
+
+// signsIn: capabilities of a type that signs in instead of taking an API
+// key (chatgpt_plan, codex_compat, claude_cli).
+export function signsIn(caps) {
+  return !!caps && !!caps.auth && caps.auth !== 'api_key';
+}
+
+// The server's model catalog of a provider (model_catalog "server"): its
+// entries {id, display_name?, effort_levels?, default_effort?}, [] when it
+// has none (not probed yet, or another kind of type).
+export function catalogOf(p) {
+  return p && Array.isArray(p.catalog) ? p.catalog.filter((c) => c && typeof c.id === 'string' && c.id) : [];
+}
+
+export function catalogEntry(p, id) {
+  const v = String(id == null ? '' : id).trim();
+  return (v && catalogOf(p).find((c) => c.id === v)) || null;
+}
+
+// Keep the classification in one place for settings, retry and onboarding.
+export function modelRisk(id, entry = null) {
+  const name = String(id || '').toLowerCase();
+  if (name.includes('daybreak') || String(entry?.model_specialty || '').toLowerCase() === 'cyber') return 'daybreak';
+  if (name.includes('mythos')) return 'mythos';
+  return '';
+}
+
+export function riskOf(p, id) { return modelRisk(id, catalogEntry(p, id)); }
+export function sortRiskModels(models, p) {
+  return [...models].sort((a, b) => Number(!!riskOf(p, a)) - Number(!!riskOf(p, b)));
+}
+export function firstOrdinaryModel(models, p) {
+  return sortRiskModels(models, p).find((m) => !riskOf(p, m)) || '';
+}
+
+export function formatCreditsBalance(value) {
+  if (value == null || value === '') return '';
+  const raw = String(value);
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw.trim())) return raw;
+  return raw.trim().replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+}
+
+// A missing service_tiers field is an old, unknown cache; [] is known unsupported.
+export function fastResponseInfo(p, model) {
+  const c = catalogEntry(p, model);
+  if (!p || capsOf(p).fast_response !== true) return { available: false, reason: 'provider', speed: '' };
+  if (!c || !Array.isArray(c.service_tiers)) return { available: false, reason: 'unknown', speed: '' };
+  const tier = c.service_tiers.find((x) => x && x.id === 'priority');
+  if (!tier) return { available: false, reason: 'model', speed: '' };
+  const match = typeof tier.description === 'string' && tier.description.match(/(?:^|\s)(\d+(?:\.\d+)?)x speed\b/i);
+  return { available: true, reason: '', speed: match ? match[1] : '' };
+}
+
+// The label of a catalog entry in a list: its display name and its id
+// ("GPT-6.2 Sol · gpt-6.2-sol"), the id alone without a display name.
+export function catalogLabel(c) {
+  if (!c) return '';
+  const name = typeof c.display_name === 'string' ? c.display_name.trim() : '';
+  return name && name !== c.id ? `${name} · ${c.id}` : c.id;
+}
+
+// effortChoices: the reasoning effort a role can pick on provider p with
+// model (caps.effort "per_model"): the model's levels from the catalog
+// (lowest first), else `known` (RoleView.effort_levels: the back end's
+// levels of the saved model) when the model is the saved one. [] when
+// nothing is known: only "the model's default" is offered then. The
+// default level the catalog names comes along (or '').
+export function effortChoices(p, model, known = null, knownModel = '') {
+  const c = catalogEntry(p, model);
+  if (c && Array.isArray(c.effort_levels)) return { levels: c.effort_levels.filter((x) => typeof x === 'string' && x), def: typeof c.default_effort === 'string' ? c.default_effort : '' };
+  if (Array.isArray(known) && String(model || '').trim() === String(knownModel || '').trim()) return { levels: known.filter((x) => typeof x === 'string' && x), def: '' };
+  return { levels: [], def: '' };
+}
+
+// effortToSend: the effort a role or a retry sends: '' (left out: the
+// model's default) unless the provider takes one per model and the level
+// is one the model offers.
+export function effortToSend(caps, effort, levels) {
+  const v = String(effort == null ? '' : effort).trim();
+  if (!v || !caps || caps.effort !== 'per_model') return '';
+  return Array.isArray(levels) && levels.length && !levels.includes(v) ? '' : v;
 }
 
 // isDeepSeekAPI: the provider talks to DeepSeek's own API (a relay may have

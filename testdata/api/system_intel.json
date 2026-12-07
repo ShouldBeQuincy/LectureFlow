@@ -211,7 +211,7 @@
   "prompt_tokens": 2152400,
   "cache_hit_tokens": 1786600,
   "completion_tokens": 115200,
-  "estimated_cost": 2.71
+  "estimated_cost": null, "cost_by_currency": {"CNY": 2.1415, "USD": 0.57}
  },
  "budget_hit": false,
  "disk": {
@@ -255,7 +255,7 @@
   "general": {
    "keep_original_media": true,
    "notifications": true,
-   "daily_budget": 20
+   "daily_budget": 20, "daily_budgets": {"CNY": 20, "USD": 20}
   },
   "asr_devices": [
    {

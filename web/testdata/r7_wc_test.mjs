@@ -541,7 +541,7 @@ const failedAt = (code) =>
 
 {
   const C = await import(new URL('update_confirm.js', base).href);
-  const usage = (cost) => ({ prompt_tokens: 1000, cache_hit_tokens: 0, completion_tokens: 100, estimated_cost: cost });
+  const usage = (cost) => ({ prompt_tokens: 1000, cache_hit_tokens: 0, completion_tokens: 100, estimated_cost: cost, currency: 'CNY' });
   const glossary = { code: 'glossary_updated', params: { from: 0, to: 1 } };
   const staleLec = (id, o = {}) =>
     lecture(id, {
@@ -606,7 +606,7 @@ const failedAt = (code) =>
   dlg = openOnes().at(-1);
   assert.ok(dlg.textContent.includes(I.t('course.confirm.update_title_many', { n: 2 })), 'the batch asks once, for 2 lectures');
   assert.ok(dlg.textContent.includes('Lecture U') && dlg.textContent.includes('Lecture V'), 'naming them');
-  assert.ok(dlg.textContent.includes(U.usageText({ prompt_tokens: 4000, cache_hit_tokens: 0, completion_tokens: 400, estimated_cost: 0.4 })), 'with their stages\' last cost added up');
+  assert.ok(dlg.textContent.includes(U.usageText({ prompt_tokens: 4000, cache_hit_tokens: 0, completion_tokens: 400, estimated_cost: 0.4, currency: 'CNY' })), 'with their stages\' last cost added up');
   okOf(dlg).click();
   await settle(60);
   assert.equal(posts.length, 1, 'one request');

@@ -469,3 +469,50 @@ func TestV2ExampleFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestTermEditsLeaveRecoverableChecks(t *testing.T) {
+	// Stop after the request commits, before the background check runs.
+	e := newEnv(t, func(s *Server) { s.inval = newInvalidator(func(string, state.StaleCause) {}) })
+	c := e.course("C")
+	ctx := context.Background()
+	key := model.KVPendingGlossaryPrefix + c.ID
+	check := func(version string) {
+		t.Helper()
+		e.srv.WaitInvalidations()
+		if v, _, err := e.st.GetKV(ctx, key); err != nil || v != version {
+			t.Fatalf("marker %q, want %q: %v", v, version, err)
+		}
+		calls := 0
+		for range 2 {
+			err := state.ResumeGlossaryChecks(ctx, e.st, func(ctx context.Context, id string, cause state.StaleCause) error {
+				calls++
+				if id != c.ID || cause.Kind != state.StaleGlossary {
+					t.Fatalf("unexpected check %s/%s", id, cause.Kind)
+				}
+				return e.sc.InvalidateCourseWith(ctx, id, cause)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := 1
+		if version == "" {
+			want = 0
+		}
+		if calls != want {
+			t.Fatalf("got %d checks, want %d", calls, want)
+		}
+	}
+	var term Term
+	e.call("POST", "/api/courses/"+c.ID+"/terms", map[string]string{"en": "sample"}, http.StatusCreated, &term)
+	check("1")
+	path := "/api/terms/" + term.ID
+	e.call("PATCH", path, map[string]bool{"locked": false}, http.StatusOK, &term)
+	check("")
+	e.call("PATCH", path, map[string]bool{"enabled": false}, http.StatusOK, &term)
+	check("2")
+	e.call("PATCH", path, map[string]bool{"enabled": false}, http.StatusOK, &term)
+	check("")
+	e.call("DELETE", path, nil, http.StatusNoContent, nil)
+	check("3")
+}

@@ -25,7 +25,6 @@ package settings
 import (
 	"context"
 	"fmt"
-	"log/slog"
 
 	"lectureflow/internal/db"
 	"lectureflow/internal/model"
@@ -135,29 +134,15 @@ func (s *Service) KeyErrorInfo(p model.Provider) *model.ErrorInfo {
 // I4). Otherwise db.UpdateProvider keeps a key that cannot be decrypted
 // when p carries none (the empty APIKey it was read with; sec3 I4), so the
 // right key file still opens it.
-func (s *Service) updateProviderRow(ctx context.Context, p model.Provider, clearKey bool) error {
+func updateProviderRow(ctx context.Context, st db.Store, p model.Provider, clearKey bool) error {
 	if clearKey {
 		p.APIKey = ""
-		if c, ok := s.st.(db.ProviderKeyClearer); ok {
+		if c, ok := st.(db.ProviderKeyClearer); ok {
 			return c.UpdateProviderClearKey(ctx, p)
 		}
 		// a Store without the method (a test's wrapper): a readable key is
 		// removed by the empty APIKey; an unreadable one stays bound to the
 		// old origin, where it no longer opens (sec3 L3)
 	}
-	return s.st.UpdateProvider(ctx, p)
-}
-
-// scrubFreedKey runs the database's secure VACUUM after a transaction
-// deleted a provider with a key (sec2-app L5). A failure is only a warning:
-// the provider is deleted, a copy of the key may stay in the WAL until the
-// next checkpoint.
-func (s *Service) scrubFreedKey(ctx context.Context) {
-	sc, ok := s.st.(db.SecretScrubber)
-	if !ok {
-		return
-	}
-	if err := sc.ScrubFreedSecrets(ctx); err != nil {
-		slog.Warn("settings: the deleted provider's API key may remain in the database's WAL until the next checkpoint", "err", err)
-	}
+	return st.UpdateProvider(ctx, p)
 }

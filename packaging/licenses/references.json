@@ -1,5 +1,5 @@
 {
-  "_doc": "Upstream projects whose protocol LectureFlow reimplemented without copying code (SPEC-v3 V14.6): their copyright and license notices are kept in THIRD_PARTY_NOTICES.md (section 9, texts in Appendix A). Each entry needs name, version, license (judged against the AGPL-3.0 table), copyright, source, what was used, the changes, and license_text: a copy of the upstream license file in packaging/licenses/texts/ with its sha256. When details names a file, that file must mention \"<name> <version>\" (keeps internal/colab/UPSTREAM.md and this table in step).",
+  "_doc": "Upstream projects whose protocol LectureFlow reimplemented without copying code (SPEC-v3 V14.6): their copyright and license notices are kept in THIRD_PARTY_NOTICES.md (section 9, texts in Appendix A). Each entry needs name, version, license (judged against the AGPL-3.0 table), copyright, source, what was used, the changes, and license_text: a copy of the upstream license file in packaging/licenses/texts/ with its sha256 (where no upstream file was taken, the standard text of the license the upstream declares, and license_text_source says so). Optional: note, a statement printed with the entry. When details names a file, that file must mention \"<name> <version>\" (keeps internal/colab/UPSTREAM.md and this table in step).",
   "references": [
     {
       "name": "google-colab-cli",
@@ -35,6 +35,23 @@
       "license_text": "packaging/licenses/texts/jupyter-kernel-client-0.9.0.LICENSE",
       "license_text_sha256": "888ead28a5342901d93e31d09f37782edf695d2f14fbbdb08d3fcf6063f76b66",
       "license_text_source": "jupyter_kernel_client-0.9.0.dist-info/licenses/LICENSE in the wheel"
+    },
+    {
+      "name": "openai/codex",
+      "version": "06d76ee7",
+      "license": "Apache-2.0",
+      "copyright": [
+        "Copyright notice: as in the LICENSE and NOTICE files of the openai/codex repository (OpenAI) at commit 06d76ee7; not reproduced here, because no upstream file was copied or read by the authors of this code (see Read)"
+      ],
+      "source": "https://github.com/openai/codex",
+      "artifact": "Not the upstream files: the code was written from a protocol description (a development note, not published with LectureFlow) whose author read the open-source Codex CLI's sources at commit 06d76ee7 (2026-11-23)",
+      "used": "The protocol behaviour of the open-source Codex CLI as that description records it: its ChatGPT sign-in (OAuth endpoints, the public client id and its registered loopback redirect addresses, authorization parameters, token refresh and revocation, error classes), its requests to the Responses endpoint of the ChatGPT backend (headers, request fields, stream events, error codes, the x-codex-* usage headers, the model catalog), and its account usage and rate-limit reset-credit requests.",
+      "used_by": "internal/codexauth, internal/codexusage and the Codex dialect of internal/llm (Go), for the experimental \"Codex Compatibility\" provider (codex_compat)",
+      "changes": "Written from scratch in Go from the protocol description; no upstream source was copied or translated, and LectureFlow contains no Codex source code. Only the CLI's public client id and the redirect addresses registered for it are reused; otherwise LectureFlow identifies itself as LectureFlow (its own originator, User-Agent and version) and leaves out the CLI's own identification headers; it keeps no cookies, follows no redirects and does not use the FedRAMP host. The upstream files the description cites, the deliberate differences and the assumptions still to be confirmed are listed in internal/codexauth/UPSTREAM.md, internal/codexusage/UPSTREAM.md and internal/llm/UPSTREAM.md.",
+      "license_text": "packaging/licenses/texts/Apache-2.0.txt",
+      "license_text_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "license_text_source": "The standard Apache License 2.0 text (the same text as packaging/licenses/texts/google-colab-cli-0.7.5.LICENSE), for the license that the protocol description records for openai/codex at 06d76ee7; it was not copied from the openai/codex repository.",
+      "note": "\"Codex Compatibility (Experimental)\" is not a way of connecting third-party apps that OpenAI supports, and LectureFlow is not affiliated with, sponsored by or endorsed by OpenAI. The official \"Use your ChatGPT plan\" provider (chatgpt_plan, internal/chatgptauth) is a separate integration written from OpenAI's public Sign in with ChatGPT documentation; it contains no OpenAI code and is not covered by this entry."
     }
   ]
 }

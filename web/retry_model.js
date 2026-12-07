@@ -5,7 +5,28 @@
 // actions.js), kept free of the DOM so that testdata/retry_model_test.mjs
 // can call them on their own (the one import, provider_rules.js, has none).
 
-import { thinkingFloorsAtLow, MAX_TOKENS_LIMIT } from './provider_rules.js';
+import { thinkingFloorsAtLow, MAX_TOKENS_LIMIT, capsOf, effortChoices, effortToSend } from './provider_rules.js';
+
+// oai-step5: what "临时指定" offers on provider p (a provider view of the
+// settings) with model: the reasoning effort ('per_model': the model's
+// levels from the provider's catalog, lowest first, and the default level
+// it names; 'unverified': only the model's default, greyed out; 'none':
+// no effort field), and whether the output limit is taken (a provider
+// without it neither shows nor sends one). An API-key view carries no
+// capabilities: the fields as before (no effort, an output limit).
+export function manualCaps(p, model) {
+  const caps = capsOf(p);
+  const effort = p && (caps.effort === 'per_model' || caps.effort === 'unverified') ? caps.effort : 'none';
+  const { levels, def } = effort === 'per_model' ? effortChoices(p, model) : { levels: [], def: '' };
+  return { effort, levels, def, maxTokens: !p || caps.max_output_tokens !== false };
+}
+
+// The effort "临时指定" sends (manual.effort): a level the model offers on
+// a provider that takes one per model; '' (left out: the model's default)
+// otherwise.
+export function manualEffort(p, model, value) {
+  return effortToSend(capsOf(p), value, manualCaps(p, model).levels);
+}
 
 // The entry of a needs_model_choice diff for the retried stage itself; null
 // when the stage is not in it (Q9a: only a later stage changed). Never
@@ -213,11 +234,17 @@ export function modelAfterProviderChange(name, known) {
   return v && Array.isArray(known) && known.includes(v) ? v : '';
 }
 
-// Whether "使用当前设置" on the retry of a stage other than translate also
-// clears the lecture's translations: the later translate stage switches to
-// the current settings when the diff names it (Q10a).
-export function currentClearsTranslations(stage, diff) {
-  return stage !== 'translate' && !!ownDiff(diff, 'translate');
+// RetryWith replaces only pending downstream jobs' snapshots. The model
+// diff can omit a pending translation when its settings already match.
+export function pendingAfterRetry(stage, stages) {
+  const index = stages.findIndex((s) => s && s.stage === stage);
+  return index < 0 ? [] : stages.slice(index + 1)
+    .filter((s) => s && s.status === 'pending' && (LLM_STAGES.has(s.stage) || s.stage === 'export'))
+    .map((s) => s.stage);
+}
+
+export function currentClearsTranslations(stage, diff, pending = []) {
+  return stage !== 'translate' && (pending.includes('translate') || !!ownDiff(diff, 'translate'));
 }
 
 // A max_tokens field, as the settings page's output limit and the retry

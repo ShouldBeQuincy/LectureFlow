@@ -7,7 +7,6 @@ import (
 	"context"
 	"strconv"
 	"strings"
-	"sync"
 
 	"lectureflow/internal/db"
 	"lectureflow/internal/model"
@@ -33,12 +32,6 @@ func UnpricedKey(providerID, day string) string {
 	return KVUsageUnpricedPrefix + providerID + ":" + day
 }
 
-// unpricedMu serialises the read-modify-write of the counters: kv has no
-// atomic increment, and the counters are written by this process only.
-// (Not a transaction: upgrading a read transaction to a write one can fail
-// with SQLITE_BUSY when another write commits in between.)
-var unpricedMu sync.Mutex
-
 // UnpricedRequests reads a provider's counter for day; 0 when absent or
 // unreadable.
 func UnpricedRequests(ctx context.Context, st db.Store, providerID, day string) (int64, error) {
@@ -56,8 +49,12 @@ func UnpricedRequests(ctx context.Context, st db.Store, providerID, day string) 
 // AddUnpricedRequest adds one unpriced request to a provider's counter for
 // day.
 func AddUnpricedRequest(ctx context.Context, st db.Store, providerID, day string) error {
-	unpricedMu.Lock()
-	defer unpricedMu.Unlock()
+	return st.Tx(ctx, func(tx db.Store) error {
+		return addUnpricedRequest(ctx, tx, providerID, day)
+	})
+}
+
+func addUnpricedRequest(ctx context.Context, st db.Store, providerID, day string) error {
 	n, err := UnpricedRequests(ctx, st, providerID, day)
 	if err != nil {
 		return err

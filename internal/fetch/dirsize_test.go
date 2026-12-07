@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+var raceDetectorBudget bool
+
 // dirSize's cost (SEC43b low-6): it runs every Options.SpaceInterval in
 // diskWatch's lock while aria2c writes, and a task of many segments has
 // tens of thousands of files. Only the files aria2c is writing (*.part)
@@ -69,8 +71,13 @@ func TestDirSizeManySegments(t *testing.T) {
 	// On Windows the listing's sizes come without a system call per file
 	// (elsewhere DirEntry.Info is an lstat, as before: the count above is
 	// the check there)
-	if runtime.GOOS == "windows" && best > 50*time.Millisecond {
-		t.Fatalf("dirSize of %d files took %v, want under 50 ms", n+1, best)
+	budget := 50 * time.Millisecond
+	if raceDetectorBudget {
+		// Instrumented directory iteration includes race detector bookkeeping.
+		budget = 200 * time.Millisecond
+	}
+	if runtime.GOOS == "windows" && best > budget {
+		t.Fatalf("dirSize of %d files took %v, want under %v", n+1, best, budget)
 	}
 }
 

@@ -5,7 +5,7 @@ Skipped unless run with -m realgpu (CLAUDE.md revision 2):
 
     .venv\\Scripts\\python.exe -m pytest -q -m realgpu worker -k redecode
 
-sample/clip_Oct14.mp4 (5 minutes of a CSC3631 lecture whose large-v3 transcript has
+sample/clip_Oct14.mp4 (5 minutes of a CSC1003 lecture whose large-v3 transcript has
 windows all in capitals and windows without punctuation) is transcribed by the worker
 as the app runs it, once with the switch off and once on: off, nothing is decoded again;
 on, every degenerate window is decoded again, at least one is replaced, and fewer words

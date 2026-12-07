@@ -680,6 +680,8 @@ a.chip-review:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn)
 .card-note { margin: 0 0 6px; padding: 6px 8px; border-radius: var(--r-sm); font-size: var(--fs-xs); }
 .card-note-outdated { background: var(--ok-soft); color: color-mix(in srgb, var(--ok) 75%, var(--text-1)); }
 .card-note-stale { background: var(--warn-soft); color: var(--warn); }
+/* oai-step5: why a stage waits for its subscription provider, in the provider's words */
+.card-note-wait { background: var(--warn-soft); color: color-mix(in srgb, var(--warn) 72%, var(--text-1)); line-height: 1.45; overflow-wrap: anywhere; }
 .card-line { display: flex; gap: 10px; padding: 1px 0; }
 .card-k { color: var(--text-3); flex: none; min-width: 3em; }
 .card-v { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
@@ -1168,6 +1170,37 @@ a.chip-review:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn)
 .ptab-h { font-size: 10.5px; color: var(--text-3); text-align: right; }
 .ptab-k { color: var(--text-3); }
 .ptab-v { text-align: right; color: var(--text-1); }
+
+/* oai-step5: the subscription providers' usage and waits (provider_usage.js),
+   in the resource bar, the dashboard's usage card and the settings page */
+.prov-state { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prov-state[hidden] { display: none; }
+.pu-cap { margin: 2px 0 4px; font-size: 10.5px; color: var(--text-3); }
+.pu-cells { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.pu-cell { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); align-items: baseline; gap: 2px 10px; min-width: 0; }
+.pu-k { font-size: var(--fs-xs); color: var(--text-3); }
+.pu-v { justify-self: end; display: inline-flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 6px; min-width: 0; font-size: var(--fs-sm); font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-1); text-align: right; }
+.pu-cell.is-compact .pu-v { font-size: 12.5px; }
+.pu-note { grid-column: 1 / -1; font-size: var(--fs-xs); color: var(--text-3); line-height: 1.4; overflow-wrap: anywhere; }
+.pu-note.tone-warn { color: color-mix(in srgb, var(--warn) 85%, var(--text-1)); }
+.pu-na { color: var(--text-2); font-weight: 500; }
+.pu-quiet { color: var(--text-3); font-weight: 500; }
+.pu-partial { height: 18px; padding: 0 6px; font-size: 10.5px; }
+.pu-cell[data-cell="account"] { grid-template-columns: minmax(0, 1fr); }
+.pu-cell[data-cell="account"] .pu-v { justify-self: stretch; justify-content: flex-start; text-align: left; }
+.pu-wins { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.pu-win { display: flex; flex-direction: column; gap: 3px; }
+.pu-win-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: var(--fs-xs); font-weight: 500; }
+.pu-win-name { color: var(--text-2); }
+.pu-win-reset { font-size: var(--fs-xs); font-weight: 400; color: var(--text-3); }
+.pu-missing { display: flex; align-items: flex-start; gap: 6px; font-size: var(--fs-xs); color: var(--text-3); line-height: 1.4; }
+.pu-missing .icon { margin-top: 1px; flex: none; }
+.pu-wait { margin-top: 8px; padding: 6px 8px; border-radius: var(--r-md); background: var(--warn-soft); }
+.pu-wait-text { display: flex; align-items: flex-start; gap: 6px; margin: 0; font-size: var(--fs-xs); font-weight: 500; line-height: 1.45; color: color-mix(in srgb, var(--warn) 72%, var(--text-1)); }
+.pu-wait-text .icon { margin-top: 1px; flex: none; }
+.pu-wait-actions, .prov-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.prov-actions { margin-top: 8px; }
+.btn.is-busy { cursor: progress; }
 
 .insp-rail { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 12px 0; }
 .insp-rail .insp-toggle { margin: 0 0 4px; }
@@ -2445,11 +2478,23 @@ mark.hl { background: color-mix(in srgb, #f5c400 38%, transparent); color: inher
 /* R4 S3: the limits banner's button wraps its label (ru) inside the banner
    instead of running out of it (the banner itself wraps, inline style) */
 .pv-limits > .btn { max-width: 100%; height: auto; min-height: 26px; padding-top: 4px; padding-bottom: 4px; line-height: 1.25; white-space: normal; text-align: center; }
-.set-card { scroll-margin-top: 16px; transition: border-color var(--dur), box-shadow var(--dur-slow) var(--ease); }
+.set-card { scroll-margin-top: var(--set-toc-offset, 64px); transition: border-color var(--dur), box-shadow var(--dur-slow) var(--ease); }
 .set-card .card-title:focus { outline: none; }
 .set-card .card-title:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; border-radius: var(--r-xs); }
 .set-card.is-dirty { border-color: color-mix(in srgb, var(--accent) 45%, var(--border-1)); }
 .set-card.has-error { border-color: color-mix(in srgb, var(--err) 45%, var(--border-1)); }
+.set-section-fold > summary, .set-long-hint > summary { cursor: pointer; min-height: 28px; padding: 4px 8px; color: var(--text-2); border-radius: var(--r-xs); }
+.set-section-fold > summary:focus-visible, .set-long-hint > summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.set-section-fold > .card-bd { padding-top: 0; }
+.set-long-hint p { margin: 6px 0 0; }
+.set-provider-advanced { margin: 6px 0 12px; }
+.set-provider-advanced > summary { cursor: pointer; min-height: 28px; padding: 4px 8px; border-radius: var(--r-xs); }
+.set-provider-advanced > summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.set-provider-advanced[open] { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; }
+.set-provider-advanced > summary, .set-provider-advanced > .span-2, .set-provider-advanced > .set-dlg-prices, .set-provider-advanced > .tariff-editor { grid-column: 1 / -1; }
+.set-budget-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 0; font-size: var(--fs-sm); color: var(--text-2); }
+.pv-facts-fold > summary { cursor: pointer; min-height: 28px; padding: 4px 8px; border-radius: var(--r-xs); font-size: var(--fs-sm); color: var(--text-2); }
+.pv-facts-fold > summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .set-intro { margin: 0 0 12px; color: var(--text-2); font-size: var(--fs-sm); }
 .set-note { display: flex; align-items: flex-start; gap: 6px; margin: 2px 0 0; font-size: var(--fs-sm); color: var(--text-2); line-height: 1.5; overflow-wrap: anywhere; }
 .set-note .icon { margin-top: 3px; flex: none; color: var(--text-3); }
@@ -2542,7 +2587,7 @@ mark.hl { background: color-mix(in srgb, #f5c400 38%, transparent); color: inher
 /* role, provider, model, temperature, thinking, window: the minimums fit
    the settings column at 1440 px with the resource inspector open (about
    800 px); below the container query's width the rows wrap to two columns */
-.rl { --rl-cols: minmax(100px, 0.8fr) minmax(112px, 0.9fr) minmax(150px, 1.4fr) minmax(150px, 1.2fr) minmax(96px, 0.6fr) minmax(70px, 0.5fr); }
+.rl { --rl-cols: minmax(100px, 0.8fr) minmax(112px, 0.9fr) minmax(150px, 1.4fr); }
 .rl-head, .rl-row { display: grid; grid-template-columns: var(--rl-cols); column-gap: 14px; margin: 0 -16px; padding-left: 16px; padding-right: 16px; }
 .rl-head { padding-bottom: 6px; border-bottom: 1px solid var(--border-1); font-size: var(--fs-xs); font-weight: 600; color: var(--text-3); letter-spacing: 0.02em; }
 .rl-row { align-items: start; padding-top: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--border-1); transition: background-color var(--dur), box-shadow var(--dur); }
@@ -2550,6 +2595,14 @@ mark.hl { background: color-mix(in srgb, #f5c400 38%, transparent); color: inher
 .rl-row.is-dirty { box-shadow: inset 3px 0 0 var(--accent); }
 .rl-row:not(.is-dirty) .rl-name .set-dirty-dot { display: none; }
 .rl-row.is-error { background: linear-gradient(90deg, var(--err-soft), color-mix(in srgb, var(--err-soft) 30%, transparent)); box-shadow: inset 3px 0 0 var(--err); }
+.rl-advanced { grid-column: 1 / -1; min-width: 0; margin-top: 8px; }
+.rl-advanced > summary, .rl-help > summary, .rl-role-help > summary { cursor: pointer; min-height: 28px; padding: 3px 6px; border-radius: var(--r-xs); color: var(--text-2); font-size: var(--fs-sm); }
+.rl-advanced > summary:focus-visible, .rl-help > summary:focus-visible, .rl-role-help > summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.rl-role-help p { margin: 4px 0; font-size: var(--fs-xs); color: var(--text-3); }
+.rl-advanced-body { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(120px, 1fr) minmax(80px, .7fr); gap: 10px 16px; padding: 10px 6px 4px; }
+.rl-advanced-body .rl-cap { display: block; }
+.rl-advanced-body .rl-extra { grid-column: 1 / -1; }
+.rl-help p { margin: 4px 0; max-width: 55rem; }
 .rl-cell { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .rl-cell .select, .rl-cell .input { width: 100%; }
 .rl-cap { display: none; font-size: var(--fs-xs); color: var(--text-3); }
@@ -2598,6 +2651,9 @@ mark.hl { background: color-mix(in srgb, #f5c400 38%, transparent); color: inher
   .rl-cap { display: block; }
   .rl-win.is-empty { display: none; }
 }
+@container set-main (max-width: 420px) {
+  .rl-advanced-body { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
 /* T28 G3: in the two columns the temperature's slider (56px at least), its
    10px gap and the number box (68px) need 134px, and a column has less in
    a settings column under 316px (84px at a 360px window, 111 at 414): the
@@ -2640,7 +2696,7 @@ mark.hl { background: color-mix(in srgb, #f5c400 38%, transparent); color: inher
 /* interface language list (SPEC-v2 P14.7) */
 .set-lang-list { display: flex; flex-direction: column; gap: 2px; max-width: 560px; }
 .set-lang-opt {
-  display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 10px 4px 6px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-height: 32px; min-width: 0; padding: 4px 10px 4px 6px;
   border: 0; border-radius: var(--r-md); background: none; text-align: left; cursor: pointer;
   transition: background-color var(--dur);
 }
@@ -2649,6 +2705,9 @@ mark.hl { background: color-mix(in srgb, #f5c400 38%, transparent); color: inher
 .set-lang-mark { display: inline-grid; place-items: center; width: 16px; flex: none; color: var(--accent-text); }
 .set-lang-name { flex: none; font-weight: 500; }
 .set-lang-opt.is-current .set-lang-name { font-weight: 600; }
+/* SPEC-v2 P14.8.3: beside every option; on a narrow column the whole tag
+   moves under the name instead of being cut or broken inside a word */
+.set-lang-ai { margin-left: auto; flex: none; max-width: 100%; font-size: var(--fs-xs); color: var(--text-3); white-space: nowrap; }
 .set-lang-tag { flex: 1; min-width: 0; font-size: var(--fs-xs); color: var(--text-3); text-align: right; overflow-wrap: anywhere; }
 
 /* form rows (转写, 存储与其他) */
@@ -2658,6 +2717,10 @@ mark.hl { background: color-mix(in srgb, #f5c400 38%, transparent); color: inher
 .set-row-label { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .set-row-title { font-weight: 600; }
 .set-row-hint { font-size: var(--fs-xs); color: var(--text-3); line-height: 1.5; overflow-wrap: break-word; }
+.set-row-label:has(.set-row-hint) { display: contents; }
+.set-row-label:has(.set-row-hint) .set-row-title { grid-column: 1; grid-row: 1; }
+.set-row-label:has(.set-row-hint) .set-row-hint { grid-column: 1 / -1; grid-row: 2; }
+.set-row:has(.set-row-hint) > .set-row-ctl { grid-column: 1 / -1; grid-row: 3; }
 .set-row-ctl { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
 .set-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .set-w-xs { width: 84px; }
@@ -3915,6 +3978,11 @@ mark.hl { background: color-mix(in srgb, #f5c400 38%, transparent); color: inher
    error colour of the "cannot transcribe yet" notice */
 .asr-notice.dash-roles { border-color: color-mix(in srgb, var(--err) 45%, var(--border-1)); border-left-color: var(--err); background: var(--err-soft); }
 .asr-notice.dash-roles .asr-notice-icon { color: var(--err); }
+/* oai-step5: a subscription provider waits (its usage limit, a sign-in) */
+.dash-sub-slot[hidden] { display: none; }
+.asr-notice-title .dash-sub-name { margin-left: 8px; font-size: var(--fs-sm); font-weight: 500; color: var(--text-2); }
+.urow-k { margin-top: 4px; font-size: var(--fs-xs); color: var(--text-3); }
+.urow .pu-cells { margin-top: 8px; }
 .dev-results > summary { list-style: none; }
 .dev-results > summary::-webkit-details-marker { display: none; }
 .dev-results-chev { color: var(--text-3); transition: transform var(--dur) var(--ease); }

@@ -41,8 +41,9 @@ export async function replayReport(report) {
 export function compareReplay(report, detection) {
   const diffs = [];
   // The replay ran on redacted URLs already: map them through unchanged
-  // (only re-parsed, like the expected side), but shape names the same way.
-  const same = { url: normUrl, segment: (x) => x };
+  // (only re-parsed, like the expected side). Manifest identifiers and
+  // selector languages have already been redacted in the replay inputs.
+  const same = { url: normUrl, identifier: (x) => x, dashLanguage: (_, lang) => lang };
   const got = detection.tracks.map((t) => normalizeForCompare(redactTrack(same, t)));
   const want = report.expected.tracks.map(normalizeForCompare);
   const gotSummary = summarize(detection.tracks);

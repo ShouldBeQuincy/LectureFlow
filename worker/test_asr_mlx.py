@@ -6,8 +6,8 @@ The fake modules are injected into sys.modules (in-process tests) or written as 
 on PYTHONPATH (process tests), so these tests run on Windows without MLX (SPEC §14: no
 real model). The fake transcribe() answers from a script of segments on the lecture's
 timeline, locating the audio it gets inside the lecture (a chunk or a resumed run gets a
-piece of it). Tests marked `realmlx` use the real library and a real model on an Apple
-Silicon Mac (macOS CI); they are skipped unless selected with -m realmlx.
+piece of it). Tests marked `realmlx` require an Apple Silicon Mac, MLX and a local model.
+They are skipped by default and in CI. Select them locally with -m realmlx.
 """
 import importlib
 import inspect
@@ -903,7 +903,7 @@ def test_fake_matches_the_real_library_surface(fake_mlx):
 
 
 # ---------------------------------------------------------------------------
-# Real MLX (macOS CI on Apple Silicon): python -m pytest -m realmlx worker
+# Opt in on an Apple Silicon Mac with a local model: python -m pytest -m realmlx worker
 # ---------------------------------------------------------------------------
 
 def _realmlx_skip(request):

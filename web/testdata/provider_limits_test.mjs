@@ -314,7 +314,8 @@ assert.equal(L.rateLimitState({ ...below, rate_limits: { ...below.rate_limits, r
 
   // both
   const both = L.limitsBanner(below, () => {}).textContent;
-  assert.ok(both.includes('当前的并发（6）与每分钟次数（100）都明显偏低'), both);
+  assert.ok(both.includes('当前并发 6、每分钟 100 次，远低于 claude-opus-5-5 的实测上限（每分钟 4,000 次），翻译会变慢。'), both);
+  assert.ok(both.includes('建议：并发 23，每分钟 600 次。'), both);
 }
 // ---- only Anthropic's own API host over https (R38b N1, N2; the same
 // rule as llm.OfficialAnthropicHost) ----

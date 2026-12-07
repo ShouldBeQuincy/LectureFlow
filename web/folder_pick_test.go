@@ -26,7 +26,7 @@ func TestFolderPickGivenUpSources(t *testing.T) {
 	// once (it returns the grant, and the page asks for the folder again;
 	// security review SEC38 low-1); the storage step also when the check
 	// refuses the folder or fails
-	for name, want := range map[string]int{"settings_app.js": 2, "onboarding_storage.js": 4, "onboarding.js": 2} {
+	for name, want := range map[string]int{"settings_app.js": 2, "onboarding_storage.js": 4, "onboarding.js": 3} {
 		src := readWeb(t, name)
 		if !strings.Contains(src, "pickFolder()") {
 			t.Errorf("%s no longer shows the folder dialog: this test is out of date", name)

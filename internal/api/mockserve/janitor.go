@@ -426,7 +426,7 @@ func (s *store) startReview(c *api.Course, sc *sylCourse) {
 			}
 		})
 	}
-	q, run := sylTiming.reviewQueued, sylTiming.review
+	q, run := sylTiming.Load().reviewQueued, sylTiming.Load().review
 	step(q, func(c *api.Course, now time.Time) {
 		c.Stages = setStage(c.Stages, model.StageGlossaryReview, model.StatusRunning, 0.1, now)
 		s.refreshJanitor(c, sc)

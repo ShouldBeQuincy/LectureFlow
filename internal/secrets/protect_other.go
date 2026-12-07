@@ -5,6 +5,8 @@
 
 package secrets
 
+func userScopedKeyBlob([]byte) bool { return false }
+
 // osProtection: Go has no credential store here (the macOS Keychain is the
 // desktop shell's, through safeStorage; calling it from Go needs cgo). The
 // key file is a 0600 file.

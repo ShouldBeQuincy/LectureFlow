@@ -75,7 +75,7 @@ var (
 	configKeysNVIDIA = []string{"asr", "asr_devices", "data_dir", "ffmpeg", "general", "listen", "log_level", "nvidia_smi", "python", "worker_dir"}
 	// the asr settings in effect with the device table on such a computer
 	asrKeysNVIDIA = []string{"battery_aware", "device_mode", "language", "mem_reserve_mb", "multi_device", "vram_per_job_mb", "vram_reserve_mb"}
-	generalKeys   = []string{"daily_budget", "keep_original_media", "notifications"}
+	generalKeys   = []string{"daily_budget", "daily_budgets", "keep_original_media", "notifications"}
 )
 
 // The reference Windows machine (NVIDIA + Intel GPU and NPU, web mode):

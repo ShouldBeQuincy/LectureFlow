@@ -657,6 +657,7 @@ const MOVING = { ...DD, kind: 'move', state: 'copying', path: PICK, total_bytes:
     'PUT /api/onboarding': (b) => ({ status: 200, body: (saved = b) }),
     'GET /api/app': { mode: 'desktop', version: '3.2.0', platform: 'windows', data_dir: DD.data_dir },
     'GET /api/app/data-dir': DD,
+    'POST /api/app/import-preview': { destinations: { providers: [], remote_hosts: [] }, review: 'test-review' },
     'POST /api/app/import': () => refuse || { status: 202, body: { kind: 'import', state: 'copying', path: PICK, copied_bytes: 0, total_bytes: 10 } },
     'GET /api/app/import': { kind: 'import', state: 'copying', path: PICK, copied_bytes: 1, total_bytes: 10 },
   };
@@ -719,7 +720,7 @@ const MOVING = { ...DD, kind: 'move', state: 'copying', path: PICK, total_bytes:
   await answer(t('onboarding.import.confirm_ok'));
   assert.deepEqual(
     sent('POST', '/api/app/import').map((c) => c.body),
-    [{ path: PICK }],
+    [{ path: PICK, review: 'test-review' }],
     'import, confirmed: the import starts',
   );
   assert.deepEqual(givenUp(), [], 'import, confirmed: the pick is used, not given up');

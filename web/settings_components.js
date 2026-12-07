@@ -332,6 +332,7 @@ export function createComponentsSection(ui) {
 
   let sourcesBtn = null;
   let sourcesMsg = null;
+  let sourcesDirtyTag = null;
 
   function sourcesValue() {
     return picker ? picker.value() : null;
@@ -349,6 +350,7 @@ export function createComponentsSection(ui) {
     const v = sourcesValue();
     sourcesBtn.disabled = savingSources || !v || !sourcesDirty();
     sourcesBtn.hidden = !sourcesDirty();
+    if (sourcesDirtyTag) sourcesDirtyTag.hidden = !sourcesDirty();
     if (sourcesMsg) {
       sourcesMsg.hidden = !!v;
     }
@@ -492,10 +494,19 @@ export function createComponentsSection(ui) {
     const implied = new Set(plan ? (plan.ids || []).filter((id) => !selected.has(id)) : []);
     const offer = rest.some((c) => c.state === 'available');
     const space = planSpaceText(plan);
+    const forceOpen = selected.size > 0 || comps().some((c) => !!c.update_version) || !!space;
+    let savedOpen = false;
+    try { savedOpen = localStorage.getItem('settings.fold.components.add') === '1'; } catch { /* default closed */ }
     return h(
       'div',
       { class: 'comp-sec' },
-      h('h3', { class: 'comp-sec-title' }, t('settings.comp.add_title')),
+      h('details', { class: 'set-section-fold', open: forceOpen || savedOpen || undefined, dataset: { fold: 'components.add' }, ontoggle: (e) => {
+        if (!e.target.isConnected) return;
+        if (e.target.dataset.navigationOpen === '1') { delete e.target.dataset.navigationOpen; return; }
+        if (forceOpen && !e.target.open) { e.target.open = true; return; }
+        if (!forceOpen) try { localStorage.setItem('settings.fold.components.add', e.target.open ? '1' : '0'); } catch { /* default closed */ }
+      } },
+      h('summary', { class: 'comp-sec-title' }, t('settings.comp.add_title'), ' · ', rest.length),
       !rest.length || !offer
         ? note('circle-check', t('settings.comp.all_installed'))
         : [
@@ -515,7 +526,7 @@ export function createComponentsSection(ui) {
               }),
             ),
             space ? note('triangle-alert', space, 'is-warn') : null,
-          ],
+          ]),
     );
   }
 
@@ -539,13 +550,19 @@ export function createComponentsSection(ui) {
   function sourcesRow() {
     if (!sources || !picker) return null;
     sourcesBtn = btn(savingSources ? t('settings.saving') : t('settings.comp.sources_save'), { size: 'sm', kind: 'primary', onclick: saveSources, fkey: 'comp:sources:save' });
+    sourcesDirtyTag = h('span', { class: 'chip chip-warn' }, t('settings.unsaved'));
     sourcesMsg = note('triangle-alert', t('settings.comp.sources_invalid'), 'is-warn');
     syncSourcesButton();
     return ui.formRow(
       t('settings.comp.sources_label'),
-      h('div', { class: 'comp-sources' }, picker.el, h('div', { class: 'comp-sources-foot' }, sourcesBtn)),
-      t('settings.comp.sources_hint'),
-      [sourcesMsg, note('info', t('settings.comp.sources_current', { sources: sourcesText(sources) })), note('shield-check', t('settings.comp.sources_fallback'))],
+      h('div', { class: 'comp-sources' }, picker.el, h('div', { class: 'comp-sources-foot' }, sourcesDirtyTag, sourcesBtn)),
+      null,
+      [sourcesMsg, h('details', { class: 'set-long-hint', onkeydown: (e) => {
+        if (e.key !== 'Escape' || !e.currentTarget?.open) return;
+        e.currentTarget.open = false;
+        e.currentTarget.querySelector('summary')?.focus();
+        e.stopPropagation();
+      } }, h('summary', null, t('settings.comp.sources_fallback_summary')), h('p', null, t('settings.comp.sources_hint')), h('p', null, t('settings.comp.sources_fallback')))],
     );
   }
 

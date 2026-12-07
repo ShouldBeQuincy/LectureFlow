@@ -18,6 +18,7 @@ import { icon } from './icons.js';
 import { t, has } from './i18n.js';
 import * as U from './util.js';
 import { obApi, desktop, openExternal } from './onboarding_api.js';
+import { safePresetModel } from './safe_preset_model.js';
 
 const FREE = '$free';
 
@@ -152,7 +153,10 @@ export function providersStep(env) {
     if (!tier || tier.transcribe_only) return null;
     const roles = Object.entries(tier.roles || {}).map(([role, r]) => {
       const pp = presetByID(resolve(r.provider));
-      return { role, preset: pp, provider: pp && ready(pp) ? existing(pp) : null, model: r.model || (pp && pp.default_model) || '' };
+      const provider = pp && ready(pp) ? existing(pp) : null;
+      const proposed = r.model || (pp && pp.default_model) || '';
+      const safe = safePresetModel(provider, proposed);
+      return { role, preset: pp, provider, model: safe };
     });
     const night = tier.night_processing ? tierProviders(tier).filter((pp) => pp.free && ready(pp)).map(existing) : [];
     return { tier, name: text(tier.name_key) || tier.id, roles, night, nightTariff: nightTariff(), nightFrom: NIGHT_TO, nightTo: NIGHT_FROM };
@@ -265,7 +269,10 @@ export function providersStep(env) {
       const p = pp && ready(pp) ? existing(pp) : null;
       if (!p) continue;
       try {
-        await obApi.setRole(role, p.id, r.model || pp.default_model);
+        const proposed = r.model || pp.default_model;
+        const safe = safePresetModel(p, proposed);
+        if (!safe) continue;
+        await obApi.setRole(role, p.id, safe);
       } catch {
         failed = true; // shown by the error handler
         break;

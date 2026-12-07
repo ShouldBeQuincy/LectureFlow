@@ -21,9 +21,10 @@ func deviceIDs(vs []api.ASRDeviceView) map[string]bool {
 // ob_staged: the back ends are installed one after the other and the
 // device list follows them.
 func TestMockStagedInstallDevices(t *testing.T) {
-	d, p := obInstallDuration, obPhase
-	obInstallDuration, obPhase = 1200*time.Millisecond, 50*time.Millisecond
-	t.Cleanup(func() { obInstallDuration, obPhase = d, p })
+	d, p := obInstallDuration.Load(), obPhase.Load()
+	obInstallDuration.Store(1200 * time.Millisecond)
+	obPhase.Store(50 * time.Millisecond)
+	t.Cleanup(func() { obInstallDuration.Store(d); obPhase.Store(p) })
 	srv := testServer(t)
 
 	var vs []api.ASRDeviceView

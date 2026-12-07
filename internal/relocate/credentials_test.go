@@ -34,6 +34,81 @@ func insertProvider(t *testing.T, d *sql.DB, id, key string) {
 	}
 }
 
+func TestImportDropsPlainAndUnreadableWithoutSystemKey(t *testing.T) {
+	secrets.ResetForTest()
+	t.Cleanup(secrets.ResetForTest)
+	e := newImportEnv(t)
+	d, err := db.OpenDB(filepath.Join(e.src, DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertProvider(t, d, "plain", relocKeyA)
+	insertProvider(t, d, "foreign", secrets.PrefixV2+"Zm9yZWlnbg")
+	if _, err = d.Exec(`INSERT INTO kv(key,value) VALUES('colab.credential',?)`, `{"refresh_token":"test-only"}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = d.Exec(`INSERT INTO kv(key,value) VALUES('remote.ssh.key.test',?)`, "test-only-private-key"); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	if err := StageImport(context.Background(), ImportOptions{Src: e.src, DataDir: e.cur}); err != nil {
+		t.Fatal(err)
+	}
+	stage := filepath.Join(e.cur, StagingDir, DBName)
+	var pause string
+	pauseDB, err := db.OpenDB(stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pauseDB.QueryRow(`SELECT value FROM kv WHERE key=?`, KVImportDispatchPaused).Scan(&pause); err != nil || pause != "1" {
+		t.Fatalf("pause: %q %v", pause, err)
+	}
+	pauseDB.Close()
+	for _, id := range []string{"plain", "foreign"} {
+		if got := providerKey(t, stage, id); got != reenterCredential {
+			t.Errorf("%s retained credential: %q", id, got)
+		}
+	}
+	s, err := db.OpenDB(stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, key := range []string{"colab.credential", "remote.ssh.key.test"} {
+		var v string
+		if err := s.QueryRow(`SELECT value FROM kv WHERE key=?`, key).Scan(&v); err != nil || v != reenterCredential {
+			t.Errorf("%s: %q %v", key, v, err)
+		}
+	}
+}
+
+func TestImportKeepsLocallyOpenableSealedKey(t *testing.T) {
+	secrets.ResetForTest()
+	t.Cleanup(secrets.ResetForTest)
+	if err := secrets.SetKey(bytes.Repeat([]byte{7}, 32)); err != nil {
+		t.Fatal(err)
+	}
+	e := newImportEnv(t)
+	sealed, err := secrets.SealFor(db.SealPurposeProviderKey, db.ProviderKeyBinding("local", "https://llm.example.org"), []byte(relocKeyA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.OpenDB(filepath.Join(e.src, DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertProvider(t, d, "local", sealed)
+	d.Close()
+	if err := StageImport(context.Background(), ImportOptions{Src: e.src, DataDir: e.cur}); err != nil {
+		t.Fatal(err)
+	}
+	got := providerKey(t, filepath.Join(e.cur, StagingDir, DBName), "local")
+	plain, _, err := secrets.OpenAnyFor(db.SealPurposeProviderKey, db.ProviderKeyBinding("local", "https://llm.example.org"), got)
+	if err != nil || string(plain) != relocKeyA {
+		t.Fatalf("local key not preserved: %v", err)
+	}
+}
+
 func providerKey(t *testing.T, path, id string) string {
 	t.Helper()
 	d, err := openDB(path, true)
@@ -138,10 +213,9 @@ func TestMoveCarriesDataKey(t *testing.T) {
 }
 
 // An import seals the imported credentials with this installation's key:
-// plain ones (an older install), and ones sealed with the imported
-// directory's key when that key opens here, in 3.2.0's unbound format or
-// bound (sec3 L3); every value it writes is bound to its row. Ones no key
-// opens are kept as they are ("需要重新输入").
+// Plain values are discarded. Sealed values from a system-protected source
+// key (or the current installation's identical key) are retained in both
+// 3.2.0's unbound and the later bound format; all others need re-entry.
 func TestStageImportResealsCredentials(t *testing.T) {
 	ctx := context.Background()
 	t.Cleanup(secrets.ResetForTest)
@@ -192,7 +266,7 @@ func TestStageImportResealsCredentials(t *testing.T) {
 			}
 			staged := filepath.Join(e.cur, StagingDir, DBName)
 			got := providerKey(t, staged, "p1")
-			if !tc.srcKey || tc.keepKey {
+			if tc.srcKey && tc.keepKey {
 				if b, cur, err := secrets.OpenAnyFor(db.SealPurposeProviderKey, db.ProviderKeyBinding("p1", base), got); err != nil || !cur || string(b) != relocKeyA {
 					t.Fatalf("staged key not sealed (bound) with this installation's key: %v %v", cur, err)
 				}
@@ -201,8 +275,8 @@ func TestStageImportResealsCredentials(t *testing.T) {
 						t.Errorf("the plain key is in the staged %s", filepath.Base(staged+sfx))
 					}
 				}
-			} else if got != stored {
-				t.Fatalf("an unreadable key was changed: %q", got)
+			} else if got == stored || got == "" || got == relocKeyA {
+				t.Fatalf("untrusted key was not replaced by a re-entry marker")
 			}
 			if err := ApplyStaged(ctx, e.cur); err != nil {
 				t.Fatal(err)
@@ -217,7 +291,7 @@ func TestStageImportResealsCredentials(t *testing.T) {
 				t.Fatal(err)
 			}
 			v, ok, _ := st.GetKV(ctx, colab.KVCredential)
-			if !tc.srcKey || tc.keepKey {
+			if tc.srcKey && tc.keepKey {
 				if p.APIKey != relocKeyA || !ok || v != cred {
 					t.Fatalf("imported credentials: %q %v %q", p.APIKey, ok, v)
 				}
@@ -226,6 +300,9 @@ func TestStageImportResealsCredentials(t *testing.T) {
 				if p.APIKey != "" || ok || err != nil || strings.Join(ids, ",") != "p1" || strings.Join(kv, ",") != colab.KVCredential {
 					t.Fatalf("unreadable import: %q %v %v %v %v", p.APIKey, ok, ids, kv, err)
 				}
+			}
+			if paused, ok, _ := st.GetKV(ctx, "import.dispatch_paused"); !ok || paused != "1" {
+				t.Fatalf("import did not persist dispatch pause: %q %v", paused, ok)
 			}
 			if o, _, _ := st.GetKV(ctx, model.KVOnboardingState); !strings.Contains(o, "welcome") {
 				t.Errorf("onboarding not carried: %q", o)
@@ -320,5 +397,191 @@ func TestScrubOldDataDirScrubsBackups(t *testing.T) {
 	}
 	if got := rawHolds(t, bak2, relocKeyA); len(got) > 0 {
 		t.Errorf("the second backup still holds %v", got)
+	}
+}
+
+func TestReviewC01SameInstallationPlainKeyKeepsCredentials(t *testing.T) {
+	secrets.ResetForTest()
+	t.Cleanup(secrets.ResetForTest)
+	e := newImportEnv(t)
+	key := bytes.Repeat([]byte{0x27}, secrets.KeySize)
+	if err := secrets.SetKey(key); err != nil {
+		t.Fatal(err)
+	}
+	writePlainKeyFile(t, e.src, key)
+	const base = "https://llm.example.org"
+	sealed, err := secrets.SealFor(db.SealPurposeProviderKey, db.ProviderKeyBinding("same", base), []byte(relocKeyA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.OpenDB(filepath.Join(e.src, DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertProvider(t, d, "same", sealed)
+	d.Close()
+	if err := StageImport(context.Background(), ImportOptions{Src: e.src, DataDir: e.cur}); err != nil {
+		t.Fatal(err)
+	}
+	got := providerKey(t, filepath.Join(e.cur, StagingDir, DBName), "same")
+	plain, _, err := secrets.OpenAnyFor(db.SealPurposeProviderKey, db.ProviderKeyBinding("same", base), got)
+	if err != nil || string(plain) != relocKeyA {
+		t.Fatalf("same installation credential lost: %v", err)
+	}
+}
+
+func TestReviewC01NestedSealsMatchReaderDepth(t *testing.T) {
+	secrets.ResetForTest()
+	t.Cleanup(secrets.ResetForTest)
+	if err := secrets.SetKey(bytes.Repeat([]byte{0x35}, secrets.KeySize)); err != nil {
+		t.Fatal(err)
+	}
+	e := newImportEnv(t)
+	const base = "https://llm.example.org"
+	bind := db.ProviderKeyBinding("deep", base)
+	inner, err := secrets.SealFor(db.SealPurposeProviderKey, bind, []byte(relocKeyA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := secrets.SealFor(db.SealPurposeProviderKey, bind, []byte(inner))
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := secrets.SealFor(db.SealPurposeProviderKey, bind, []byte(second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.OpenDB(filepath.Join(e.src, DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertProvider(t, d, "deep", third)
+	d.Close()
+	if err := StageImport(context.Background(), ImportOptions{Src: e.src, DataDir: e.cur}); err != nil {
+		t.Fatal(err)
+	}
+	if got := providerKey(t, filepath.Join(e.cur, StagingDir, DBName), "deep"); got != reenterCredential {
+		t.Fatalf("three layers retained although the reader only opens two: %q", got)
+	}
+}
+
+func TestImportTwoNestedSealsRemainUsable(t *testing.T) {
+	secrets.ResetForTest()
+	t.Cleanup(secrets.ResetForTest)
+	if err := secrets.SetKey(bytes.Repeat([]byte{0x39}, secrets.KeySize)); err != nil {
+		t.Fatal(err)
+	}
+	e := newImportEnv(t)
+	bind := db.ProviderKeyBinding("two", "https://llm.example.org")
+	inner, err := secrets.SealFor(db.SealPurposeProviderKey, bind, []byte(relocKeyA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	outer, err := secrets.SealFor(db.SealPurposeProviderKey, bind, []byte(inner))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.OpenDB(filepath.Join(e.src, DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertProvider(t, d, "two", outer)
+	d.Close()
+	if err := StageImport(context.Background(), ImportOptions{Src: e.src, DataDir: e.cur}); err != nil {
+		t.Fatal(err)
+	}
+	got := providerKey(t, filepath.Join(e.cur, StagingDir, DBName), "two")
+	if got == reenterCredential {
+		t.Fatal("two valid layers were discarded")
+	}
+	first, _, err := secrets.OpenAnyFor(db.SealPurposeProviderKey, bind, got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if secrets.IsSealed(string(first)) {
+		second, _, err := secrets.OpenAnyFor(db.SealPurposeProviderKey, bind, string(first))
+		if err != nil {
+			t.Fatal(err)
+		}
+		first = second
+	}
+	if string(first) != relocKeyA {
+		t.Fatalf("two-layer value changed: %q", first)
+	}
+}
+
+func TestImportPreviewPredictsCredentialDisposition(t *testing.T) {
+	secrets.ResetForTest()
+	t.Cleanup(secrets.ResetForTest)
+	e := newImportEnv(t)
+	local := bytes.Repeat([]byte{0x31}, secrets.KeySize)
+	foreign := bytes.Repeat([]byte{0x41}, secrets.KeySize)
+	if err := secrets.SetKey(local); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := secrets.SealFor(db.SealPurposeProviderKey, db.ProviderKeyBinding("kept", "https://llm.example.org"), []byte(relocKeyA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := secrets.SetKey(foreign); err != nil {
+		t.Fatal(err)
+	}
+	lost, err := secrets.SealFor(db.SealPurposeProviderKey, db.ProviderKeyBinding("lost", "https://llm.example.org"), []byte(relocKeyB))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ssh, err := secrets.SealFor(db.SealPurposeKV, "remote.ssh.key.srv", []byte("test-only-private-key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := secrets.SetKey(local); err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.OpenDB(filepath.Join(e.src, DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertProvider(t, d, "kept", kept)
+	insertProvider(t, d, "lost", lost)
+	insertProvider(t, d, "plain", relocKeyA)
+	if _, err := d.Exec(`INSERT INTO kv(key,value) VALUES('colab.credential','test-only-authorization'),('remote.ssh.key.srv',?)`, ssh); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO remote_server(id,name,host,port,username,key_ref,public_key,created_at,updated_at) VALUES('srv','Srv','ssh.example.invalid',22,'u','remote.ssh.key.srv','','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	info, err := CheckImportSource(context.Background(), e.src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, p := range info.Destinations.Providers {
+		got[p.Name[2:]] = p.Credential
+	}
+	// insertProvider uses the display name "P <id>".
+	for name, want := range map[string]string{"kept": "retained", "lost": "discarded", "plain": "discarded"} {
+		if got[name] != want {
+			t.Errorf("%s: preview says %q, want %q", name, got[name], want)
+		}
+	}
+	if info.Destinations.ColabCredential != "discarded" {
+		t.Errorf("Colab: %q", info.Destinations.ColabCredential)
+	}
+	if len(info.Destinations.RemoteCredentials) != 1 || info.Destinations.RemoteCredentials[0].Credential != "discarded" {
+		t.Errorf("SSH: %+v", info.Destinations.RemoteCredentials)
+	}
+	if err := StageImport(context.Background(), ImportOptions{Src: e.src, DataDir: e.cur, Reviewed: &info.Destinations}); err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(e.cur, StagingDir, DBName)
+	if got := providerKey(t, staged, "lost"); got != reenterCredential {
+		t.Errorf("lost key imported: %q", got)
+	}
+	if got := providerKey(t, staged, "plain"); got != reenterCredential {
+		t.Errorf("plain key imported: %q", got)
+	}
+	if got := providerKey(t, staged, "kept"); got == reenterCredential {
+		t.Error("kept key discarded")
 	}
 }

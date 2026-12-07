@@ -1,0 +1,318 @@
+{
+ "_source": "依据 2026-11-23 对真实服务的观察构造，非真实录制：暂时没有加速器时 Colab 不回 412，POST /tun/m/assign 被挂起约 30 秒（实测 30.3–30.6 秒）后由 Google 前端回通用的 HTTP 503（HTML 页面，无 Retry-After）。LectureFlow 把这种“长轮询式”拒绝视为 Colab 一直在找机器：3 秒后再问，指数退避重置；第三次分到运行时。held_sec 让回放把测试的假时钟拨快，代替真实等待。请求格式依据上游 google-colab-cli 0.7.5 的 colab_cli/client.py Client.assign。",
+ "upstream": {
+  "package": "google-colab-cli",
+  "version": "0.7.5",
+  "files": [
+   "colab_cli/client.py#Client.assign",
+   "colab_cli/client.py#Client._post_assignment"
+  ]
+ },
+ "recorded": false,
+ "steps": [
+  {
+   "name": "refresh the access token",
+   "request": {
+    "method": "POST",
+    "host": "oauth",
+    "path": "/token",
+    "headers": {
+     "Content-Type": "application/x-www-form-urlencoded"
+    },
+    "form": {
+     "grant_type": "refresh_token",
+     "client_id": "replay-client.apps.googleusercontent.com",
+     "client_secret": "replay-client-secret-abcdef",
+     "refresh_token": "1//replay-refresh-token-0123456789",
+     "scope": "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/colaboratory"
+    }
+   },
+   "response": {
+    "status": 200,
+    "json": {
+     "access_token": "ya29.replay-access-token-1",
+     "expires_in": 3599,
+     "scope": "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/colaboratory",
+     "token_type": "Bearer"
+    }
+   }
+  },
+  {
+   "name": "assign try 1: GET",
+   "request": {
+    "method": "GET",
+    "host": "colab",
+    "path": "/tun/m/assign",
+    "query": {
+     "authuser": "0",
+     "nbh": "{{any}}",
+     "variant": "GPU",
+     "accelerator": "T4"
+    },
+    "headers": {
+     "Authorization": "Bearer ya29.replay-access-token-1",
+     "X-Colab-Client-Agent": "lectureflow",
+     "Accept": "application/json"
+    }
+   },
+   "response": {
+    "status": 200,
+    "xssi": true,
+    "json": {
+     "acc": "T4",
+     "nbh": "the_notebook_hash",
+     "p": false,
+     "token": "xsrf-assign-replay-1",
+     "variant": "GPU"
+    }
+   }
+  },
+  {
+   "name": "assign try 1: POST held 30 s, then 503",
+   "request": {
+    "method": "POST",
+    "host": "colab",
+    "path": "/tun/m/assign",
+    "query": {
+     "authuser": "0",
+     "nbh": "{{any}}",
+     "variant": "GPU",
+     "accelerator": "T4"
+    },
+    "headers": {
+     "Authorization": "Bearer ya29.replay-access-token-1",
+     "X-Colab-Client-Agent": "lectureflow",
+     "Accept": "application/json",
+     "X-Goog-Colab-Token": "xsrf-assign-replay-1"
+    }
+   },
+   "response": {
+    "status": 503,
+    "headers": {
+     "Content-Type": "text/html; charset=UTF-8"
+    },
+    "body": "<!DOCTYPE html><html><head><title>Error 503 (Service Unavailable)</title></head><body><p>503. That's an error.</p></body></html>",
+    "held_sec": 30.5
+   }
+  },
+  {
+   "name": "assign try 2: GET",
+   "request": {
+    "method": "GET",
+    "host": "colab",
+    "path": "/tun/m/assign",
+    "query": {
+     "authuser": "0",
+     "nbh": "{{any}}",
+     "variant": "GPU",
+     "accelerator": "T4"
+    },
+    "headers": {
+     "Authorization": "Bearer ya29.replay-access-token-1",
+     "X-Colab-Client-Agent": "lectureflow",
+     "Accept": "application/json"
+    }
+   },
+   "response": {
+    "status": 200,
+    "xssi": true,
+    "json": {
+     "acc": "T4",
+     "nbh": "the_notebook_hash",
+     "p": false,
+     "token": "xsrf-assign-replay-1",
+     "variant": "GPU"
+    }
+   }
+  },
+  {
+   "name": "assign try 2: POST held 30 s, then 503",
+   "request": {
+    "method": "POST",
+    "host": "colab",
+    "path": "/tun/m/assign",
+    "query": {
+     "authuser": "0",
+     "nbh": "{{any}}",
+     "variant": "GPU",
+     "accelerator": "T4"
+    },
+    "headers": {
+     "Authorization": "Bearer ya29.replay-access-token-1",
+     "X-Colab-Client-Agent": "lectureflow",
+     "Accept": "application/json",
+     "X-Goog-Colab-Token": "xsrf-assign-replay-1"
+    }
+   },
+   "response": {
+    "status": 503,
+    "headers": {
+     "Content-Type": "text/html; charset=UTF-8"
+    },
+    "body": "<!DOCTYPE html><html><head><title>Error 503 (Service Unavailable)</title></head><body><p>503. That's an error.</p></body></html>",
+    "held_sec": 30.5
+   }
+  },
+  {
+   "name": "assign try 3: GET",
+   "request": {
+    "method": "GET",
+    "host": "colab",
+    "path": "/tun/m/assign",
+    "query": {
+     "authuser": "0",
+     "nbh": "{{any}}",
+     "variant": "GPU",
+     "accelerator": "T4"
+    },
+    "headers": {
+     "Authorization": "Bearer ya29.replay-access-token-1",
+     "X-Colab-Client-Agent": "lectureflow",
+     "Accept": "application/json"
+    }
+   },
+   "response": {
+    "status": 200,
+    "xssi": true,
+    "json": {
+     "acc": "T4",
+     "nbh": "the_notebook_hash",
+     "p": false,
+     "token": "xsrf-assign-replay-1",
+     "variant": "GPU"
+    }
+   }
+  },
+  {
+   "name": "assign try 3: POST (assigned)",
+   "request": {
+    "method": "POST",
+    "host": "colab",
+    "path": "/tun/m/assign",
+    "query": {
+     "authuser": "0",
+     "nbh": "{{any}}",
+     "variant": "GPU",
+     "accelerator": "T4"
+    },
+    "headers": {
+     "Authorization": "Bearer ya29.replay-access-token-1",
+     "X-Colab-Client-Agent": "lectureflow",
+     "Accept": "application/json",
+     "X-Goog-Colab-Token": "xsrf-assign-replay-1"
+    }
+   },
+   "response": {
+    "status": 200,
+    "xssi": true,
+    "json": {
+     "accelerator": "T4",
+     "endpoint": "gpu-t4-s-replay1",
+     "runtimeProxyInfo": {
+      "token": "proxy-token-replay-1",
+      "tokenExpiresInSeconds": 3600,
+      "url": "{{runtime_url}}"
+     },
+     "variant": 1
+    }
+   }
+  },
+  {
+   "name": "boot: runtime ready",
+   "request": {
+    "method": "GET",
+    "host": "runtime",
+    "path": "/api/kernels",
+    "headers": {
+     "Authorization": "Bearer proxy-token-replay-1",
+     "X-Colab-Runtime-Proxy-Token": "proxy-token-replay-1",
+     "X-Colab-Client-Agent": "lectureflow"
+    }
+   },
+   "response": {
+    "status": 200,
+    "json": []
+   }
+  },
+  {
+   "name": "release: GET /tun/m/assignments",
+   "request": {
+    "method": "GET",
+    "host": "colab",
+    "path": "/tun/m/assignments",
+    "query": {
+     "authuser": "0"
+    },
+    "headers": {
+     "Authorization": "Bearer ya29.replay-access-token-1",
+     "X-Colab-Client-Agent": "lectureflow",
+     "Accept": "application/json"
+    }
+   },
+   "response": {
+    "status": 200,
+    "xssi": true,
+    "json": {
+     "assignments": [
+      {
+       "accelerator": "T4",
+       "endpoint": "gpu-t4-s-replay1",
+       "variant": 1,
+       "machineShape": 0,
+       "runtimeProxyInfo": {
+        "token": "proxy-token-replay-1",
+        "tokenExpiresInSeconds": 3600,
+        "url": "{{runtime_url}}"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "release: unassign GET (XSRF token)",
+   "request": {
+    "method": "GET",
+    "host": "colab",
+    "path": "/tun/m/unassign/gpu-t4-s-replay1",
+    "query": {
+     "authuser": "0"
+    },
+    "headers": {
+     "Authorization": "Bearer ya29.replay-access-token-1",
+     "X-Colab-Client-Agent": "lectureflow",
+     "Accept": "application/json"
+    }
+   },
+   "response": {
+    "status": 200,
+    "xssi": true,
+    "json": {
+     "token": "xsrf-unassign-replay-1"
+    }
+   }
+  },
+  {
+   "name": "release: unassign POST",
+   "request": {
+    "method": "POST",
+    "host": "colab",
+    "path": "/tun/m/unassign/gpu-t4-s-replay1",
+    "query": {
+     "authuser": "0"
+    },
+    "headers": {
+     "Authorization": "Bearer ya29.replay-access-token-1",
+     "X-Colab-Client-Agent": "lectureflow",
+     "Accept": "application/json",
+     "X-Goog-Colab-Token": "xsrf-unassign-replay-1"
+    }
+   },
+   "response": {
+    "status": 200,
+    "xssi": true,
+    "json": {}
+   }
+  }
+ ]
+}

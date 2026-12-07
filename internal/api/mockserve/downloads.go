@@ -52,6 +52,7 @@ import (
 	"sort"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"lectureflow/internal/api"
@@ -62,13 +63,16 @@ import (
 const dlScenario = "downloads"
 
 // The mock's timing (tests shorten it).
-var (
-	dlTickEvery  = time.Second             // SSE progress events
-	dlMergeDur   = 4 * time.Second         // merging of the finishing task
-	dlImportDur  = 3 * time.Second         // creating its lecture
-	dlStartDelay = 1500 * time.Millisecond // a retried task waits in the queue
-	dlRetryRate  = 5e6                     // bytes per second of a retried task
-)
+type downloadTiming struct {
+	tickEvery, mergeDur, importDur, startDelay time.Duration
+	retryRate                                  float64
+}
+
+var dlTiming atomic.Pointer[downloadTiming]
+
+func init() {
+	dlTiming.Store(&downloadTiming{time.Second, 4 * time.Second, 3 * time.Second, 1500 * time.Millisecond, 5e6})
+}
 
 // Limits of the settings (internal/fetch).
 const (
@@ -262,12 +266,12 @@ func (st *dlState) advance(s *store, now time.Time) []int64 {
 					t.BytesDone = min(limit, t.BytesDone+int64(t.rate*now.Sub(t.last).Seconds()))
 				}
 				if t.finishes && t.BytesDone >= t.BytesTotal {
-					t.State, t.phaseEnd = "merging", now.Add(dlMergeDur)
+					t.State, t.phaseEnd = "merging", now.Add(dlTiming.Load().mergeDur)
 				}
 			}
 		case "merging":
 			if !t.phaseEnd.IsZero() && !now.Before(t.phaseEnd) {
-				t.State, t.phaseEnd = "importing", now.Add(dlImportDur)
+				t.State, t.phaseEnd = "importing", now.Add(dlTiming.Load().importDur)
 			}
 		case "importing":
 			if !t.phaseEnd.IsZero() && !now.Before(t.phaseEnd) {
@@ -318,7 +322,7 @@ func (m *mock) dlTick(s *store, st *dlState) {
 	}
 	st.ticking = true
 	go func() {
-		tk := time.NewTicker(dlTickEvery)
+		tk := time.NewTicker(dlTiming.Load().tickEvery)
 		defer tk.Stop()
 		for range tk.C {
 			s.mu.Lock()
@@ -425,8 +429,8 @@ func (m *mock) dlRetry(w http.ResponseWriter, r *http.Request, s *store) {
 	st.seq++
 	t.seq = st.seq
 	t.State, t.Error = "queued", nil
-	t.startAt, t.last = now.Add(dlStartDelay), now
-	t.rate, t.finishes = dlRetryRate, true
+	t.startAt, t.last = now.Add(dlTiming.Load().startDelay), now
+	t.rate, t.finishes = dlTiming.Load().retryRate, true
 	if t.BytesTotal <= 0 {
 		t.BytesTotal = 500_000_000
 	}

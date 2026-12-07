@@ -18,6 +18,20 @@ import (
 	"lectureflow/internal/model"
 )
 
+// A connection test with no role-specific model cannot silently choose a
+// cyber-specialty entry from the catalog, even if its id looks ordinary.
+func TestConnectionDefaultSkipsCyberSpecialty(t *testing.T) {
+	st := &store{}
+	p := api.ProviderView{Models: []string{"special", "ordinary"}, Catalog: []model.CatalogModel{{ID: "special", ModelSpecialty: "cyber"}}}
+	if got := st.testModel(p); got != "ordinary" {
+		t.Fatalf("connection default %q, want ordinary", got)
+	}
+	p.Models = []string{"special"}
+	if got := st.testModel(p); got != "" {
+		t.Fatalf("only cyber-specialty models must require a manual choice, got %q", got)
+	}
+}
+
 // pidDeepSeek, pidAnthropic and pidOpenRouter are the fixture providers (fixtures_test.go).
 const (
 	// fakeKey is a made-up key: it must never appear in a response (A5.2).
@@ -26,9 +40,9 @@ const (
 
 func noLatency(t *testing.T) {
 	t.Helper()
-	old := settingsLatency
-	settingsLatency = 0
-	t.Cleanup(func() { settingsLatency = old })
+	old := settingsLatency.Load()
+	settingsLatency.Store(0)
+	t.Cleanup(func() { settingsLatency.Store(old) })
 }
 
 // rawCall sends a JSON request and returns the status and raw body.

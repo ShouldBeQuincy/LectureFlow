@@ -27,28 +27,64 @@ import (
 // AddUsage implements StatsSink: tokens of one LLM response, Requests+1,
 // and the estimated cost of that response when a price is configured.
 func (r *run) AddUsage(promptTokens, completionTokens, cacheHitTokens int64) {
-	d := model.JobStats{PromptTokens: promptTokens, CompletionTokens: completionTokens, CacheHitTokens: cacheHitTokens}
-	cost, priced := 0.0, false
+	var estimate model.RequestEstimate
 	if r.cfgCost != nil {
-		cost, priced = r.cfgCost(d)
+		estimate = r.cfgCost(model.JobStats{PromptTokens: promptTokens, CompletionTokens: completionTokens, CacheHitTokens: cacheHitTokens})
 	}
-	r.addUsage(promptTokens, completionTokens, cacheHitTokens, cost, priced)
+	r.addEstimate(promptTokens, completionTokens, cacheHitTokens, estimate)
 }
 
-// addUsage adds one response's tokens, Requests+1 and, when priced, its cost.
-func (r *run) addUsage(promptTokens, completionTokens, cacheHitTokens int64, cost float64, priced bool) {
+func (r *run) addEstimate(promptTokens, completionTokens, cacheHitTokens int64, e model.RequestEstimate) {
+	r.addResponse(promptTokens, completionTokens, cacheHitTokens, &e)
+}
+
+// A nil estimate is a subscription response, outside local metered billing.
+func (r *run) addResponse(promptTokens, completionTokens, cacheHitTokens int64, e *model.RequestEstimate) {
 	now := r.clock()
 	r.smu.Lock()
 	r.stats.PromptTokens += promptTokens
 	r.stats.CompletionTokens += completionTokens
 	r.stats.CacheHitTokens += cacheHitTokens
 	r.stats.Requests++
-	if priced {
-		r.stats.EstimatedCost += cost
+	r.stats.RestoreRecordedCost()
+	if e != nil && e.Priced {
+		if currency := model.NormalizeCurrency(e.Currency); currency != "" {
+			if r.stats.CostByCurrency == nil {
+				r.stats.CostByCurrency = map[string]float64{}
+			}
+			r.stats.CostByCurrency[currency] += e.Amount
+		} else {
+			r.stats.UnknownCosts = append(r.stats.UnknownCosts, e.Amount)
+		}
+		if len(r.stats.CostByCurrency) == 1 && len(r.stats.UnknownCosts) == 0 {
+			for currency, amount := range r.stats.CostByCurrency {
+				r.stats.EstimatedCost, r.stats.CostCurrency = amount, currency
+			}
+		} else {
+			r.stats.EstimatedCost = 0
+			r.stats.CostCurrency = ""
+		}
+	} else if e != nil {
+		r.stats.UnpricedRequests++
+	} else {
+		r.stats.SubscriptionRequests++
 	}
 	r.statsDirty = true
 	r.touchLocked(now)
 	r.smu.Unlock()
+}
+
+// ReportRequestEstimate forwards the ledger's exact decision, including an unpriced response.
+func ReportRequestEstimate(ctx context.Context, prompt, completion, hit int64, estimate model.RequestEstimate) {
+	s, ok := ctx.Value(statsKey{}).(StatsSink)
+	if !ok {
+		return
+	}
+	if r, ok := s.(*run); ok {
+		r.addEstimate(prompt, completion, hit, estimate)
+	} else {
+		s.AddUsage(prompt, completion, hit)
+	}
 }
 
 // ReportUsageCost is ReportUsage with the estimated cost of the response
@@ -61,7 +97,7 @@ func ReportUsageCost(ctx context.Context, promptTokens, completionTokens, cacheH
 		return
 	}
 	if r, isRun := s.(*run); isRun && priced {
-		r.addUsage(promptTokens, completionTokens, cacheHitTokens, cost, true)
+		r.addEstimate(promptTokens, completionTokens, cacheHitTokens, model.RequestEstimate{Amount: cost, Priced: true})
 		return
 	}
 	s.AddUsage(promptTokens, completionTokens, cacheHitTokens)
@@ -79,6 +115,14 @@ func (r *run) Update(fn func(*model.JobStats)) {
 	r.smu.Lock()
 	defer r.smu.Unlock()
 	owned := r.stats
+	r.stats.UnknownCosts = slices.Clone(owned.UnknownCosts)
+	if owned.CostByCurrency != nil {
+		copy := make(map[string]float64, len(owned.CostByCurrency))
+		for c, amount := range owned.CostByCurrency {
+			copy[c] = amount
+		}
+		r.stats.CostByCurrency = copy
+	}
 	if owned.LLM != nil {
 		c := *owned.LLM
 		c.Attempts = append([]model.LLMAttempt(nil), c.Attempts...)
@@ -92,6 +136,11 @@ func (r *run) Update(fn func(*model.JobStats)) {
 	fn(&r.stats)
 	r.stats.PromptTokens, r.stats.CompletionTokens, r.stats.CacheHitTokens = owned.PromptTokens, owned.CompletionTokens, owned.CacheHitTokens
 	r.stats.Requests, r.stats.EstimatedCost = owned.Requests, owned.EstimatedCost
+	r.stats.CostCurrency = owned.CostCurrency
+	r.stats.SubscriptionRequests = owned.SubscriptionRequests
+	r.stats.UnpricedRequests = owned.UnpricedRequests
+	r.stats.CostByCurrency = owned.CostByCurrency
+	r.stats.UnknownCosts = owned.UnknownCosts
 	r.stats.LLM, r.stats.LastActivityAt = owned.LLM, owned.LastActivityAt
 	// v3.2.x P1-b: the models of the lecture's translations are recorded by
 	// state (sentence retranslation, incremental runs), not by the stage.
@@ -104,6 +153,14 @@ func (r *run) statsSnapshot() (model.JobStats, bool) {
 	r.smu.Lock()
 	defer r.smu.Unlock()
 	st, dirty := r.stats, r.statsDirty
+	st.UnknownCosts = slices.Clone(st.UnknownCosts)
+	if st.CostByCurrency != nil {
+		copy := make(map[string]float64, len(st.CostByCurrency))
+		for c, amount := range st.CostByCurrency {
+			copy[c] = amount
+		}
+		st.CostByCurrency = copy
+	}
 	r.statsDirty = false
 	return st, dirty
 }

@@ -503,7 +503,7 @@ func (s *store) organizerConfigured() bool {
 }
 
 // fnTiming is the simulated filename_rule run (shortened by tests).
-var fnTiming = struct{ queued, run time.Duration }{1 * time.Second, 2500 * time.Millisecond}
+var fnTiming = newRaceConfig(struct{ queued, run time.Duration }{1 * time.Second, 2500 * time.Millisecond})
 
 func auxStage(stage, status string, now time.Time) *api.StageView {
 	t := now.UTC().Format(time.RFC3339)
@@ -541,11 +541,11 @@ func (s *store) startFilenameRule(c *api.Course) {
 			}
 		})
 	}
-	step(fnTiming.queued, func(c *api.Course, now time.Time) {
+	step(fnTiming.Load().queued, func(c *api.Course, now time.Time) {
 		c.FilenameTask = auxStage(model.StageFilenameRule, model.StatusRunning, now)
 		s.courseChanged(c)
 	})
-	step(fnTiming.queued+fnTiming.run, func(c *api.Course, now time.Time) {
+	step(fnTiming.Load().queued+fnTiming.Load().run, func(c *api.Course, now time.Time) {
 		p := s.proposalFor(c, now)
 		if p == nil || !p.OK {
 			st := auxStage(model.StageFilenameRule, model.StatusFailed, now)
@@ -799,7 +799,7 @@ func (m *mock) undoFilenameRule(w http.ResponseWriter, r *http.Request, s *store
 // ---------- 重新生成标题与简介 (P13.5) ----------
 
 // titleTiming is the simulated title run (shortened by tests).
-var titleTiming = 2 * time.Second
+var titleTiming = newRaceConfig(2 * time.Second)
 
 var weekPrefix = regexp.MustCompile(`^(?i:week\s*\d+\s*[-–:]\s*)`)
 
@@ -847,7 +847,7 @@ func (s *store) startTitle(l *api.Lecture, force bool) {
 	gen, id := wd.titleGen[l.ID], l.ID
 	setAux(l, auxStage(model.StageTitle, model.StatusRunning, time.Now()))
 	s.changed(l)
-	time.AfterFunc(titleTiming, func() {
+	time.AfterFunc(titleTiming.Load(), func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if wd.titleGen[id] != gen {

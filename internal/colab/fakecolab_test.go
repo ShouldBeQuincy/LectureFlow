@@ -65,6 +65,7 @@ type fakeColab struct {
 	// likewise for a DELETE
 	failUpload, failDelete string
 	released               bool
+	unassignPosts          int
 	balance                float64
 	// colab-obs-core: ccu-info's eligibleGpus (nil: left out) and
 	// freeCcuQuotaInfo.remainingTokens ("" : left out); ccuReads counts
@@ -80,6 +81,16 @@ type fakeColab struct {
 	ccuRaw    string
 	// assignP is GET /tun/m/assign's "p" (reCAPTCHA wanted)
 	assignP bool
+	// assignScript (C214) scripts the next assign calls, one entry per
+	// GET + POST: the GET answers the entry's p; the POST takes the entry,
+	// advances clk by took (Colab held it that long) and answers status, or
+	// loses its connection (drop), or assigns (neither). An entry with
+	// getLost is taken by the GET instead: it advances clk by took and its
+	// answer breaks off (breakAnswer; no POST follows). Once it is used up,
+	// assign works as usual. assignPosts counts the POSTs.
+	assignScript []assignTry
+	assignPosts  int
+	clk          *fakeClock
 	// The removal cell (3.2.0): removed lists the directories it removed;
 	// removeLeft makes it answer that the directory is still there;
 	// removeGate, when set, holds it until closed (removing is closed when
@@ -245,6 +256,44 @@ func (f *fakeColab) options(o *Options) {
 	o.ColabURL, o.TokenURL, o.RevokeURL = f.srv.URL+"/colab", f.srv.URL+"/oauth/token", f.srv.URL+"/oauth/revoke"
 }
 
+// holdFor advances the env's fake clock by d: a request of assignScript
+// held that long.
+func (f *fakeColab) holdFor(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	f.mu.Lock()
+	clk := f.clk
+	f.mu.Unlock()
+	if clk == nil {
+		f.t.Errorf("assignScript: took %s without a clock (newFakeEnv sets it)", d)
+		return
+	}
+	clk.Advance(d)
+}
+
+// dropConn closes the request's connection without an answer.
+func dropConn(w http.ResponseWriter) {
+	if hj, ok := w.(http.Hijacker); ok {
+		if conn, _, err := hj.Hijack(); err == nil {
+			conn.Close()
+		}
+	}
+}
+
+// breakAnswer closes the connection in the middle of the answer's body: the
+// client gets no usable answer (a transport failure). A GET whose
+// connection is merely dropped would be sent again by net/http on a reused
+// connection; this one is not.
+func breakAnswer(w http.ResponseWriter) {
+	if hj, ok := w.(http.Hijacker); ok {
+		if conn, _, err := hj.Hijack(); err == nil {
+			_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 64\r\n\r\n"+xssiPrefix+"{")
+			conn.Close()
+		}
+	}
+}
+
 // hold makes the lecture of job directory name wait in its transcription
 // until release(name); name "*" holds every lecture without a gate of its
 // own.
@@ -348,9 +397,41 @@ func (f *fakeColab) serve(w http.ResponseWriter, r *http.Request) {
 	case p == "/colab/tun/m/assign" && r.Method == http.MethodGet:
 		f.mu.Lock()
 		p := f.assignP
+		var lost *assignTry
+		if len(f.assignScript) > 0 {
+			p = f.assignScript[0].p
+			if f.assignScript[0].getLost {
+				lost = &f.assignScript[0]
+				f.assignScript = f.assignScript[1:]
+			}
+		}
 		f.mu.Unlock()
+		if lost != nil { // no POST follows: the entry is used up here
+			f.holdFor(lost.took)
+			breakAnswer(w)
+			return
+		}
 		f.writeJSON(w, 200, true, map[string]any{"acc": r.URL.Query().Get("accelerator"), "nbh": "nbh", "token": "xsrf-fake", "variant": "GPU", "p": p})
 	case p == "/colab/tun/m/assign" && r.Method == http.MethodPost:
+		f.mu.Lock()
+		f.assignPosts++
+		var try *assignTry
+		if len(f.assignScript) > 0 {
+			try = &f.assignScript[0]
+			f.assignScript = f.assignScript[1:]
+		}
+		f.mu.Unlock()
+		if try != nil {
+			f.holdFor(try.took)
+			switch {
+			case try.drop:
+				dropConn(w)
+				return
+			case try.status != 0:
+				http.Error(w, "<html><title>Error</title></html>", try.status)
+				return
+			}
+		}
 		f.mu.Lock()
 		gate, arrived := f.assignGate, f.assigning
 		f.assignGate, f.assigning = nil, nil
@@ -387,6 +468,7 @@ func (f *fakeColab) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(p, "/colab/tun/m/unassign/"):
 		if r.Method == http.MethodPost {
 			f.mu.Lock()
+			f.unassignPosts++
 			gate, arrived := f.unassignGate, f.unassigning
 			f.unassigning = nil
 			f.mu.Unlock()
@@ -760,6 +842,7 @@ func newFakeEnv(t *testing.T, set Settings, mods ...func(*Options)) *fakeEnv {
 	raw, _ := json.Marshal(set)
 	kv.m[KVSettings] = string(raw)
 	clk := newFakeClock()
+	f.clk = clk
 	lg, lb := newTestLogger()
 	o := Options{KV: kv, WorkerDir: workerDir(t), FFmpeg: "ffmpeg", RunFFmpeg: fakeFFmpeg(300), Logger: lg, Now: clk.Now,
 		Sleep: clk.Sleep, RunID: "run-1", AllowHTTP: true, ChunkSize: 100, ADCPath: filepath.Join(t.TempDir(), "absent.json"),

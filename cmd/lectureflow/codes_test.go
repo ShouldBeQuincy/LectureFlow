@@ -12,18 +12,21 @@ import (
 	"sort"
 	"testing"
 
+	"lectureflow/internal/codexusage"
 	"lectureflow/internal/colab"
 	"lectureflow/internal/components"
 	"lectureflow/internal/devices"
 	"lectureflow/internal/fetch"
 	"lectureflow/internal/glossary"
 	"lectureflow/internal/llm"
+	"lectureflow/internal/planusage"
 	"lectureflow/internal/resources"
 	"lectureflow/internal/sched"
 	"lectureflow/internal/selfupdate"
 	"lectureflow/internal/settings"
 	"lectureflow/internal/stages"
 	"lectureflow/internal/state"
+	"lectureflow/internal/subauth"
 )
 
 // TestBackendErrorCodesCatalog keeps testdata/api/error_codes_backend.json
@@ -65,7 +68,7 @@ func TestBackendErrorCodesCatalog(t *testing.T) {
 	var defined []string
 	for _, list := range [][]string{settings.ErrorCodes, llm.ErrorCodes, stages.ErrorCodes, glossary.ErrorCodes,
 		sched.ErrorCodes, resources.ErrorCodes, state.ErrorCodes, devices.ErrorCodes, colab.ErrorCodes, components.ErrorCodes,
-		fetch.ErrorCodes, selfupdate.ErrorCodes} {
+		fetch.ErrorCodes, selfupdate.ErrorCodes, subauth.ErrorCodes, codexusage.ErrorCodes, planusage.ErrorCodes} {
 		defined = append(defined, list...)
 	}
 	seen := map[string]bool{}

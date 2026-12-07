@@ -59,11 +59,11 @@ func TestExposureOf(t *testing.T) {
 		}(), true, false},
 		{"user private group", func() []node {
 			n := chain(0o755, 0o755, 0o770)
-			n[2].group = "elma"
+			n[2].group = "alice"
 			return n
 		}(), false, false},
 	} {
-		e := exposureOf(c.nodes, me, "elma")
+		e := exposureOf(c.nodes, me, "alice")
 		if e.Write != c.write || e.Read != c.read {
 			t.Errorf("%s: %+v, want write %v read %v", c.name, e, c.write, c.read)
 		}

@@ -215,7 +215,7 @@ func (s *Server) unreadableCredentials() int {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		if _, kv, err := in.UnreadableSecrets(ctx); err == nil {
-			n += len(kv)
+			n += countedUnreadableKV(kv) // oai-step5: not the sign-in's client registration
 		}
 	}
 	return n
@@ -455,6 +455,18 @@ var dataDirComponentClause = map[string]string{
 // the next request reads again).
 func (s *Server) blockedComponents(n int) (ids []string, limit int, partial bool) {
 	if !dataDirPathLimited || s.comps == nil {
+		return nil, 0, false
+	}
+	// Every component this check may name fits a path this short. Avoid
+	// reading settings from the database when no component can be blocked.
+	shortEnough := true
+	for _, id := range []string{components.IDPython, hwdetect.ComponentASRCUDA, hwdetect.ComponentASROpenVINO, components.IDGcloud} {
+		if l, ok := s.comps.DataDirLimit(id); ok && n > l {
+			shortEnough = false
+			break
+		}
+	}
+	if shortEnough {
 		return nil, 0, false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)

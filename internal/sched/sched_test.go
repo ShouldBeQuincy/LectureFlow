@@ -52,7 +52,7 @@ func (e *env) waitSampledPeak(scopeID string, mb int) error {
 		e.s.mu.Lock()
 		got := false
 		for _, r := range e.s.running {
-			if r.job.ScopeID == scopeID && r.res == ResourceGPU && r.peakMB >= mb {
+			if r.scopeID == scopeID && r.res == ResourceGPU && r.peakMB >= mb {
 				got = true
 			}
 		}

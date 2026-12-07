@@ -10,6 +10,8 @@ import { api, setHandlers, connectEvents, MOCK, MOCK_SCENARIO, DEV } from './api
 import { h, clear, toast, actionsDialog, installMenuCloser, preventStrayDrops, preserveFocus, closeDialogsOnRoute, everySecond } from './dom.js';
 import { icon } from './icons.js';
 import { mountInspector } from './resources.js';
+import { usageGenerations } from './provider_usage.js';
+import { visibleUsageBatch } from './visible_usage.js';
 import { mountDashboard } from './view_dashboard.js';
 import { mountCourses } from './view_courses.js';
 import { mountCourse } from './view_course.js';
@@ -164,16 +166,17 @@ async function refreshGeneral() {
 
 async function refreshResources() {
   try {
-    setResources(await api.resources());
+    const atRead = usageGenerations();
+    setResources(await api.resources(), atRead);
   } catch (e) {
     inspector.setError(e.message);
   }
 }
 
-function setResources(r) {
+function setResources(r, atRead) {
   if (!r) return;
+  if (inspector.setResources(r, atRead) === false) return;
   state.resources = r;
-  inspector.setResources(r);
   if (state.view && state.view.onResources) state.view.onResources(r);
   announcePower(r);
 }
@@ -788,6 +791,14 @@ function bannerKey() {
 }
 
 function startEvents() {
+  const usageResources = visibleUsageBatch(200, refreshResources);
+  const usage = visibleUsageBatch(0, ids => {
+    for (const id of ids) {
+      const ev = { kind: 'provider_usage', id };
+      state.view?.onChanged?.(ev);
+      for (const fn of listeners) fn('changed', ev);
+    }
+  });
   connectEvents({
     onUp(reconnected) {
       state.connected = true;
@@ -823,6 +834,11 @@ function startEvents() {
       checkNotify(ev);
     },
     onChanged(ev) {
+      if (ev.kind === 'provider_usage') {
+        usageResources.add(ev.id);
+        usage.add(ev.id);
+        return;
+      }
       if (ev.kind === 'system') debounce('system', refreshSystem, 200);
       if (ev.kind === 'settings') {
         debounce('general', refreshGeneral, 200);

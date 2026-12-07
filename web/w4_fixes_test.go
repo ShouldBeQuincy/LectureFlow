@@ -177,16 +177,16 @@ func TestW4NarrowSettingsAndDiagnostics(t *testing.T) {
 	}
 }
 
-// W4 (T6 #9, R28): the long explanations of the output limit and the batch
-// size describe their fields; the provider dialog's key hints sit outside
+// W4 (T6 #9, R28): the batch explanation describes its field. The output
+// limit has an automatic placeholder, so its repeated hint is removed. Key hints sit outside
 // the field's label (heard once, as the description, not in the name too).
 func TestW4SettingsDescriptions(t *testing.T) {
 	src := readWeb(t, "view_settings.js")
 	for _, want := range []string{
 		"const hintId = (what) => `rl-${r.role}-${what}-hint`;",
 		// T18: the row's error first while it is about the field (errFirst)
-		"'aria-describedby': errFirst('max_tokens', hintId('max_tokens')),",
-		"h('span', { class: 'rl-sub', id: hintId('max_tokens') }, t('settings.roles.max_tokens_hint')),",
+		"'aria-describedby': rowErr && errField === 'max_tokens' ? roleErrId(r.role) : undefined,",
+		"placeholder: t('settings.roles.max_tokens_auto'),",
 		"'aria-describedby': errFirst('batch', `${hintId('batch_default')} ${hintId('batch')}`),",
 		"h('span', { class: 'dim', id: hintId('batch_default'), dataset: fk('batch_default') }",
 		"h('span', { class: 'rl-sub', id: hintId('batch') }, t('settings.roles.batch_hint')),",

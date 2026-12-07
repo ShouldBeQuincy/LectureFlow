@@ -23,6 +23,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+var raceDetectorBudget bool
+
 // childJobLimit is the per-process memory limit of the job the calling
 // process is in (0: none, or not in a job).
 func childJobLimit() uint64 {
@@ -131,8 +133,12 @@ func output(t *testing.T, cmd *exec.Cmd) (*bufio.Scanner, func() []string) {
 // suspended), and an allocation over the cap fails: the job reports the
 // limit and the peak stays under it.
 func TestStartAppliesMemoryLimit(t *testing.T) {
-	const limit = 128 << 20
-	cmd := childCmd(t, "limit_alloc", 512)
+	limit, allocMB := uint64(128<<20), 512
+	if raceDetectorBudget {
+		// The instrumented child needs more baseline address space before allocation.
+		limit, allocMB = 512<<20, 1024
+	}
+	cmd := childCmd(t, "limit_alloc", allocMB)
 	_, rest := output(t, cmd)
 	p, err := Start(cmd, Limits{MemoryBytes: limit})
 	if err != nil {
@@ -149,7 +155,7 @@ func TestStartAppliesMemoryLimit(t *testing.T) {
 	}
 	for _, l := range lines {
 		if strings.HasPrefix(l, "allocated") {
-			t.Fatalf("512 MiB allocated under a 128 MiB cap: %q", lines)
+			t.Fatalf("%d MiB allocated under a %d MiB cap: %q", allocMB, limit>>20, lines)
 		}
 	}
 	if werr == nil {
@@ -171,7 +177,12 @@ func TestStartAppliesMemoryLimit(t *testing.T) {
 func TestStartUnderTheLimit(t *testing.T) {
 	cmd := childCmd(t, "limit_alloc", 32)
 	_, rest := output(t, cmd)
-	p, err := Start(cmd, Limits{MemoryBytes: 256 << 20})
+	limit := uint64(256 << 20)
+	if raceDetectorBudget {
+		// Leave room for race metadata while retaining the 32 MiB allocation check.
+		limit = 1024 << 20
+	}
+	p, err := Start(cmd, Limits{MemoryBytes: limit})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +195,7 @@ func TestStartUnderTheLimit(t *testing.T) {
 		t.Fatalf("output %q", lines)
 	}
 	u := p.Usage()
-	if u.MemoryLimitHit || u.MemoryExceeded(Limits{MemoryBytes: 256 << 20}, false) {
+	if u.MemoryLimitHit || u.MemoryExceeded(Limits{MemoryBytes: limit}, false) {
 		t.Errorf("usage %+v", u)
 	}
 	if u.PeakMemory < 32<<20 {

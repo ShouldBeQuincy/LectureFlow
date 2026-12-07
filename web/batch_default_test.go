@@ -114,7 +114,8 @@ func TestSettingsBatchDefaultShown(t *testing.T) {
 
 // The settings page applies the same rule as the snapshot: provider_rules.js
 // defaultBatch(provider view, model) equals settings.DefaultBatch(provider,
-// model) on every provider × model pair below.
+// model) on every provider × model pair below, every provider type among
+// them (ccli-step3: on claude_cli the CLI's aliases are Claude models too).
 func TestSettingsBatchDefaultMatchesGo(t *testing.T) {
 	provs := []model.Provider{
 		{Type: model.ProviderAnthropic, BaseURL: "https://api.anthropic.com"},
@@ -124,24 +125,40 @@ func TestSettingsBatchDefaultMatchesGo(t *testing.T) {
 		{Type: model.ProviderOpenAI, BaseURL: "https://api.deepseek.com", BalanceAPI: model.BalanceDeepSeek},
 		{Type: model.ProviderOpenAI, BaseURL: "https://openrouter.ai/api/v1"},
 	}
+	for _, typ := range model.ProviderTypes {
+		if model.CapsFor(typ).Auth != model.AuthAPIKey {
+			provs = append(provs, model.Provider{Type: typ, BalanceAPI: model.BalanceNone}) // as such a provider is stored
+		}
+	}
 	models := []string{"claude-sonnet-5-5", "Claude-Opus-5-5", " claude-opus-5-5 ", "anthropic/claude-sonnet-5-5",
-		"claude-sonnet-5-5@20261101", "CLAUDE", "kimi-k2", "glm-4.6", "MiniMax-M2", "deepseek-flash", "", "cla ude"}
+		"claude-sonnet-5-5@20261101", "CLAUDE", "kimi-k2", "glm-4.6", "MiniMax-M2", "deepseek-flash", "", "cla ude",
+		// the Claude Code CLI's aliases and an OpenAI model name
+		"fable", "opus", "sonnet", "haiku", " Opus ", "gpt-5.5"}
 	type tc struct {
+		Type   string `json:"type"`
 		Claude int    `json:"claude"`
 		Model  string `json:"model"`
 		Want   int    `json:"want"`
 	}
 	var cases []tc
-	saw10, saw1 := false, false
+	saw10, saw1, sawAlias10 := false, false, false
+	types := map[string]bool{}
 	for _, p := range provs {
+		types[p.Type] = true
 		for _, m := range models {
 			w := settings.DefaultBatch(p, m)
 			saw10, saw1 = saw10 || w == settings.DefaultAnthropicBatch, saw1 || w == 1
-			cases = append(cases, tc{settings.ClaudeBatch(p), m, w})
+			sawAlias10 = sawAlias10 || (m == "fable" && w == settings.DefaultAnthropicBatch)
+			cases = append(cases, tc{p.Type, settings.ClaudeBatch(p), m, w})
 		}
 	}
-	if !saw10 || !saw1 {
-		t.Fatalf("the cases do not cover both defaults")
+	if !saw10 || !saw1 || !sawAlias10 {
+		t.Fatalf("the cases do not cover both defaults and an alias at 10")
+	}
+	for _, typ := range model.ProviderTypes {
+		if !types[typ] {
+			t.Fatalf("no case of provider type %s", typ)
+		}
 	}
 	node, err := exec.LookPath("node")
 	if err != nil {

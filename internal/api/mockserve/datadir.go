@@ -40,7 +40,7 @@ import (
 
 // restrictDelay is how long POST /api/system/data-dir/restrict takes (tests
 // shorten it).
-var restrictDelay = 400 * time.Millisecond
+var restrictDelay = newRaceConfig(400 * time.Millisecond)
 
 // mockDataDir is a scenario's data folder and who else can reach it.
 type mockDataDir struct {
@@ -111,7 +111,7 @@ func dataDirOK(path string) api.SystemCheck {
 
 func (m *mock) restrictDataDir(w http.ResponseWriter, r *http.Request, s *store) {
 	select { // setting the permissions and checking them again
-	case <-time.After(restrictDelay):
+	case <-time.After(restrictDelay.Load()):
 	case <-r.Context().Done():
 		return
 	}

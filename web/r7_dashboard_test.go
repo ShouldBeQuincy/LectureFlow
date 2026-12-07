@@ -52,7 +52,7 @@ func TestR7RolesRuleMatchesSettings(t *testing.T) {
 	}
 	for _, w := range []string{
 		"LAUNCH_ROLES.every((id) => roles.some((r) => r.role === id && !r.configured))", // transcription only
-		"!r.configured && !OPTIONAL_ROLES.has(r.role)",                                    // a broken role
+		"!r.configured && !OPTIONAL_ROLES.has(r.role)",                                  // a broken role
 	} {
 		if !strings.Contains(settings, w) || !strings.Contains(dash, w) {
 			t.Errorf("the settings page (%v) and the workbench (%v) must both judge by %q", strings.Contains(settings, w), strings.Contains(dash, w), w)

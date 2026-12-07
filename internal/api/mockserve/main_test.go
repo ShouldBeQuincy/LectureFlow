@@ -25,7 +25,30 @@ func testServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	root := filepath.Join("..", "..", "..")
 	srv := httptest.NewServer(newHandler(filepath.Join(root, "web"), filepath.Join(root, "testdata", "api"), 10*time.Millisecond))
-	t.Cleanup(srv.Close)
+	t.Cleanup(func() {
+		srv.Close()
+		// The package worlds retain their mock/store keys. Release them between
+		// tests so repeated race runs do not retain every fixture database.
+		cliMocks.Clear()
+		p2Worlds.Clear()
+		diagStates.Clear()
+		dlStates.Clear()
+		dlSettingsOf.Clear()
+		dataDirStates.Clear()
+		web3States.Clear()
+		sshStates.Clear()
+		unsetWorlds.Clear()
+		oldModelWorlds.Clear()
+		noLimitsWorlds.Clear()
+		oaiWorlds.Clear()
+		sylWorlds.Clear()
+		suAll.Clear()
+		colabStates.Clear()
+		updAll.Clear()
+		compExtras.Clear()
+		setStates.Clear()
+		obStates.Clear()
+	})
 	return srv
 }
 

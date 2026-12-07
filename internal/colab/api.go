@@ -19,6 +19,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -53,9 +54,13 @@ func apiChanged(endpoint, detail string) error {
 }
 
 // httpError is a non-2xx answer the caller interprets (412, 400, 5xx).
+// method and took (how long the request took; 0 = not measured) are for
+// the log only (faillog.go).
 type httpError struct {
 	endpoint string
 	status   int
+	method   string
+	took     time.Duration
 }
 
 func (e *httpError) Error() string { return fmt.Sprintf("%s: HTTP %d", e.endpoint, e.status) }
@@ -83,10 +88,53 @@ func transient(err error) bool {
 	return errors.As(err, &pe)
 }
 
-// netError marks a transport failure (no HTTP answer).
-type netError struct{ text string }
+// netError marks a transport failure (no HTTP answer). kind is a short word
+// for logs (netErrKind; "" = "network"); endpoint (a fixed name), method
+// and took (how long until it failed; 0 = not measured) are for the log
+// only (faillog.go).
+type netError struct {
+	text, kind       string
+	endpoint, method string
+	took             time.Duration
+}
 
 func (e netError) Error() string { return e.text }
+
+// netErrKind sorts a transport failure for a log line without its text
+// (which may name hosts or addresses): timeout, dns, eof (the connection
+// closed without an answer), dial, read, write, or network.
+func netErrKind(err error) string {
+	var te interface{ Timeout() bool }
+	var dns *net.DNSError
+	var op *net.OpError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &te) && te.Timeout():
+		return "timeout"
+	case errors.As(err, &dns):
+		return "dns"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "eof"
+	case errors.As(err, &op) && (op.Op == "dial" || op.Op == "read" || op.Op == "write"):
+		return op.Op
+	}
+	return "network"
+}
+
+// refusalOf is how an assign failure appears in the log: the HTTP status, or
+// 0 and the netErrKind of a failure without an HTTP answer.
+func refusalOf(err error) (int, string) {
+	if s := statusOf(err); s != 0 {
+		return s, ""
+	}
+	var ne netError
+	if errors.As(err, &ne) {
+		if ne.kind == "" {
+			return 0, "network"
+		}
+		return 0, ne.kind
+	}
+	return 0, "other"
+}
 
 // tunnel talks to {colab}/tun/m with the user's access token.
 type tunnel struct {
@@ -218,6 +266,7 @@ func (t *tunnel) once(ctx context.Context, method, path, endpoint string, q url.
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
+	start := time.Now()
 	resp, err := t.hc.Do(req)
 	if err != nil {
 		if pctx := context.Cause(ctx); errors.Is(pctx, context.Canceled) {
@@ -227,17 +276,19 @@ func (t *tunnel) once(ctx context.Context, method, path, endpoint string, q url.
 		if errors.As(err, &rr) {
 			return obj{}, false, apiChanged(endpoint, rr.Error())
 		}
-		return obj{}, false, netError{text: fmt.Sprintf("%s %s: %s", method, endpoint, netErrText(err))}
+		return obj{}, false, netError{text: fmt.Sprintf("%s %s: %s", method, endpoint, netErrText(err)), kind: netErrKind(err),
+			endpoint: endpoint, method: method, took: time.Since(start)}
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
 	if err != nil {
-		return obj{}, false, netError{text: fmt.Sprintf("%s %s: reading the answer: %s", method, endpoint, netErrText(err))}
+		return obj{}, false, netError{text: fmt.Sprintf("%s %s: reading the answer: %s", method, endpoint, netErrText(err)),
+			kind: netErrKind(err), endpoint: endpoint, method: method, took: time.Since(start)}
 	}
 	switch s := resp.StatusCode; {
 	case s >= 200 && s < 300:
 	case s == 400, s == 401, s == 403, s == 412, s == 429, s >= 500:
-		return obj{}, false, &httpError{endpoint: endpoint, status: s}
+		return obj{}, false, &httpError{endpoint: endpoint, status: s, method: method, took: time.Since(start)}
 	default:
 		return obj{}, false, apiChanged(endpoint, "HTTP "+strconv.Itoa(s))
 	}
@@ -443,43 +494,67 @@ func assignQuery(nbh, accelerator, shape string) url.Values {
 	return q
 }
 
+// assignGet is the answer of GET /tun/m/assign (getAssign).
+type assignGet struct {
+	a        assignment // the notebook hash's runtime (assigned)
+	xsrf     string     // the token for the POST (not assigned)
+	assigned bool
+	// captcha: the answer's "p" was true: Colab wants a reCAPTCHA before it
+	// assigns a runtime (read leniently, the boolean only).
+	captcha bool
+}
+
+// assignInfo is what one assign call learnt besides its outcome, failed
+// calls included: whether the GET answered, and its "p".
+type assignInfo struct {
+	answered bool
+	captcha  bool
+}
+
 // assign asks for a runtime (upstream Client.assign without its retry
-// loop, which the caller runs with its own back-off): GET
-// /tun/m/assign returns either the existing assignment of this notebook
-// hash or an XSRF token; with the token, POST the same URL. Errors:
-// *httpError 412 (refused: too many sessions or no capacity — the
-// "queue"), 400 (no entitlement for the accelerator), transient ones;
-// CodeAPIChanged for answers of an unexpected shape.
-func (t *tunnel) assign(ctx context.Context, nbh, accelerator, shape string, allowHTTP bool) (assignment, error) {
+// loop, which the caller runs with its own pacing): GET /tun/m/assign
+// returns either the existing assignment of this notebook hash or an XSRF
+// token; with the token, POST the same URL. Errors: *httpError 412 (refused:
+// too many sessions or no capacity), 400 (no entitlement for the
+// accelerator), transient ones — without an accelerator to give, Colab holds
+// the POST about 30 s and then answers a generic HTTP 503 (observed
+// 2026-11-23); CodeAPIChanged for answers of an unexpected shape. info is
+// the GET's part, also when the call failed.
+func (t *tunnel) assign(ctx context.Context, nbh, accelerator, shape string, allowHTTP bool) (assignment, assignInfo, error) {
 	const ep = "tun/m/assign"
-	a, xsrf, assigned, err := t.getAssign(ctx, nbh, accelerator, shape, allowHTTP)
-	if err != nil || assigned {
-		// assigned: this notebook hash already has a runtime (an earlier
-		// POST went through although its answer was lost).
-		return a, err
+	g, err := t.getAssign(ctx, nbh, accelerator, shape, allowHTTP)
+	if err != nil {
+		return assignment{}, assignInfo{}, err
+	}
+	info := assignInfo{answered: true, captcha: g.captcha}
+	if g.assigned {
+		// this notebook hash already has a runtime (an earlier POST went
+		// through although its answer was lost)
+		return g.a, info, nil
 	}
 	o, ok, err := t.do(ctx, http.MethodPost, tunPrefix+"/assign", ep, assignQuery(nbh, accelerator, shape),
-		map[string]string{"X-Goog-Colab-Token": xsrf}, assignTimeout)
+		map[string]string{"X-Goog-Colab-Token": g.xsrf}, assignTimeout)
 	if err != nil {
-		return assignment{}, err
+		return assignment{}, info, err
 	}
 	if !ok {
-		return assignment{}, apiChanged(ep, "empty answer")
+		return assignment{}, info, apiChanged(ep, "empty answer")
 	}
+	a := assignment{}
 	if a.Accelerator, err = t.acceleratorField(o, "accelerator"); err != nil {
-		return assignment{}, err
+		return assignment{}, info, err
 	}
 	if a.Endpoint, err = t.endpointField(o); err != nil {
-		return assignment{}, err
+		return assignment{}, info, err
 	}
 	if a.Variant, err = t.enumInt(o, "variant", 0, 1, 2); err != nil {
-		return assignment{}, err
+		return assignment{}, info, err
 	}
 	a.Shape = -1
 	if a.Proxy, err = t.proxyInfo(o, allowHTTP); err != nil {
-		return assignment{}, err
+		return assignment{}, info, err
 	}
-	return a, nil
+	return a, info, nil
 }
 
 // unassign releases a runtime (upstream Client.unassign): GET

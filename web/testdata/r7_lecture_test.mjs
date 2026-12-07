@@ -749,23 +749,23 @@ const isPrimary = (el) => !!el && /\bbtn-primary\b/.test(el.className);
 {
   const statOf = (page, key) => page.querySelectorAll('.lec-stat').find((s) => s.querySelector('.lec-stat-k').textContent === t(key));
   const sub = (s) => (s.querySelector('.lec-stat-sub') || { textContent: null }).textContent;
-  const usage = { prompt_tokens: 71400, cache_hit_tokens: 0, completion_tokens: 2000, estimated_cost: 0.07 };
-  const total = { prompt_tokens: 1290000, cache_hit_tokens: 0, completion_tokens: 25000, estimated_cost: 0.27 };
+  const usage = { prompt_tokens: 71400, cache_hit_tokens: 0, completion_tokens: 2000, estimated_cost: 0.07, cost_by_currency: { CNY: 0.07 } };
+  const total = { prompt_tokens: 1290000, cache_hit_tokens: 0, completion_tokens: 25000, estimated_cost: 0.27, cost_by_currency: { CNY: 0.27 } };
   const done = names.map((n) => stage(n, 'done'));
   const m = await mount(lecture('S1', { stages: done, usage, usage_total: total }));
   const tok = statOf(m.page, 'lecture.stat.tokens');
   const cost = statOf(m.page, 'lecture.stat.cost');
   assert.equal(tok.querySelector('.lec-stat-v').textContent, `${U.fmtTokens(71400)} / ${U.fmtTokens(2000)}`, 'the latest runs, as before');
   assert.equal(sub(tok), t('lecture.stat.tokens_total_sub', { input: U.fmtTokens(1290000), output: U.fmtTokens(25000) }));
-  assert.equal(cost.querySelector('.lec-stat-v').textContent, U.fmtMoney(0.07, null));
-  assert.equal(sub(cost), t('lecture.stat.cost_total_sub', { total: U.fmtMoney(0.27, null) }));
+  assert.equal(cost.querySelector('.lec-stat-v').textContent, U.fmtMoney(0.07, 'CNY'));
+  assert.equal(sub(cost), t('lecture.stat.cost_total_sub', { total: U.fmtMoney(0.27, 'CNY') }));
   for (const s of [tok, cost]) assert.equal(s.getAttribute('title'), t('lecture.stat.usage_tip'), 'the difference explained');
   assert.ok(t('lecture.stat.cost_total_sub', { total: 'X' }).includes('X'));
   m.done();
   // nothing in the latest runs, something in all: the total still shows
   const m2 = await mount(lecture('S1b', { stages: done, usage: { prompt_tokens: 0, cache_hit_tokens: 0, completion_tokens: 0, estimated_cost: null }, usage_total: total }));
   assert.equal(sub(statOf(m2.page, 'lecture.stat.tokens')), t('lecture.stat.tokens_total_sub', { input: U.fmtTokens(1290000), output: U.fmtTokens(25000) }));
-  assert.equal(sub(statOf(m2.page, 'lecture.stat.cost')), t('lecture.stat.cost_total_sub', { total: U.fmtMoney(0.27, null) }));
+  assert.equal(sub(statOf(m2.page, 'lecture.stat.cost')), t('lecture.stat.cost_total_sub', { total: U.fmtMoney(0.27, 'CNY') }));
   m2.done();
   // without the field (a lecture list's object, an older back end): as before
   const m3 = await mount(lecture('S1c', { stages: done, usage }));
@@ -776,7 +776,7 @@ const isPrimary = (el) => !!el && /\bbtn-primary\b/.test(el.className);
   assert.equal(tok3.getAttribute('title'), null);
   m3.done();
   // a total without prices: tokens only, the cost as before
-  const m4 = await mount(lecture('S1d', { stages: done, usage: { ...usage, estimated_cost: null }, usage_total: { ...total, estimated_cost: null } }));
+  const m4 = await mount(lecture('S1d', { stages: done, usage: { ...usage, estimated_cost: null, cost_by_currency: {} }, usage_total: { ...total, estimated_cost: null, cost_by_currency: {} } }));
   assert.equal(sub(statOf(m4.page, 'lecture.stat.cost')), t('lecture.stat.cost_none'));
   assert.equal(sub(statOf(m4.page, 'lecture.stat.tokens')), t('lecture.stat.tokens_total_sub', { input: U.fmtTokens(1290000), output: U.fmtTokens(25000) }));
   m4.done();

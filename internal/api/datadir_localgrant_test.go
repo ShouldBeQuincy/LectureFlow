@@ -223,7 +223,7 @@ func TestDataImportLocalGrantUsedOnce(t *testing.T) {
 	e := newDDEnv(t)
 	src := devDataDir(t)
 	e.pick(src)
-	res, b := e.req("POST", "/api/app/import", map[string]string{"path": src})
+	res, b := e.req("POST", "/api/app/import", map[string]string{"path": src, "review": reviewImport(t, e, src)})
 	if res.StatusCode != http.StatusAccepted {
 		t.Fatalf("import: %d %s", res.StatusCode, b)
 	}

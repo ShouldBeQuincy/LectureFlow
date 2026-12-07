@@ -116,20 +116,18 @@ func TestTranslateBatchDeepSeekTwoStepWarmup(t *testing.T) {
 	}
 }
 
-// The one-step warm-up stays where the second step does not apply: batches
-// on a provider other than DeepSeek, the single path on DeepSeek (batch 1
-// and no batch at all). After the first request, the second and third are
-// in flight together.
-func TestTranslateWarmupOneStepElsewhere(t *testing.T) {
+// Non-DeepSeek batches keep one warm-up step; single-sentence runs use two.
+func TestTranslateWarmupPaths(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		batch    int
 		deepSeek bool
 		isBatch  bool
+		twoStep  bool
 	}{
-		{"batch 10, not DeepSeek", 10, false, true},
-		{"batch 1, DeepSeek", 1, true, false},
-		{"no batch, DeepSeek", 0, true, false},
+		{"batch 10, not DeepSeek", 10, false, true, false},
+		{"batch 1, DeepSeek", 1, true, false, true},
+		{"no batch, DeepSeek", 0, true, false, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e, l := cacheLecture(t, 60, c.batch, c.deepSeek)
@@ -137,7 +135,12 @@ func TestTranslateWarmupOneStepElsewhere(t *testing.T) {
 			var once sync.Once
 			var mu sync.Mutex
 			overlap := false
+			var r spans
 			fake := batchScript(cacheZh, func(ctx context.Context, n int, call llmCall) (bool, string, error) {
+				if c.twoStep {
+					r.run(n, func() { time.Sleep(20 * time.Millisecond) })
+					return false, "", nil
+				}
 				switch n {
 				case 1: // waits for the third request, which comes only if both may be in flight
 					select {
@@ -161,10 +164,21 @@ func TestTranslateWarmupOneStepElsewhere(t *testing.T) {
 			if c.isBatch && (len(batch) != 6 || len(single) != 0) || !c.isBatch && (len(batch) != 0 || len(single) != 60) {
 				t.Fatalf("%d batch, %d single requests", len(batch), len(single))
 			}
-			mu.Lock()
-			defer mu.Unlock()
-			if !overlap {
-				t.Error("the second request held the third back: a second warm-up step")
+			if c.twoStep {
+				for k := 1; k < 6; k++ {
+					if r.s[k].start.Before(r.s[0].end) || k >= 2 && r.s[k].start.Before(r.s[1].end) {
+						t.Errorf("request %d started before its warm-up step ended", k)
+					}
+				}
+				if r.peak < 2 {
+					t.Errorf("peak %d: remaining requests did not run in parallel", r.peak)
+				}
+			} else {
+				mu.Lock()
+				defer mu.Unlock()
+				if !overlap {
+					t.Error("the second request held the third back: a second warm-up step")
+				}
 			}
 		})
 	}
@@ -206,7 +220,7 @@ func TestTranslateBatchSharedPrefixIsTheSystemPrompt(t *testing.T) {
 // is on DeepSeek comes from the snapshot provider in the settings (its
 // base_url host or its balance API), not from Cfg, whose providers here say
 // the opposite. On DeepSeek a batch run warms up in two steps; elsewhere,
-// and for batch 1 on DeepSeek, the one-step warm-up stays.
+// while batch 1 uses the single-sentence two-step warm-up.
 func TestTranslateWarmupSettingsPath(t *testing.T) {
 	for _, c := range []struct {
 		name     string
@@ -220,7 +234,7 @@ func TestTranslateWarmupSettingsPath(t *testing.T) {
 		{"base_url api.deepseek.com, batch 10", "https://api.deepseek.com", model.BalanceNone, 10, true, true, true},
 		{"balance API DeepSeek only, batch 10", "https://gateway.invalid/v1", model.BalanceDeepSeek, 10, true, true, true},
 		{"not DeepSeek, batch 10", "https://llm.invalid/v1", model.BalanceNone, 10, false, false, true},
-		{"base_url api.deepseek.com, batch 1", "https://api.deepseek.com", model.BalanceDeepSeek, 1, true, false, false},
+		{"base_url api.deepseek.com, batch 1", "https://api.deepseek.com", model.BalanceDeepSeek, 1, true, true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e, l := cacheLecture(t, 60, c.batch, !c.deepSeek)

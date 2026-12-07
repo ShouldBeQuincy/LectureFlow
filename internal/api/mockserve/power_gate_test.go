@@ -167,9 +167,9 @@ func TestMockSelfTestWaitsForActiveDevice(t *testing.T) {
 // queues for that device waits for the test (device_selftest:{id}, shown
 // as "排队：电源感知 - 等待 … 完成测试"), and for the device again after it.
 func TestMockSelfTestHoldsQueuedLecture(t *testing.T) {
-	old := selftestScale
-	selftestScale = 0.02 // a test of about 0.6 s
-	t.Cleanup(func() { selftestScale = old })
+	old := selftestScale.Load()
+	selftestScale.Store(0.02) // a test of about 0.6 s
+	t.Cleanup(func() { selftestScale.Store(old) })
 	srv := testServer(t)
 	const sc = "power_ac_intel"
 	queued := lecID(c2120, 7)

@@ -29,7 +29,10 @@ import (
 //	         at most once per attempt
 //	backoff  the call waits RetryIn before its next attempt (a transport
 //	         retry; N is the attempt that ended). Truncation retries and the
-//	         resend without a schema go out at once and have none.
+//	         resend without a schema go out at once and have none; the
+//	         resend with a renewed sign-in (subscription wires) goes out at
+//	         once with one whose RetryIn is 0 (a provider's trial waits for
+//	         it, sched/provider_hold.go)
 //	activity events of a streamed attempt keep arriving; at most once per
 //	         streamActivityEvery (stream.go), only the job's last activity
 //	         follows it (SEC4 L7)
@@ -125,7 +128,8 @@ func outcomeOf(result string) string {
 		return model.LLMOutcomeRefused
 	case "time_limit":
 		// The frozen list has no outcome of its own for it: the attempt
-		// timeout ran out (the call's error, llm.time_limit, tells it apart).
+		// timeout ran out (the call's error, llm.time_limit or on the
+		// subscription wires llm.sub.time_limit, tells it apart).
 		return model.LLMOutcomeTimeout
 	case "insufficient_resource":
 		// The frozen list has no outcome of its own for it either: HTTP 200

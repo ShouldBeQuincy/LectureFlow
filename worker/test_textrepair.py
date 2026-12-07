@@ -521,3 +521,17 @@ def test_cli_as_a_process(tmp_path):
     assert proc.returncode == 0, proc.stderr
     assert "PROGRESS 1.00" in proc.stdout.splitlines()
     assert json.loads(out.read_text(encoding="utf-8"))["textrepair"]["sentence_ends_added"] > 0
+
+
+def test_same_time_and_text_are_not_a_sentence_identity():
+    words = [Word(" Check", 0, 0, 1), Word(" it.", 0, 0, 1)] * 2
+    sentences = split_sentences(words)
+    assert len(sentences) == 2
+    assert sentences[0] == sentences[1]
+    repaired, _ = tr.repair_sentences([dict(s, keep=True) for s in sentences])
+    assert repaired == sentences
+
+    tagged = [dict(s, keep=True, kept_idx=i) for i, s in enumerate(sentences)]
+    for language in ("en", "de"):
+        result = tr.repair_job(tr.Job(tagged, [], language, 0))
+        assert [s["kept_idx"] for s in result["sentences"]] == [0, 1]

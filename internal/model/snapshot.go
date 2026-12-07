@@ -219,7 +219,7 @@ func sameParams(a, b RoleParams) bool {
 	eqF := func(x, y *float64) bool { return (x == nil) == (y == nil) && (x == nil || *x == *y) }
 	eqI := func(x, y *int) bool { return (x == nil) == (y == nil) && (x == nil || *x == *y) }
 	return eqF(a.Temperature, b.Temperature) && eqI(a.Window, b.Window) && ThinkingLevel(a) == ThinkingLevel(b) &&
-		eqI(a.MaxTokens, b.MaxTokens) // Batch is not compared (see RoleParams)
+		eqI(a.MaxTokens, b.MaxTokens) && a.Effort == b.Effort && a.FastResponse == b.FastResponse // Batch is not compared (see RoleParams)
 }
 
 // SnapshotWindow returns the translate context window x of a translate

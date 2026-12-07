@@ -42,7 +42,7 @@ mode textrepair; NOTES "决定（textrepair：worker-builder，2026-10-27）"):
     python worker/textrepair.py --in job.json --out result.json.tmp
 
 job.json: {"sentences": [{"start_ms", "end_ms", "asr_text", "low_conf_words": [{"i", "w"}],
-                          "words": [{"w", "s", "e"}], optional "keep": bool}],
+                          "words": [{"w", "s", "e"}], optional "keep": bool, optional "kept_idx": int}],
            optional "glossary": [term, ...], optional "language" (default "en"),
            optional "prompt_terms_used" (int, passed through, default 0)}
            = the lecture's sentence rows in idx order; "keep" marks a sentence a person
@@ -651,9 +651,14 @@ def _sentence_words(s: dict) -> List[Word]:
 
 def _sentence_out(s: dict) -> dict:
     """A stored sentence as result.json writes it, unchanged."""
-    return {"start_ms": int(s["start_ms"]), "end_ms": int(s["end_ms"]), "text": _sentence_text(s),
-            "low_conf_words": [dict(x) for x in s.get("low_conf_words") or []],
-            "words": [dict(w) for w in s["words"]]}
+    out = {
+        "start_ms": int(s["start_ms"]), "end_ms": int(s["end_ms"]), "text": _sentence_text(s),
+        "low_conf_words": [dict(x) for x in s.get("low_conf_words") or []],
+        "words": [dict(w) for w in s["words"]],
+    }
+    if s.get("keep") and "kept_idx" in s:
+        out["kept_idx"] = s["kept_idx"]
+    return out
 
 
 def words_from_sentences(sentences: Sequence[dict]) -> List[Word]:

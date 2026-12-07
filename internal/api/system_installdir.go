@@ -113,6 +113,9 @@ var installDirRow struct {
 
 // installDir is the installation directory the shell named ("" = none).
 func (s *Server) installDir() string {
+	if s.diag != nil {
+		return s.diag.installDir
+	}
 	if s.desktop == nil {
 		return ""
 	}

@@ -663,6 +663,7 @@ func (b *Backend) sendLecture(ctx context.Context, s *liveSession, set Settings,
 			// process in the cell ends.
 			return uploadErr(pa.Name, err)
 		}
+		b.noteUploadWorked(s)
 		name, sum = pa.Name, pa.SHA256
 	}
 	if cell.finished() {

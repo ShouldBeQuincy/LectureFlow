@@ -20,8 +20,8 @@ package web
 //     prompt(); in CSS, the strings of content:. Exceptions are listed in
 //     i18n/hardcode_allowlist.txt as "file:fragment  # reason", the fragment
 //     being exactly the reported literal;
-//   - key completeness: every catalog has the keys of zh-CN.json; en.json is
-//     complete, the other languages miss at most 2 % (absent files skip);
+//   - key completeness: every catalog and context.json has exactly the text
+//     keys of zh-CN.json (absent optional locale files skip);
 //   - parameter consistency: a key has the same {params} in every language
 //     (each plural form compared on its own);
 //   - plural forms: every plural object has each category that
@@ -42,6 +42,8 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+
+	"lectureflow/internal/model"
 )
 
 const (
@@ -76,6 +78,49 @@ func loadCatalog(t *testing.T, path string) catalog {
 		t.Fatalf("%s: %v", path, err)
 	}
 	return c
+}
+
+// W?? is the actual lecture-number placeholder when the term has no start.
+// No other catalog text needs consecutive question marks.
+func TestI18nTextIntegrity(t *testing.T) {
+	english := loadCatalog(t, filepath.Join(catalogDir, "en.json"))
+	questionCount := func(key string) int {
+		v := english[key]
+		if v == nil {
+			if pos := strings.LastIndexByte(key, '.'); pos >= 0 {
+				if forms, ok := english[key[:pos]].(map[string]any); ok {
+					v = forms[key[pos+1:]]
+					if v == nil {
+						v = forms["other"]
+					}
+				}
+			}
+		}
+		s, _ := v.(string)
+		return strings.Count(s, "?")
+	}
+	for _, locale := range append([]string{sourceLocale}, otherLocales(t)...) {
+		c := loadCatalog(t, filepath.Join(catalogDir, locale+".json"))
+		var check func(string, any)
+		check = func(key string, value any) {
+			switch v := value.(type) {
+			case string:
+				if locale != "en" && strings.Count(v, "?") > questionCount(key) {
+					t.Errorf("%s %s has more ASCII question marks than en: %q", locale, key, v)
+				}
+				if strings.ContainsRune(v, '\ufffd') || (strings.Contains(v, "??") && (key != "calendar.term_start.hint" || strings.Contains(strings.ReplaceAll(v, "W??", ""), "??"))) {
+					t.Errorf("%s %s contains damaged text: %q", locale, key, v)
+				}
+			case map[string]any:
+				for form, text := range v {
+					check(key+"."+form, text)
+				}
+			}
+		}
+		for key, value := range c {
+			check(key, value)
+		}
+	}
 }
 
 // duplicateKeys lists the keys that occur more than once at the top level.
@@ -158,37 +203,35 @@ func TestI18nKeyCompleteness(t *testing.T) {
 		}
 		sort.Strings(missing)
 		sort.Strings(extra)
-		if loc == "en" {
-			if len(missing) > 0 {
-				t.Errorf("en.json misses %d keys of zh-CN.json: %s", len(missing), strings.Join(missing, ", "))
-			}
-			if len(extra) > 0 {
-				t.Errorf("en.json has %d keys that zh-CN.json does not have: %s", len(extra), strings.Join(extra, ", "))
-			}
-			continue
-		}
-		limit := len(want) * 2 / 100
-		if len(missing) > limit {
-			t.Errorf("%s.json misses %d keys (more than 2%% = %d): %s", loc, len(missing), limit, strings.Join(missing, ", "))
-		} else if len(missing) > 0 {
-			t.Logf("%s.json misses %d keys (allowed up to %d): %s", loc, len(missing), limit, strings.Join(missing, ", "))
+		if len(missing) > 0 {
+			t.Errorf("%s.json misses %d keys of zh-CN.json: %s", loc, len(missing), strings.Join(missing, ", "))
 		}
 		if len(extra) > 0 {
-			t.Logf("%s.json has %d keys that zh-CN.json does not have: %s", loc, len(extra), strings.Join(extra, ", "))
+			t.Errorf("%s.json has %d keys that zh-CN.json does not have: %s", loc, len(extra), strings.Join(extra, ", "))
 		}
 	}
-	// Usage context (P14.8.1 step 2): reported, not enforced here.
+	// Usage context (P14.8.1 step 2) is part of the synchronized catalog:
+	// a new or removed UI key must update its translator guidance too.
 	if ctxPath := filepath.Join(catalogDir, "context.json"); fileExists(ctxPath) {
 		ctx := loadCatalog(t, ctxPath).textKeys()
-		var missing []string
+		var missing, extra []string
 		for k := range want {
 			if !ctx[k] {
 				missing = append(missing, k)
 			}
 		}
+		for k := range ctx {
+			if !want[k] {
+				extra = append(extra, k)
+			}
+		}
 		if len(missing) > 0 {
 			sort.Strings(missing)
-			t.Logf("context.json has no entry for %d keys: %s", len(missing), strings.Join(missing, ", "))
+			t.Errorf("context.json has no entry for %d keys: %s", len(missing), strings.Join(missing, ", "))
+		}
+		if len(extra) > 0 {
+			sort.Strings(extra)
+			t.Errorf("context.json has %d keys that zh-CN.json does not have: %s", len(extra), strings.Join(extra, ", "))
 		}
 	}
 }
@@ -1479,4 +1522,48 @@ func contains(list []string, s string) bool {
 func fileExists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
+}
+
+func TestLocaleRetriesFailedCatalog(t *testing.T) {
+	r2Node(t, "locale_retry_test.mjs", "reselecting a language")
+}
+
+func TestI18nOverageAndCreditTranslations(t *testing.T) {
+	english := loadCatalog(t, filepath.Join(catalogDir, "en.json"))
+	for _, locale := range append([]string{sourceLocale}, otherLocales(t)...) {
+		if locale == "en" {
+			continue
+		}
+		c := loadCatalog(t, filepath.Join(catalogDir, locale+".json"))
+		for _, key := range []string{"errors.llm.cli.overage", "provider.codex.credits.storage_unavailable", "provider.codex.credits.clear_failed", "provider.codex.credits.clear_retry"} {
+			if text, ok := c[key].(string); !ok || text == "" || text == english[key] {
+				t.Errorf("%s: missing translation for %s", locale, key)
+			}
+		}
+		message, _ := c["errors.llm.cli.overage"].(string)
+		for _, key := range []string{"provider.sub.usage.resume", "provider.anthropic.action.recheck", "provider.anthropic.overage.label"} {
+			if label, ok := c[key].(string); !ok || label == "" || !strings.Contains(message, label) {
+				t.Errorf("%s: paid overage message must quote %s", locale, key)
+			}
+		}
+	}
+}
+
+func TestI18nClaudeEffortLabels(t *testing.T) {
+	levels := model.EffortLevels(model.ProviderClaudeCLI, "opus", nil)
+	if len(levels) < 3 {
+		t.Fatalf("unexpected effort levels: %v", levels)
+	}
+	for _, locale := range append([]string{sourceLocale}, otherLocales(t)...) {
+		c := loadCatalog(t, filepath.Join(catalogDir, locale+".json"))
+		for _, level := range levels {
+			if label, ok := c["provider.sub.effort.level."+level].(string); !ok || label == "" {
+				t.Errorf("%s: missing label for Claude Code effort %s", locale, level)
+			}
+		}
+	}
+}
+
+func TestI18nCatalogLayoutLimits(t *testing.T) {
+	r2Node(t, "catalog_layout_limits_test.mjs", "catalog layout limits: ok")
 }

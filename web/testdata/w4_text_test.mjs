@@ -50,6 +50,12 @@ const tariff = {
 for (const loc of ['en', 'ru', 'hi', 'zh-CN', 'zh-TW', 'yue-Hant-HK']) {
   await I.setLocale(loc);
   assert.equal(I.getLocale(), loc);
+  const provider = I.t('common.model_choice.f_provider');
+  const model = I.t('common.model_choice.f_model');
+  for (const [field, label] of [['provider_id', provider], ['model', model], ['manual', U.listJoin([provider, model])]]) {
+    assert.equal(U.errorInfoText({ code: 'model_choice.manual_incomplete', params: { field } }),
+      I.t('errors.model_choice.manual_incomplete', { field: label }), loc);
+  }
   const sep = I.t('common.clause_sep');
   const main = I.t('warnings.prep.media_truncated', { declared: '1:00:00', processed: '18:00' });
   const extra = I.t('warnings.prep.low_volume');

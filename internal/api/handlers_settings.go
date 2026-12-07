@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -95,6 +96,7 @@ func (s *Server) providerView(ctx context.Context, p model.Provider, refs map[st
 		x := TariffState(*ts)
 		v.TariffState = &x
 	}
+	var catalog []model.CatalogModel
 	if pm, ok, err := s.set.ProbedModels(ctx, p.ID); err == nil && ok {
 		if pm.Models != nil {
 			v.Models = pm.Models
@@ -104,6 +106,12 @@ func (s *Server) providerView(ctx context.Context, p model.Provider, refs map[st
 			v.ModelsProbedAt = &at
 		}
 		v.ModelsError, v.ModelsErrorInfo = pm.Error, pm.ErrorInfo
+		catalog = pm.Catalog
+	}
+	// oai-step5: the subscription providers' account, sign-in, wait, …
+	// (subscription.go); the API-key types' views are unchanged
+	if p.Caps().Auth != model.AuthAPIKey {
+		s.fillSubscription(ctx, &v, p, catalog)
 	}
 	// T-PERF-03: the account limits the provider's answers reported (the
 	// llm client keeps them; a test's or legacy client may not)
@@ -165,16 +173,19 @@ func parseRoleParams(raw string) model.RoleParams {
 }
 
 // roleViews lists the roles in settings-page order (A5.3 角色分配; v2 G3.1
-// glossary_janitor with its hint, appendix D1 "默认" tag).
-func (s *Server) roleViews() []RoleView {
+// glossary_janitor with its hint, appendix D1 "默认" tag; oai-step5: the
+// reasoning effort of a per_model provider and its model's levels).
+func (s *Server) roleViews(ctx context.Context) []RoleView {
 	rows := s.set.Roles()
 	out := make([]RoleView, 0, len(model.Roles))
 	for _, role := range model.Roles {
 		r := rows[role]
 		raw := parseRoleParams(r.Params)
 		params := settings.ResolveParams(role, raw)
+		vFast := raw.FastResponse
 		v := RoleView{Role: role, Label: settings.RoleLabel(role), ProviderID: strOrNil(r.ProviderID), Model: strOrNil(r.Model),
 			Default: s.set.RoleDefault(role), Hint: settings.RoleHint(role), Thinking: model.ThinkingLevel(raw)}
+		v.FastResponse = vFast
 		if params.Temperature != nil {
 			v.Temperature = *params.Temperature
 		}
@@ -182,6 +193,9 @@ func (s *Server) roleViews() []RoleView {
 		v.MaxTokens = raw.MaxTokens // v3.2.x: as set, nil = automatic
 		if role == model.RoleTranslate {
 			v.Batch = raw.Batch
+		}
+		if r.ProviderID != nil && r.Model != nil {
+			v.Effort, v.EffortLevels = s.effortOf(ctx, *r.ProviderID, *r.Model, raw.Effort)
 		}
 		if _, err := s.set.RoleTarget(role); err != nil {
 			v.Error = err.Error()
@@ -207,7 +221,7 @@ func (s *Server) settingsView(ctx context.Context) (Settings, error) {
 	}
 	v := Settings{
 		Providers: provs,
-		Roles:     s.roleViews(),
+		Roles:     s.roleViews(ctx),
 		ASR:       s.set.ASR(),
 		General:   s.set.General(),
 		DefaultBaseURLs: map[string]string{
@@ -216,6 +230,9 @@ func (s *Server) settingsView(ctx context.Context) (Settings, error) {
 		},
 	}
 	v.CredentialsErrorInfo = settings.CredentialsErrorInfo() // sec3 L2
+	// oai-step5 (subscription.go): the risk confirmations and the public
+	// prices' sources
+	v.Experimental, v.PublicPrices = s.experimentalViews(), PublicPriceSources()
 	if s.sc != nil {
 		v.GPUTotalMB = s.sc.GPUTotalMB(ctx) // perf-fix: no nvidia-smi run per request
 	}
@@ -346,9 +363,37 @@ func (s *Server) putGeneral(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = s.set.UpdateGeneral(r.Context(), func(in *model.GeneralSettings) error {
+		var fields map[string]json.RawMessage
+		_ = json.Unmarshal(body, &fields)
+		previous := in.DailyBudgets
+		if _, ok := fields["daily_budgets"]; ok {
+			in.DailyBudgets = nil
+		}
 		// as decodeJSON: the first JSON value of the body
 		if json.NewDecoder(bytes.NewReader(body)).Decode(in) != nil {
 			return apiErr(http.StatusBadRequest, "request.bad_json", nil)
+		}
+		if _, modern := fields["daily_budgets"]; modern {
+			normalized, conflict := settings.MergeBudgetPatch(previous, in.DailyBudgets)
+			if conflict {
+				return apiErr(http.StatusBadRequest, settings.CodeBudgetInvalid, nil)
+			}
+			in.DailyBudgets = normalized
+			in.DailyBudgetsConfirmed = true
+		}
+		if _, old := fields["daily_budget"]; old {
+			if _, modern := fields["daily_budgets"]; !modern {
+				currency := "CNY"
+				if len(in.DailyBudgets) == 1 {
+					for c := range in.DailyBudgets {
+						currency = c
+					}
+				}
+				if in.DailyBudgets == nil {
+					in.DailyBudgets = map[string]float64{}
+				}
+				in.DailyBudgets[currency] = in.DailyBudget
+			}
 		}
 		return nil
 	})
@@ -380,7 +425,8 @@ func providerInput(in ProviderInput) settings.ProviderInput {
 		Name: in.Name, Type: in.Type, BaseURL: in.BaseURL, APIKey: in.APIKey,
 		MaxConcurrency: in.MaxConcurrency, RPM: in.RPM, BalanceAPI: in.BalanceAPI,
 		PriceInput: in.PriceInput, PriceCacheHit: in.PriceCacheHit, PriceOutput: in.PriceOutput,
-		Currency: in.Currency, ClearPrices: in.ClearPrices, OffpeakOnly: in.OffpeakOnly,
+		Currency: in.Currency, RequireCurrency: true, ClearPrices: in.ClearPrices, OffpeakOnly: in.OffpeakOnly,
+		AllowPaidOverage: in.AllowPaidOverage,
 	}
 	switch t := strings.TrimSpace(string(in.Tariff)); {
 	case t == "":
@@ -430,26 +476,48 @@ func (s *Server) patchProvider(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	old, _ := s.set.Provider(r.PathValue("id"))
 	p, err := s.set.UpdateProvider(r.Context(), r.PathValue("id"), providerInput(in))
 	if err != nil {
 		s.fail(w, r, notFoundAs(err, "provider.not_found"))
 		return
+	}
+	if p.AllowOverage && !old.AllowOverage && s.sc != nil {
+		// oai-step5: paid overage allowed now, so a provider waiting for
+		// plan_limit:overage goes on
+		s.sc.ResumeProvider(p.ID)
 	}
 	s.respondProvider(w, r, p, http.StatusOK)
 }
 
 // DELETE /api/providers/{id}: 409 while a role uses it; otherwise 200 with
 // the number of old snapshots that can no longer "沿用原模型" (A5.3).
+// oai-step5: a provider whose sign-in LectureFlow keeps (an OAuth track) is
+// signed out first, as far as that goes (signOutBeforeDelete), and the
+// answer says how (sign_out); the deletion never fails because the
+// revocation did.
 func (s *Server) deleteProvider(w http.ResponseWriter, r *http.Request) {
 	if !s.requireSettings(w) {
 		return
 	}
-	info, err := s.set.DeleteProvider(r.Context(), r.PathValue("id"))
+	id := r.PathValue("id")
+	p, ok := s.set.Provider(id)
+	usesCLI := ok && p.Caps().Auth == model.AuthCLILogin
+	var signOut *ProviderLogoutResult
+	if ok && !usesCLI && len(s.set.UsedByRoles(id)) == 0 {
+		signOut = s.signOutBeforeDelete(r.Context(), p)
+	}
+	info, err := s.set.DeleteProvider(r.Context(), id)
 	if err != nil {
 		s.fail(w, r, notFoundAs(err, "provider.not_found"))
 		return
 	}
-	out := ProviderDeleteResult{SnapshotRefs: info.SnapshotRefs}
+	if usesCLI {
+		// The CLI sign-in belongs to the user. Seal its passive receiver
+		// only after deletion succeeds, so a failed delete can keep using it.
+		s.forgetUsage(id)
+	}
+	out := ProviderDeleteResult{SnapshotRefs: info.SnapshotRefs, SignOut: signOut}
 	if info.SnapshotRefs > 0 {
 		// Transitional Chinese text (frozen string field); the front end
 		// words it from snapshot_refs.
@@ -466,17 +534,106 @@ func (s *Server) providerOr404(w http.ResponseWriter, r *http.Request) (model.Pr
 	return p, ok
 }
 
+// signOutTimeout bounds the sign-out before a provider is deleted or an
+// Experimental type is switched off (the revocation is one request).
+const signOutTimeout = 15 * time.Second
+
+// signOutBeforeDelete signs p out at its service before it is deleted, when
+// LectureFlow keeps its sign-in (an OAuth track): the refresh token is
+// revoked and the local credential cleared. Best effort: the deletion goes
+// on whatever happens here, and removes the stored credential anyway. The
+// outcome is returned for the answer (nil for any other type: not for
+// cli_login, where signing out would end the user's sign-in of the CLI
+// itself). A sign-out that failed (e.g. subauth.data_key_unavailable: the
+// stored credential cannot be read in this run) is had_credential (a
+// credential was stored) without revoked, with the failure as
+// revoke_error; when nothing was stored there was nothing to revoke and no
+// error is reported.
+func (s *Server) signOutBeforeDelete(ctx context.Context, p model.Provider) *ProviderLogoutResult {
+	s.forgetUsage(p.ID) // cancel the old account's observations before signing out
+	if model.TrackOf(p.Type) == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, signOutTimeout)
+	defer cancel()
+	had := s.hasOAuthCredential(ctx, p.ID)
+	lb := s.loginBackend(p)
+	if lb == nil {
+		return &ProviderLogoutResult{HadCredential: had}
+	}
+	res, err := lb.Logout(ctx, p)
+	if err != nil {
+		info := revokeErrorInfo(ctx, err)
+		slog.Info("provider not signed out before its deletion", "provider", p.ID, "code", info.Code)
+		out := &ProviderLogoutResult{HadCredential: had}
+		if had {
+			out.RevokeError = &info
+		}
+		return out
+	}
+	if res.HadCredential && !res.Revoked {
+		slog.Info("provider's sign-in not confirmed revoked before its deletion", "provider", p.ID)
+	}
+	return &res
+}
+
+// hasOAuthCredential reports whether the provider has a stored OAuth
+// credential (the row only: nothing is decrypted); false when the store
+// keeps none or cannot say.
+func (s *Server) hasOAuthCredential(ctx context.Context, providerID string) bool {
+	oc, ok := s.st.(db.OAuthCredentialStore)
+	if !ok {
+		return false
+	}
+	has, err := oc.HasOAuthCredential(ctx, providerID)
+	return err == nil && has
+}
+
+// revokeErrorInfo is a failed sign-out as {code, params}: the sign-in
+// manager's code (subauthHTTPError), else the classified code without its
+// detail (the answer carries no error text of another package).
+func revokeErrorInfo(ctx context.Context, err error) model.ErrorInfo {
+	if he, ok := err.(*httpError); ok {
+		return he.info
+	}
+	_, info := classify(ctx, err, "", nil)
+	if info.Code == "" {
+		info.Code = "server.internal"
+	}
+	info.Detail = ""
+	return info
+}
+
+// catalogIDs are the ids of a model catalog, sorted and without duplicates
+// (ProbedModels.Models of a server catalog).
+func catalogIDs(c []model.CatalogModel) []string {
+	if c == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(c))
+	for _, m := range c {
+		if m.ID != "" && !seen[m.ID] {
+			seen[m.ID] = true
+			out = append(out, m.ID)
+		}
+	}
+	sort.Strings(out)
+	model.SortRiskModels(out, c)
+	return out
+}
+
 // POST /api/providers/{id}/test: one minimal request (A5.3 测试连接).
 func (s *Server) testProvider(w http.ResponseWriter, r *http.Request) {
 	if !s.requireSettings(w) {
 		return
 	}
 	p, ok := s.providerOr404(w, r)
-	if !ok {
+	if !ok || s.experimentalRefused(w, p) { // oai-step7 (codex_account.go)
 		return
 	}
 	modelName := s.set.TestModel(r.Context(), p.ID)
-	res := s.testConn(r.Context(), p, modelName)
+	res := s.testConn(r.Context(), p, modelName, nil)
 	if r.Context().Err() != nil {
 		return
 	}
@@ -494,14 +651,24 @@ func (s *Server) probeProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	p, ok := s.providerOr404(w, r)
-	if !ok {
+	if !ok || s.experimentalRefused(w, p) { // oai-step7 (codex_account.go)
 		return
 	}
-	models, err := s.probe(ctx, p)
+	var models []string
+	var catalog []model.CatalogModel
+	var err error
+	if p.Caps().ModelCatalog == model.CatalogServer {
+		// oai-step5: the service's own list with what each model declares
+		// (the roles' effort levels); Models are its ids, sorted
+		catalog, err = s.probeCatalog(ctx, p)
+		models = catalogIDs(catalog)
+	} else {
+		models, err = s.probe(ctx, p)
+	}
 	if ctx.Err() != nil {
 		return
 	}
-	pm := model.ProbedModels{Models: models, ProbedAt: s.now().UTC().Format(time.RFC3339)}
+	pm := model.ProbedModels{Models: models, ProbedAt: s.now().UTC().Format(time.RFC3339), Catalog: catalog}
 	if err != nil {
 		pm.Error = "探测模型失败：" + err.Error()
 		// v2 P14.3: the probe's code (llm.probe.*), the text as the detail
@@ -510,9 +677,9 @@ func (s *Server) probeProvider(w http.ResponseWriter, r *http.Request) {
 		if errors.As(err, &ce) {
 			pm.ErrorInfo.Code, pm.ErrorInfo.Params = ce.Info.Code, ce.Info.Params
 		}
-		pm.Models = []string{}
+		pm.Models, pm.Catalog = []string{}, nil
 		if old, ok, perr := s.set.ProbedModels(ctx, p.ID); perr == nil && ok && old.Models != nil {
-			pm.Models = old.Models
+			pm.Models, pm.Catalog = old.Models, old.Catalog
 		}
 	}
 	if pm.Models == nil {

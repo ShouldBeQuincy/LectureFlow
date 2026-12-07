@@ -1,0 +1,10 @@
+# Constructed from the documentation, not a real recording (依据文档构造，非真实录制).
+# system/api_retry as documented for the Agent SDK (attempt, max_retries,
+# retry_delay_ms, error_status, error); the rest follows ../real/a1-*.
+stdout {"type":"system","subtype":"init","cwd":"C:\\Users\\user\\cwd","session_id":"00000000-0000-4000-8000-000000000001","tools":[],"mcp_servers":[],"model":"claude-haiku-5-5","permissionMode":"default","slash_commands":[],"apiKeySource":"none","claude_code_version":"2.1.330","output_style":"default"}
+stdout {"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"retry_delay_ms":500,"error_status":529,"error":"overloaded_error","session_id":"00000000-0000-4000-8000-000000000001"}
+stdout {"type":"system","subtype":"api_retry","attempt":2,"max_retries":10,"retry_delay_ms":1000,"error_status":529,"error":"overloaded_error","session_id":"00000000-0000-4000-8000-000000000001"}
+stdout {"type":"stream_event","event":{"type":"message_start","message":{"model":"claude-haiku-5-5","id":"msg_PLACEHOLDER01","type":"message","role":"assistant","content":[]}},"session_id":"00000000-0000-4000-8000-000000000001","parent_tool_use_id":null}
+stdout {"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_PLACEHOLDER01","type":"message","role":"assistant","content":[{"type":"text","text":"pong"}],"stop_reason":null},"parent_tool_use_id":null,"session_id":"00000000-0000-4000-8000-000000000001"}
+stdout {"type":"result","subtype":"success","is_error":false,"terminal_reason":"completed","api_error_status":null,"num_turns":1,"stop_reason":"end_turn","total_cost_usd":0.0001,"usage":{"input_tokens":2,"cache_creation_input_tokens":0,"cache_read_input_tokens":685,"output_tokens":4,"output_tokens_details":{"thinking_tokens":0},"cache_creation":{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":0}},"modelUsage":{"claude-haiku-5-5":{"inputTokens":2,"outputTokens":4}},"permission_denials":[],"result":"pong"}
+exit 0

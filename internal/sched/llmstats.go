@@ -70,6 +70,9 @@ func (r *run) touch() {
 
 // ReportRequest implements RequestSink.
 func (r *run) ReportRequest(ev RequestEvent) {
+	if r.onRequest != nil {
+		r.onRequest(ev) // the API pool's trial of a provider (provider_hold.go); outside r.smu
+	}
 	at := ev.At
 	if at.IsZero() {
 		at = r.clock()

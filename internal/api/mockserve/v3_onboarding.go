@@ -66,8 +66,8 @@ var obFlag = flag.String("onboarding", "", "onboarding mode for every scenario: 
 // obInstallDuration is how long a whole simulated install downloads (tests
 // shorten it); verifying and installing take obPhase each after that.
 var (
-	obInstallDuration = 24 * time.Second
-	obPhase           = 1200 * time.Millisecond
+	obInstallDuration = newRaceConfig(24 * time.Second)
+	obPhase           = newRaceConfig(1200 * time.Millisecond)
 )
 
 const (
@@ -559,10 +559,10 @@ func (st *obState) advance(t *obTask, now time.Time) {
 			t.base, t.state, t.doneAt = t.total, "verifying", t.runStart.Add(time.Duration(float64(t.total-t.base)/t.speed*float64(time.Second)))
 		}
 	}
-	if t.state == "verifying" && now.Sub(t.doneAt) >= obPhase {
+	if t.state == "verifying" && now.Sub(t.doneAt) >= obPhase.Load() {
 		t.state = "installing"
 	}
-	if t.state == "installing" && now.Sub(t.doneAt) >= 2*obPhase {
+	if t.state == "installing" && now.Sub(t.doneAt) >= 2*obPhase.Load() {
 		t.state = "done"
 		for _, it := range t.items {
 			st.installed[it.ID] = true
@@ -691,7 +691,7 @@ func (m *mock) obInstall(w http.ResponseWriter, r *http.Request, s *store) {
 		t.items = append(t.items, obItem{ID: id, Total: c.DownloadBytes, Source: src})
 		t.total += c.DownloadBytes
 	}
-	dur := obInstallDuration
+	dur := obInstallDuration.Load()
 	if obToolsOnly(todo) {
 		dur /= 4 // the Google Cloud CLI of the Colab branch is a small download
 	}

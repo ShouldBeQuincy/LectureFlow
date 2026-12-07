@@ -1,0 +1,8 @@
+# Constructed from the documentation, not a real recording (依据文档构造，非真实录制).
+# The rate_limit_event shape is the real one of 2.1.330 (../real/a1-*), with
+# status "rejected" (seen only as "allowed" so far) and a rejecting window.
+stdout {"type":"system","subtype":"init","cwd":"C:\\Users\\user\\cwd","session_id":"00000000-0000-4000-8000-000000000001","tools":[],"mcp_servers":[],"model":"claude-sonnet-5-5","permissionMode":"default","slash_commands":[],"apiKeySource":"none","claude_code_version":"2.1.330","output_style":"default"}
+stdout {"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1800003600,"rateLimitType":"five_hour","overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false,"unifiedWindows":{"seven_day":{"utilization":0.4,"resetsAt":1800500000,"status":"allowed"},"five_hour":{"utilization":1,"resetsAt":1800003600,"status":"rejected"}}},"uuid":"00000000-0000-4000-8000-000000000003","session_id":"00000000-0000-4000-8000-000000000001"}
+stdout {"type":"assistant","message":{"id":"00000000-0000-4000-8000-000000000002","model":"<synthetic>","role":"assistant","stop_reason":"stop_sequence","type":"message","content":[{"type":"text","text":"Server is temporarily limiting requests"}]},"parent_tool_use_id":null,"session_id":"00000000-0000-4000-8000-000000000001","error":"rate_limit","is_api_error_message":true}
+stdout {"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","api_error_status":429,"num_turns":1,"stop_reason":"stop_sequence","total_cost_usd":0,"usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0},"modelUsage":{},"permission_denials":[],"result":"Server is temporarily limiting requests"}
+exit 1

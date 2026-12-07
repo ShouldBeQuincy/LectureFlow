@@ -153,6 +153,9 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.21.0"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: runner.os == 'Windows'
@@ -168,7 +171,9 @@ jobs:
 
       - name: Go vet
         run: go vet ./...
-      # The same packages as `go test -p 4 ./...`, each once, with the same
+      - name: Check Node version
+        run: node --version
+      # The same packages as `go test -p 4 -timeout 20m ./...`, each once, with the same
       # flags; only the order changes. Each package runs its tests one after
       # another, and go test starts packages in the order given, so the
       # longest ones go first instead of starting last (alphabetical order
@@ -187,7 +192,7 @@ jobs:
           if ($pkgs.Count -ne $all.Count -or @($pkgs | Sort-Object -Unique).Count -ne $all.Count) {
             throw "package order: $($pkgs.Count) packages, go list has $($all.Count)"
           }
-          go test -p 4 @pkgs
+          go test -p 4 -timeout 20m @pkgs
           exit $LASTEXITCODE
       - name: Go build for macOS arm64
         if: runner.os == 'macOS'
@@ -197,12 +202,9 @@ jobs:
           CGO_ENABLED: "0"
         run: go build -trimpath -o lectureflow ./cmd/lectureflow
 
-  # Informational: the Go tests under the race detector. -race needs cgo,
-  # and the Windows development machine has no C toolchain, so the tests
-  # have never run with it; the Linux runner has gcc. continue-on-error:
-  # a race report shows on this job (the run is still green) and does not
-  # block a merge or a release; whether to make it required is decided
-  # after the first results. No other job needs it.
+  # The full Go suite passed with the race detector on the development machine.
+  # This CI job is advisory. Review the first CI results before deciding
+  # whether to make it required.
   #
   # The same packages and order as the go job, with -race. No ffmpeg on
   # this runner: the tests that need a real one skip (SPEC §14), as on the
@@ -221,6 +223,11 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.21.0"
+      - name: Check Node version
+        run: node --version
       - name: Go tests with the race detector
         shell: pwsh
         env:

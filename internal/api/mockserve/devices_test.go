@@ -26,9 +26,9 @@ import (
 
 func fastSelfTest(t *testing.T) {
 	t.Helper()
-	old := selftestScale
-	selftestScale = 0.004 // a whole test in about 0.1 s
-	t.Cleanup(func() { selftestScale = old })
+	old := selftestScale.Load()
+	selftestScale.Store(0.004) // a whole test in about 0.1 s
+	t.Cleanup(func() { selftestScale.Store(old) })
 }
 
 func deviceByID(vs []api.ASRDeviceView, id string) *api.ASRDeviceView {
@@ -46,8 +46,11 @@ func wantCode(t *testing.T, method, url string, body any, status int, code strin
 	t.Helper()
 	got, b := rawCall(t, method, url, body)
 	var e api.ErrorBody
-	if got != status || json.Unmarshal(b, &e) != nil || e.Error.Code != code {
-		t.Fatalf("%s %s: %d %s, want %d with code %s", method, url, got, b, status, code)
+	if err := checkMockResponse(got, status, b, &e); err != nil {
+		t.Fatalf("%s %s: %v, want error %s", method, url, err, code)
+	}
+	if e.Error.Code != code {
+		t.Fatalf("%s %s: status %d, expected error code %s", method, url, got, code)
 	}
 	cat := map[string]struct {
 		Params []string `json:"params"`
@@ -304,8 +307,8 @@ func TestMockSelfTest(t *testing.T) {
 
 func TestMockSelfTestNoAudio(t *testing.T) {
 	// SPEC-v3 V4.3: blocked only in a build without the bundled sample.
-	*noSampleFlag = true
-	t.Cleanup(func() { *noSampleFlag = false })
+	noSampleTestOverride.Store(true)
+	t.Cleanup(func() { noSampleTestOverride.Store(false) })
 	srv := testServer(t)
 	var vs []api.ASRDeviceView
 	doJSON(t, "GET", srv.URL+"/api/asr/devices?mock=empty", nil, http.StatusOK, &vs)

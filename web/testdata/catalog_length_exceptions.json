@@ -1,0 +1,35 @@
+{
+  "en": {
+    "common.zh_edit_note": 50,
+    "common.status.running_resuming": 62,
+    "common.pipe.k_device": 16,
+    "waiting.remote_fallback_ssh": 174,
+    "player.menu.retranslate_current": 41,
+    "player.menu.retranslate_current_hint": 42,
+    "player.chap.count": 14,
+    "course.lectures.batch.select_course": 30,
+    "resources.devices.apple_mem": 30,
+    "resources.power.to_settings": 34,
+    "settings.provider.key_unreadable": 34,
+    "selftest.apply_pick": 31,
+    "system.group.mlx": 27,
+    "system.install_local": 42,
+    "menu.course.export_cite_zh": 42,
+    "menu.export.zh_hant": 31,
+    "menu.export.cite_json_desc": 111,
+    "remote.state.setup": 25
+  },
+  "ru": {
+    "player.angle.name_1": 15,
+    "player.angle.osd_pip_off": 25,
+    "settings.downloads.title": 17,
+    "system.ext.register": 22
+  },
+  "hi": {
+    "common.duration.ms": 18,
+    "common.duration.hm": 17,
+    "player.menu.retranslate_current_hint": 41,
+    "course.filename.matched": 31,
+    "provider.anthropic.overage.label": 33
+  }
+}

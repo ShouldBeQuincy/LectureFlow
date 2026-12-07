@@ -46,7 +46,8 @@ func ColabCard(st colab.Status, running []sched.RunningASR, titles map[string]mo
 		lecture[r.JobID] = r.LectureID
 	}
 	for _, j := range st.Jobs {
-		cj := remote.CardJob{LectureID: lecture[j.JobID], JobID: j.JobID, Stage: cardStage(j), Split: j.Split, Reconnect: j.Reconnect}
+		cj := remote.CardJob{LectureID: lecture[j.JobID], JobID: j.JobID, Stage: cardStage(j), Split: j.Split, Reconnect: j.Reconnect,
+			WaitingFor: j.WaitingFor}
 		cj.LectureTitle = titles[cj.LectureID].Title
 		p := math.Max(0, math.Min(1, j.Overall))
 		cj.Progress = &p

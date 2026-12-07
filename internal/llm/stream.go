@@ -168,8 +168,9 @@ type streamOutcome struct {
 	// events of any kind / two consecutive non-ping events; -1 = fewer than
 	// two such events (SEC6 O1: observation for the real acceptance run).
 	lastContent, maxGap, maxContentGap time.Duration
-	// readStart: when reading the stream began (since the request was sent,
-	// about headers_ms). firstEvent / firstContent (R17 S7): the time from
+	// readStart: when response body reading began (since the request was sent,
+	// about headers_ms, before any Responses prefix inspection).
+	// firstEvent / firstContent (R17 S7): the time from
 	// readStart to the first event, pings and comment lines included / to
 	// the first event other than ping; -1 = none arrived. The wait a
 	// buffering gateway or proxy causes before message_start shows here and
@@ -177,9 +178,11 @@ type streamOutcome struct {
 	readStart, firstEvent, firstContent time.Duration
 	// started: message_start arrived. usage: the usage the stream reported
 	// so far (tokens only), valid when hasUsage (SEC4 M1).
-	started  bool
-	usage    Result
-	hasUsage bool
+	started       bool
+	usage         Result
+	hasUsage      bool
+	usageComplete bool // both input and final output counts arrived
+	partialCounts bool // the stream reported input and output so far
 }
 
 // failWith returns e carrying the usage the stream reported (SEC4 M1): a
@@ -187,18 +190,21 @@ type streamOutcome struct {
 func (o *streamOutcome) failWith(e *attemptErr) *attemptErr {
 	if o != nil && o.hasUsage && e.kind != failTruncated && e.kind != failRefusal {
 		e.res, e.usage = o.usage, true
+		e.usageMissing = !o.partialCounts
 	}
 	return e
 }
 
 // streamHooks are what readAnthropicStream reports while it reads.
 type streamHooks struct {
-	since func() time.Duration // time since the request was sent
-	touch func()               // an event arrived (idle timeout); nil = none
-	alive func()               // an event arrived (the job's last activity; throttled by the caller); nil = none
-	phase func(string)         // the first delta of model.LLMPhase* arrived; nil = none
-	start func()               // the first message_start arrived (WithFirstEventHook); nil = none
-	keep  *bytes.Buffer        // the raw stream, for the debug log; nil = not kept
+	since        func() time.Duration // time since the request was sent
+	readStart    time.Duration        // optional Responses body-read start, before prefix inspection
+	readStartSet bool
+	touch        func()        // an event arrived (idle timeout); nil = none
+	alive        func()        // an event arrived (the job's last activity; throttled by the caller); nil = none
+	phase        func(string)  // the first delta of model.LLMPhase* arrived; nil = none
+	start        func()        // the first message_start arrived (WithFirstEventHook); nil = none
+	keep         *bytes.Buffer // the raw stream, for the debug log; nil = not kept
 }
 
 // countingReader counts the bytes read.
@@ -320,6 +326,7 @@ type anthropicStream struct {
 	started, stopped bool
 	id               string
 	usage            map[string]json.RawMessage
+	hasOutputDelta   bool // message_start only contains a preliminary output count
 	stopReason       string
 	category         string
 	text             strings.Builder
@@ -645,7 +652,9 @@ func (s *anthropicStream) event(name string, data []byte) bool {
 			return false
 		}
 		// The usage first: a failure below still counts it (SEC4 M1).
-		s.mergeUsage(ev.Usage)
+		if s.mergeUsage(ev.Usage) {
+			s.hasOutputDelta = true
+		}
 		var d evMessageDelta
 		decoded, ok := objectField(ev.Delta, &d)
 		if !ok {
@@ -706,14 +715,14 @@ func (s *anthropicStream) firstToken() bool {
 
 // mergeUsage lays the fields of raw over the usage so far: message_start
 // brings the input side, message_delta the (cumulative) output tokens and
-// possibly updated input-side counts.
-func (s *anthropicStream) mergeUsage(raw json.RawMessage) {
+// possibly updated input-side counts. It reports whether this event carried an output count.
+func (s *anthropicStream) mergeUsage(raw json.RawMessage) bool {
 	if len(raw) == 0 || string(raw) == "null" {
-		return
+		return false
 	}
 	var m map[string]json.RawMessage
 	if json.Unmarshal(raw, &m) != nil {
-		return
+		return false
 	}
 	if s.usage == nil {
 		s.usage = map[string]json.RawMessage{}
@@ -723,6 +732,8 @@ func (s *anthropicStream) mergeUsage(raw json.RawMessage) {
 			s.usage[k] = v
 		}
 	}
+	_, hasOutput := tokenCount(m["output_tokens"])
+	return hasOutput
 }
 
 // usageCount reads a token count of the usage (0 when absent or not a number).
@@ -744,11 +755,15 @@ func (s *anthropicStream) finish() {
 		usage, _ := json.Marshal(s.usage) // keys sorted
 		o.meta.usage = usageOf(usage)
 		o.meta.reasoningTokens = anthropicThinkingTokens(usage)
+		input, hasInput := tokenCount(s.usage["input_tokens"])
+		output, hasOutput := tokenCount(s.usage["output_tokens"])
+		o.partialCounts = hasInput && hasOutput
+		o.usageComplete = o.partialCounts && s.hasOutputDelta
 		read := s.usage["cache_read_input_tokens"]
 		o.usage = Result{
-			PromptTokens:     usageCount(s.usage["input_tokens"]) + usageCount(read) + usageCount(s.usage["cache_creation_input_tokens"]),
+			PromptTokens:     input + usageCount(read) + usageCount(s.usage["cache_creation_input_tokens"]),
 			CacheHitTokens:   usageCount(read),
-			CompletionTokens: usageCount(s.usage["output_tokens"]),
+			CompletionTokens: output,
 		}
 		o.hasUsage = s.started
 	}
@@ -760,9 +775,9 @@ func (s *anthropicStream) finish() {
 	case !s.started:
 		o.aerr = &attemptErr{kind: failEnvelope, err: errors.New("the stream has no message_start")}
 	case s.stopReason == stopMaxTokens: // with or without message_stop (SEC4 L9)
-		o.aerr = &attemptErr{kind: failTruncated, res: res, err: errors.New("stop_reason max_tokens")}
+		o.aerr = &attemptErr{kind: failTruncated, res: res, usageMissing: !o.usageComplete, err: errors.New("stop_reason max_tokens")}
 	case s.stopReason == stopRefusal:
-		o.aerr = &attemptErr{kind: failRefusal, res: res, err: errors.New("stop_reason refusal"), category: s.category}
+		o.aerr = &attemptErr{kind: failRefusal, res: res, usageMissing: !o.usageComplete, err: errors.New("stop_reason refusal"), category: s.category}
 	case !s.stopped:
 		o.aerr = &attemptErr{kind: failEnvelope, err: errors.New("the stream ended before message_stop")}
 	default:

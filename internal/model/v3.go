@@ -30,7 +30,15 @@ const (
 
 // waiting_for values of the Colab backend (V14.5, SPEC §9.5).
 const (
-	WaitRemoteQueue   = "remote_queue"   // waiting for Colab to assign the accelerator
+	WaitRemoteQueue = "remote_queue" // waiting for Colab to assign the accelerator
+	// WaitRemoteCaptcha (C214): Colab asks for a reCAPTCHA before it assigns
+	// a runtime, and refuses every request meanwhile. Observed 2026-11-23:
+	// the request lifted by itself after 2–3 minutes; the backend keeps
+	// asking all the while. Opening Colab once in a browser with the same
+	// Google account answers it. Like WaitRemoteQueue it is only a
+	// stats.remote reason of a lecture waiting for its accelerator (the
+	// borrowing goes on).
+	WaitRemoteCaptcha = "remote_captcha"
 	WaitRemoteWindow  = "remote_window"  // this borrowing session's fair-use window is used up
 	WaitRemoteAuth    = "remote_auth"    // credential expired or missing: authorise again
 	WaitRemoteBalance = "remote_balance" // not enough compute units

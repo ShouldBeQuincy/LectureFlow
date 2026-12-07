@@ -39,7 +39,7 @@ func TestPipeSecurityDescriptor(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	h := windows.Handle(c.(*pipeConn).Fd())
+	h := windows.Handle(c.(*pipeConn).File.Fd())
 	sd, err := windows.GetSecurityInfo(h, windows.SE_KERNEL_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		t.Fatal(err)

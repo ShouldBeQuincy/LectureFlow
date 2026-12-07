@@ -1,0 +1,7 @@
+{
+ "state": "signed_in",
+ "account_label": "you@example.com",
+ "plan": "plus",
+ "since": "2026-01-01T00:00:00Z",
+ "login_binding": "example-only-login"
+}

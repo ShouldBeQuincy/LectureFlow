@@ -178,6 +178,8 @@ export const api = {
   // v1.1 A9, A10, A5. The dashboard, resources and settings reads are
   // quiet: their cards show the error themselves (with a retry button).
   dashboard: () => request('GET', '/api/dashboard', undefined, { quiet: true }), // Dashboard
+  importPause: () => get('/api/app/import-pause', { quiet: true }),
+  startImported: () => post('/api/app/import-start', undefined, { quiet: true }),
   resources: () => request('GET', '/api/resources', undefined, { quiet: true }), // Resources
   settings: () => request('GET', '/api/settings', undefined, { quiet: true }), // Settings
   setRole: (role, providerId, model, params) => put(`/api/settings/roles/${enc(role)}`, { provider_id: providerId, model, params: params || {} }), // Settings
@@ -567,7 +569,7 @@ function newClientId() {
   return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
 }
 
-function pageVisible() {
+export function pageVisible() {
   return document.visibilityState !== 'hidden' && shellVisible;
 }
 

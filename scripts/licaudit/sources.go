@@ -144,11 +144,16 @@ func auditNPMLock(opt Options, r *Report, al *allowlist, spec npmLock) error {
 			c.Note = "bundles Chromium; its notices ship with the app (LICENSES.chromium.html)"
 		}
 		dir := filepath.Join(opt.Root, filepath.FromSlash(spec.base), filepath.FromSlash(k))
-		if primary, notices, err := licenseFiles(dir); err == nil {
-			if primary != nil {
-				c.Texts = append(c.Texts, *primary)
-			}
-			c.Texts = append(c.Texts, notices...)
+		primary, notices, err := licenseFiles(dir)
+		if err != nil && opt.RequireNPMTexts {
+			return fmt.Errorf("reading license files for %s@%s: %w", name, p.Version, err)
+		}
+		if primary != nil {
+			c.Texts = append(c.Texts, *primary)
+		}
+		c.Texts = append(c.Texts, notices...)
+		if opt.RequireNPMTexts && !hasNPMLicenseText(c) {
+			return fmt.Errorf("missing license text for %s@%s in %s", name, p.Version, dir)
 		}
 		judge(r, al, c)
 	}
@@ -156,6 +161,30 @@ func auditNPMLock(opt Options, r *Report, al *allowlist, spec npmLock) error {
 		r.Warnings = append(r.Warnings, fmt.Sprintf(spec.devNote, dev))
 	}
 	return nil
+}
+
+// Alternate license filenames can include the SPDX ID, e.g. LICENSE-MIT
+// or LICENSES/Apache-2.0.txt.
+var npmNamedLicense = regexp.MustCompile(`(?i)^(?:LICEN[CS]E[-.]|COPYING[-.]|LICENSES/)(.+?)(?:\.(?:txt|md|rst))?$`)
+
+// A NOTICE or bundled third-party attribution alone is not the package license.
+func hasNPMLicenseText(c Component) bool {
+	for _, text := range c.Texts {
+		if strings.TrimSpace(text.Text) == "" {
+			continue
+		}
+		if isPrimaryLicenseName(text.File) {
+			return true
+		}
+		if m := npmNamedLicense.FindStringSubmatch(text.File); m != nil {
+			for _, id := range tokenize(c.License) {
+				if strings.EqualFold(id, m[1]) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // --- Python ----------------------------------------------------------------------

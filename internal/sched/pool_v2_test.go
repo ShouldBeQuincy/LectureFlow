@@ -141,9 +141,18 @@ func TestPoolPricesEachRequestByItsStart(t *testing.T) {
 // one the run prices the tokens itself as before.
 func TestReportUsageCost(t *testing.T) {
 	r := &run{}
-	r.cfgCost = func(d model.JobStats) (float64, bool) { return float64(d.PromptTokens) / 1000, true }
+	r.cfgCost = func(d model.JobStats) model.RequestEstimate {
+		return model.RequestEstimate{Amount: float64(d.PromptTokens) / 1000, Currency: "CNY", Priced: true}
+	}
 	ctx := WithStatsSink(context.Background(), r)
-	ReportUsageCost(ctx, 1000, 100, 50, 0.25, true)
+	legacy := &run{cfgCost: r.cfgCost}
+	legacyCtx := WithStatsSink(context.Background(), legacy)
+	ReportUsageCost(legacyCtx, 1000, 100, 50, 0.25, true)
+	ReportUsageCost(legacyCtx, 2000, 0, 0, 0, false)
+	if st := legacy.stats; st.PromptTokens != 3000 || st.CompletionTokens != 100 || st.CacheHitTokens != 50 || st.Requests != 2 || len(st.UnknownCosts) != 1 || st.UnknownCosts[0] != 0.25 || st.CostByCurrency["CNY"] != 2 || st.EstimatedCost != 0 {
+		t.Fatalf("unlabelled legacy amount and priced fallback: %+v", st)
+	}
+	ReportRequestEstimate(ctx, 1000, 100, 50, model.RequestEstimate{Amount: 0.25, Currency: "CNY", Priced: true})
 	if st := r.stats; st.PromptTokens != 1000 || st.CompletionTokens != 100 || st.CacheHitTokens != 50 || st.Requests != 1 || st.EstimatedCost != 0.25 {
 		t.Fatalf("priced %+v", st)
 	}
@@ -304,6 +313,9 @@ func TestPoolCountsUnpricedRequests(t *testing.T) {
 	u, _ := pool.UsageToday(ctx)
 	if u.Requests != 2 || u.Unpriced != 2 || u.EstimatedCost != nil || u.PromptTokens != 2_000_000 {
 		t.Fatalf("all unpriced: %+v", u)
+	}
+	if len(u.CostByCurrency) != 0 {
+		t.Fatalf("unpriced requests created a zero amount: %+v", u.CostByCurrency)
 	}
 	if pool.BudgetExceeded(ctx) {
 		t.Fatal("unpriced requests must not block (budget 0.001)")

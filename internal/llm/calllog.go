@@ -103,9 +103,11 @@ type callRecord struct {
 	Attempt int `json:"attempt"`
 
 	// start
-	Reason    string `json:"reason,omitempty"`     // attempt > 0: why it is sent again
-	Effort    string `json:"effort,omitempty"`     // thinking level sent (model.Thinking*)
-	MaxTokens int    `json:"max_tokens,omitempty"` // 0 = not sent
+	Reason               string `json:"reason,omitempty"` // attempt > 0: why it is sent again
+	Effort               string `json:"effort,omitempty"` // thinking level sent (model.Thinking*)
+	RequestedServiceTier string `json:"requested_service_tier,omitempty"`
+	ResponseServiceTier  string `json:"response_service_tier,omitempty"`
+	MaxTokens            int    `json:"max_tokens,omitempty"` // 0 = not sent
 	// ThinkingBudget: the tokens max_tokens holds for thinking (the budget;
 	// on a current Claude model the headroom of maxtokens.go, v3.2.x D1).
 	ThinkingBudget int  `json:"thinking_budget,omitempty"`
@@ -157,13 +159,26 @@ type callRecord struct {
 	MaxGapMS        *int64 `json:"max_gap_ms,omitempty"`
 	MaxContentGapMS *int64 `json:"max_content_gap_ms,omitempty"`
 	// FirstEventMS / FirstContentMS (streamed answers, R17 S7): the time
-	// from when reading the stream began (about headers_ms) to the first
+	// from when body reading began (about headers_ms, before any Responses
+	// prefix inspection) to the first
 	// event, pings and comment lines included / to the first event other
 	// than ping. Absent when no such event arrived.
 	FirstEventMS   *int64 `json:"first_event_ms,omitempty"`
 	FirstContentMS *int64 `json:"first_content_ms,omitempty"`
 	// StreamError: error.type of an error event in the stream (HTTP 200).
 	StreamError string `json:"stream_error,omitempty"`
+	// UsageMissing (subscription wires): the answer counts as a request but
+	// gave no readable usage — its tokens are unknown, not zero (shared
+	// contract 3; usage_daily.usage_missing_requests).
+	UsageMissing bool `json:"usage_missing,omitempty"`
+	// Dropped (subscription wires): optional request fields the request asked
+	// for that the provider type does not send ("reasoning", "text.format");
+	// they were left out of the body.
+	Dropped []string `json:"dropped,omitempty"`
+	// ReportedCostUSD (end, the Claude Code CLI): the CLI's own
+	// total_cost_usd, a client-side estimate kept for comparison only; it
+	// never reaches usage_daily or a page (decisions D7).
+	ReportedCostUSD *float64 `json:"reported_cost_usd,omitempty"`
 
 	// end (failures), failed, rejected
 	Error string `json:"error,omitempty"`
@@ -460,6 +475,7 @@ func (l *callLog) start(ctx context.Context, call callInfo, attempt int, reason 
 	r := l.base(ctx, "start", call, attempt)
 	r.Reason = reason
 	r.Effort = call.effort
+	r.RequestedServiceTier = call.serviceTier
 	r.MaxTokens, r.ThinkingBudget, r.JSONMode = call.maxTokens, call.budget, call.jsonMode
 	r.Structured, r.ThinkingType, r.EffortSent = call.structured, call.thinkingType, call.effortSent
 	r.TimeoutS = int(call.timeout / time.Second)
@@ -487,6 +503,10 @@ type attemptOutcome struct {
 	stream *streamOutcome
 	// idle: the idle timeout aborted the attempt
 	idle bool
+	// usageMissing, dropped: the end record's UsageMissing and Dropped
+	// (subscription wires; never set by the other wires)
+	usageMissing bool
+	dropped      []string
 }
 
 // end records a finished attempt; failures also go to the service log. It
@@ -513,6 +533,7 @@ func (l *callLog) end(ctx context.Context, call callInfo, attempt int, o attempt
 		r.FirstEventMS, r.FirstContentMS = msOrNil(s.firstEvent), msOrNil(s.firstContent)
 		r.StreamError = s.errorType
 	}
+	r.UsageMissing, r.Dropped = o.usageMissing, o.dropped
 	if o.status == http.StatusOK {
 		var m respMeta
 		if o.stream != nil {
@@ -521,6 +542,7 @@ func (l *callLog) end(ctx context.Context, call callInfo, attempt int, o attempt
 			m = answerMeta(call.api, o.respBody)
 		}
 		r.ResponseID, r.StopReason, r.StopCategory = m.id, m.stopReason, m.stopCategory
+		r.ResponseServiceTier = m.serviceTier
 		r.Usage, r.ReasoningTokens = m.usage, m.reasoningTokens
 		r.Blocks, r.ThinkingChars = m.blocks, m.thinkingChars
 		if m.parsed {
@@ -552,7 +574,17 @@ func (l *callLog) failed(ctx context.Context, call callInfo, attempt int, err er
 		return
 	}
 	r := l.base(ctx, "failed", call, attempt)
-	r.Error = redactSnippet([]byte(err.Error()), call.key)
+	if call.api == model.ProviderClaudeCLI {
+		// Keep the classification in both logs. Even a wrapped CLI error
+		// can carry installation paths and free-form stderr.
+		r.Error = "cli_error"
+		var ce *model.CodedError
+		if errors.As(err, &ce) {
+			r.Error = ce.Info.Code
+		}
+	} else {
+		r.Error = redactSnippet([]byte(err.Error()), call.key)
+	}
 	l.write(callsPrefix, r)
 	slog.Warn("llm call failed", "call", call.id, "job", r.JobID, "role", call.role, "provider", call.providerName,
 		"model", call.model, "attempts", attempt+1, "error", r.Error)
@@ -658,6 +690,7 @@ func rateLimitHeaders(h http.Header) map[string]string {
 type respMeta struct {
 	parsed          bool // the body is a JSON object
 	id              string
+	serviceTier     string
 	stopReason      string
 	stopCategory    string
 	usage           json.RawMessage

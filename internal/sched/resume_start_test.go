@@ -610,3 +610,72 @@ func TestStartupResumeBeforeAnyPendingReviewFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestImportedPauseDefersIncrementalAndReviewFallback(t *testing.T) {
+	tr := newTrCounter()
+	var e *env
+	var hashCalls atomic.Int32
+	repair := instant(model.StageRepair, ResourceAPI)
+	repair.hash = func(context.Context, string) (string, error) {
+		hashCalls.Add(1)
+		return "same-input", nil
+	}
+	stages := append(allInstant(repair, tr.stage(func() db.Store { return e.st })), newReviewStage())
+	e = newEnv(t, nil, stages...)
+	l := e.lecture()
+	e.start()
+	e.waitStatus(l.ID, model.StageExport, model.StatusDone)
+	e.s.Stop()
+	e.zhSentences(l.ID, model.ZhOK, model.ZhStale)
+	e.configureJanitor()
+	pub := e.term("public")
+	e.enqueueReview()
+	e.drive(e.review().ID, db.JobFinish{}, model.StatusQueued, model.StatusRunning, model.StatusFailed)
+	before := e.lj(l.ID, model.StageTranslate)
+	export := e.lj(l.ID, model.StageExport)
+	course, err := e.st.GetCourse(e.ctx, e.course.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SetKV(e.ctx, "import.dispatch_paused", "1"); err != nil {
+		t.Fatal(err)
+	}
+	// An imported check with unchanged repair inputs can finish while the
+	// incremental run and fallback are still held.
+	key := model.KVPendingGlossaryPrefix + e.course.ID
+	if err := e.st.SetKV(e.ctx, key, fmt.Sprint(course.GlossaryVersion)); err != nil {
+		t.Fatal(err)
+	}
+	priorCalls, priorRuns := hashCalls.Load(), tr.get(l.ID)
+	e.s = e.newScheduler(stages...)
+	e.start()
+	e.s.scan()
+	if v, _, err := e.st.GetKV(e.ctx, key); err != nil || v != "" || hashCalls.Load() != priorCalls+1 {
+		t.Fatalf("paused recovery: marker %q, hash calls %d, err %v", v, hashCalls.Load()-priorCalls, err)
+	}
+	current, err := e.st.GetCourse(e.ctx, e.course.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.GlossaryVersion != course.GlossaryVersion || e.tier(pub.ID) == model.TierReference {
+		t.Errorf("fallback ran while paused: version %d -> %d, tier %s", course.GlossaryVersion, current.GlossaryVersion, e.tier(pub.ID))
+	}
+	if j := e.lj(l.ID, model.StageTranslate); j.ID != before.ID || j.Status != before.Status {
+		t.Errorf("translate changed during pause: %s/%s -> %s/%s", before.ID, before.Status, j.ID, j.Status)
+	}
+	if j := e.lj(l.ID, model.StageExport); j.ID != export.ID || j.Status != export.Status {
+		t.Errorf("export changed during pause: %s/%s", j.ID, j.Status)
+	}
+	if err := e.st.SetKV(e.ctx, "import.dispatch_paused", ""); err != nil {
+		t.Fatal(err)
+	}
+	e.s.Kick()
+	e.waitFor("deferred incremental and fallback", 5*time.Second, func() bool {
+		return e.tier(pub.ID) == model.TierReference && e.lj(l.ID, model.StageTranslate).ID != before.ID && e.lj(l.ID, model.StageExport).Status == model.StatusDone
+	})
+	e.s.scan()
+	current, err = e.st.GetCourse(e.ctx, e.course.ID)
+	if err != nil || current.GlossaryVersion != course.GlossaryVersion+1 || tr.get(l.ID) != priorRuns+1 {
+		t.Fatalf("after another scan: glossary version %d, translate runs %d, err %v", current.GlossaryVersion, tr.get(l.ID)-priorRuns, err)
+	}
+}

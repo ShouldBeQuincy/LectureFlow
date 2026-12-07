@@ -462,7 +462,49 @@ function welcomeStep(env) {
       path = null;
     }
     if (!path || !env.alive()) return;
-    const ok = await confirmDialog({ title: t('onboarding.import.confirm_title'), message: t('onboarding.import.confirm', { path }), okText: t('onboarding.import.confirm_ok') });
+    let preview;
+    try { preview = await obApi.importPreview(path, { quiet: true }); }
+    catch (e) { api.forgetFolderPick(path); toast(e.message); return; }
+    const destinations = preview.destinations || {};
+      const typeLabel = (type) => ({
+        openai: t('settings.provider.type.openai'), anthropic: t('settings.provider.type.anthropic'),
+        chatgpt_plan: t('onboarding.import.type.chatgpt_plan'),
+        codex_compat: t('onboarding.import.type.codex_compat'),
+        claude_cli: t('onboarding.import.type.claude_cli'),
+      })[type] || type;
+      const subscription = (p) => p.not_imported || ['chatgpt_plan', 'codex_compat', 'claude_cli'].includes(p.type);
+      const providerLine = (p) => [p.name, typeLabel(p.type), p.url, p.host,
+        !subscription(p) && p.credential === 'retained' ? t('onboarding.import.credential_retained') : '',
+        !subscription(p) && p.credential === 'discarded' ? t('onboarding.import.credential_discarded') : '',
+      ].filter(Boolean).join(' · ');
+      const providers = (destinations.providers || []).filter(p => !subscription(p)).map(providerLine);
+      const excluded = (destinations.providers || []).filter(subscription).map(providerLine);
+    const hosts = destinations.remote_hosts || [];
+      // Two servers may share a host and port: a credential belongs to the
+      // entry its index names, else to the next unclaimed entry of its host.
+      const remoteCredentials = new Array(hosts.length).fill('');
+      for (const x of destinations.remote_credentials || []) {
+        let i = Number.isInteger(x.index) && hosts[x.index] === x.host && !remoteCredentials[x.index] ? x.index : -1;
+        if (i < 0) i = hosts.findIndex((host, j) => host === x.host && !remoteCredentials[j]);
+        if (i >= 0) remoteCredentials[i] = x.credential;
+      }
+      const remoteLines = hosts.map((host, i) => [host,
+        remoteCredentials[i] === 'retained' ? t('onboarding.import.credential_retained') : '',
+        remoteCredentials[i] === 'discarded' ? t('onboarding.import.credential_discarded') : '',
+      ].filter(Boolean).join(' · '));
+      const item = (value) => h('li', { text: value });
+      const section = (label, values) => h('div', { class: 'import-review-section' },
+        h('strong', { text: label }), h('ul', null, ...(values.length ? values : [t('onboarding.import.none')]).map(item)));
+      const body = h('div', { class: 'import-review' },
+        section(t('onboarding.import.providers'), providers),
+        ...(excluded.length ? [section(t('onboarding.import.not_imported'), excluded)] : []),
+        section(t('onboarding.import.colab'), [destinations.colab
+          ? destinations.colab_credential === 'retained' ? t('onboarding.import.colab_retained')
+            : destinations.colab_credential === 'discarded' ? t('onboarding.import.colab_discarded')
+              : t('onboarding.import.colab_configured')
+          : t('onboarding.import.none')]),
+        section(t('onboarding.import.remote'), remoteLines));
+      const ok = await confirmDialog({ title: t('onboarding.import.confirm_title'), message: t('onboarding.import.confirm', { path }), body, okText: t('onboarding.import.confirm_ok') });
     if (!ok) api.forgetFolderPick(path); // declined: the pick is given up, not left to expire
     if (!ok || !env.alive()) return;
     imp.path = path;
@@ -477,7 +519,7 @@ function welcomeStep(env) {
     env.data.import_resume = true;
     await env.saveAt('computer');
     try {
-      imp.status = await obApi.startImport(path, { quiet: true });
+      imp.status = await obApi.startImport(path, preview.review, { quiet: true });
       imp.state = 'copying';
     } catch (e) {
       imp.state = 'failed';

@@ -1,0 +1,14 @@
+POST https://chatgpt.com/backend-api/codex/responses
+Accept: text/event-stream
+Authorization: Bearer tok_test_responses_0001
+Chatgpt-Account-Id: acct_test_codex_0001
+Content-Type: application/json
+Originator: lectureflow
+User-Agent: LectureFlow/9.8.7-beta.2 (<os>; <arch>)
+
+GET https://chatgpt.com/backend-api/codex/models?client_version=9.8.7
+Authorization: Bearer tok_test_responses_0001
+Chatgpt-Account-Id: acct_test_codex_0001
+Originator: lectureflow
+User-Agent: LectureFlow/9.8.7-beta.2 (<os>; <arch>)
+

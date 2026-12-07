@@ -4,6 +4,7 @@
 package sched
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -58,6 +59,38 @@ func TestPauseDispatch(t *testing.T) {
 	}
 	e.waitStatus(b.ID, model.StagePrep, model.StatusDone)
 	waitRuns(t, g, 2)
+}
+
+func TestImportedPausePersistsUntilStarted(t *testing.T) {
+	g := newGate()
+	e := newEnv(t, nil, &fakeStage{name: model.StagePrep, res: ResourceCPU, run: g.run})
+	a := e.lecture()
+	if err := e.st.SetKV(context.Background(), "import.dispatch_paused", "1"); err != nil {
+		t.Fatal(err)
+	}
+	e.start()
+	e.s.Kick()
+	time.Sleep(80 * time.Millisecond)
+	if _, _, runs := g.stats(); runs != 0 {
+		t.Fatalf("import dispatched: %d", runs)
+	}
+	if j := e.lj(a.ID, model.StagePrep); j.Status != model.StatusPending {
+		t.Fatalf("job changed: %s", j.Status)
+	}
+	e.s.Stop()
+	e.s = e.newScheduler(&fakeStage{name: model.StagePrep, res: ResourceCPU, run: g.run})
+	e.start()
+	e.s.Kick()
+	time.Sleep(80 * time.Millisecond)
+	if _, _, runs := g.stats(); runs != 0 {
+		t.Fatalf("import dispatched after restart: %d", runs)
+	}
+	if err := e.st.SetKV(context.Background(), "import.dispatch_paused", "0"); err != nil {
+		t.Fatal(err)
+	}
+	e.s.Kick()
+	e.waitStatus(a.ID, model.StagePrep, model.StatusRunning)
+	close(g.release)
 }
 
 func waitRuns(t *testing.T, g *gate, n int) {

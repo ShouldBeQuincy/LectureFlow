@@ -37,7 +37,7 @@ func RenderNotices(r *Report) string {
 		userFetched        bool
 	}{
 		{KindGo, "1. Go modules (compiled into the LectureFlow server)", "Modules linked into `lectureflow` for Windows, macOS and Linux (`go list -deps`). Their license texts are reproduced in Appendix A.", false},
-		{KindVendor, "2. Front-end third-party code (`web/vendor`)", "Copied unchanged into the web front end. License texts in Appendix A.", false},
+		{KindVendor, "2. Front-end third-party code (`web/vendor`)", "Copied unchanged into the web front end. License texts in Appendix A. Logos of other companies under `web/vendor` are not licensed code and are listed in section 12.", false},
 		{KindNPM, "3. Desktop shell (Electron, npm)", "Runtime npm packages of `desktop/` (`desktop/package-lock.json`); build-only devDependencies are not shipped and not listed.", false},
 		{KindPython, "4. Python packages of the components", "Installed by the component manager (uv) into each component's virtual environment. Each package's license files stay in its `*.dist-info` directory inside the installed component.", false},
 		{KindModel, "5. Speech recognition models", "Downloaded by the component manager. Listed from the component manifest (`packaging/components/components.json`), each pinned to a repository revision (Version column); each model's license is in its source repository.", false},
@@ -97,6 +97,7 @@ func RenderNotices(r *Report) string {
 	renderReferences(w, r)
 	renderTools(w, r)
 	renderExtension(w, r)
+	renderTrademarks(w, r)
 
 	// Appendix A: identical texts are printed once with every user listed.
 	type group struct {
@@ -141,7 +142,7 @@ func RenderNotices(r *Report) string {
 	w("## Appendix B: Where the other license texts are\n\n")
 	w("- Python packages: `*.dist-info/licenses/` (or `*.dist-info/LICENSE*`) inside each installed component; upstream at the source links above.\n")
 	w("- Python packages whose wheel carries no license file (for example mlx-whisper): the text is reproduced in Appendix A from a copy kept in `packaging/licenses/texts/`, pinned to an upstream commit (see the package note in section 4).\n")
-	w("- Upstreams reimplemented from their protocol (section 9): copies of their license files are kept in `packaging/licenses/texts/` and reproduced in Appendix A.\n")
+	w("- Upstreams reimplemented from their protocol (section 9): copies of their license texts are kept in `packaging/licenses/texts/` (each entry says where its copy comes from) and reproduced in Appendix A.\n")
 	w("- Models: the license file or model card of each source repository listed in section 5.\n")
 	w("- Programs downloaded from their vendor (section 10): the license files inside the installed tool (`components/{id}/{version}/tool/`; for the Google Cloud CLI its `LICENSE` and the license files of the parts it bundles).\n")
 	w("- Bundled binaries: the license files shipped next to each binary (section 6).\n")
@@ -166,6 +167,8 @@ func skippedKind(s string) string {
 		return KindMedia
 	case strings.HasPrefix(s, refsFile):
 		return KindReference
+	case strings.HasPrefix(s, marksFile):
+		return KindTrademark
 	case strings.HasPrefix(s, "extension/"):
 		return KindExtension
 	}
@@ -266,6 +269,9 @@ func renderReferences(w func(string, ...any), r *Report) {
 			if e.LicenseTextSource != "" {
 				w("- License text: %s\n", mdEscape(e.LicenseTextSource))
 			}
+			if e.Note != "" {
+				w("- Note: %s\n", mdEscape(e.Note))
+			}
 		}
 		if c.Allowed != "" {
 			w("- Accepted by allowlist: %s\n", mdEscape(c.Allowed))
@@ -325,4 +331,39 @@ func renderExtension(w func(string, ...any), r *Report) {
 		w("| %s | %s | %s | %s | %s | %s |\n", mdEscape(c.Name), mdEscape(c.Version), mdEscape(lic), mdEscape(c.Group), mdEscape(c.Source), mdEscape(note))
 	}
 	w("\n")
+}
+
+// renderTrademarks writes section 12: logos of other companies, which are
+// trademarks and not licensed code (trademarks.go).
+func renderTrademarks(w func(string, ...any), r *Report) {
+	w("## 12. Marks of other companies / 其他公司的标识\n\n")
+	w("The provider settings show these logos next to the provider options they identify (under `web/vendor`, registered in `packaging/licenses/trademarks.json`, which also names the notes on where each file came from). Each is a trademark of its owner and is used only to identify the owner's service, unchanged. Where an owner publishes usage guidelines for its marks, they are listed below and govern the use of its marks. LectureFlow is not affiliated with, sponsored by or endorsed by these companies. The marks are not open-source software and are not licensed under LectureFlow's license: the GNU AGPL covers LectureFlow's own work, not these marks, and gives no right to use them.\n\n")
+	w("设置页在服务商选项旁显示下列标识，用来标明对应的服务（位于 `web/vendor`，登记在 `packaging/licenses/trademarks.json`，其中也指明了记录每个文件来源的说明文件）。它们是各自所有者的商标，仅用于标明所有者的服务，原样使用。所有者公布了标识使用规范的，列在下表，标识的使用以其规范为准。LectureFlow 与这些公司没有隶属、赞助或认可关系。这些标识不是开源软件，不随 LectureFlow 的许可证授权：GNU AGPL 只适用于 LectureFlow 自己的作品，不适用于这些标识，也不授予使用它们的任何权利。\n\n")
+	skippedNote(w, r, KindTrademark)
+	cs := componentsOf(r, KindTrademark)
+	if len(cs) == 0 {
+		w("_None._\n\n")
+		return
+	}
+	w("| File | Owner | Mark | Identifies | Source | Usage guidelines | Note |\n|---|---|---|---|---|---|---|\n")
+	for _, c := range cs {
+		var owner, mark, ident, guide, note string
+		if m := c.Mark; m != nil {
+			owner, mark, ident, guide = m.Owner, m.Mark, m.Identifies, m.Guidelines
+			if m.Retrieved != "" {
+				note = "Obtained " + m.Retrieved + "."
+			}
+		}
+		note = strings.TrimSpace(note + " " + c.Note)
+		w("| %s | %s | %s | %s | %s | %s | %s |\n", mdEscape(c.Name), mdEscape(owner), mdEscape(mark), mdEscape(ident), mdEscape(c.Source), mdEscape(guide), mdEscape(note))
+	}
+	w("\n")
+	seen := map[string]bool{}
+	for _, c := range cs {
+		if c.Group == "" || seen[c.Group] {
+			continue
+		}
+		seen[c.Group] = true
+		w("`%s` is accepted as marks, not as licensed code, by its allowlist entry (scope trademark): %s\n\n", mdEscape(c.Group), mdEscape(c.Allowed))
+	}
 }

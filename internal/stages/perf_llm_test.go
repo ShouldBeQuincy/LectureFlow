@@ -158,10 +158,10 @@ func TestTranslatePerfBeforeAfter(t *testing.T) {
 	if after.elapsed*4 > before.elapsed {
 		t.Errorf("the new limits should translate at least 4 times faster: %v vs %v", after.elapsed, before.elapsed)
 	}
-	// The warm-up holds the others back for the first answer only: it costs
-	// one request's time over sending everything at once.
-	if after.elapsed > noWarm.elapsed+perfLatency {
-		t.Errorf("the warm-up should cost at most one request (%v): %v with it, %v without", perfLatency, after.elapsed, noWarm.elapsed)
+	// Two serial warm-up answers add exactly two request latencies on the
+	// fake clock; the remaining waves still use the full concurrency.
+	if after.elapsed != noWarm.elapsed+2*perfLatency {
+		t.Errorf("two warm-up steps should add %v: %v with them, %v without", 2*perfLatency, after.elapsed, noWarm.elapsed)
 	}
 	// The old limits held; the new ones are used in full.
 	if before.peak > 8 {
@@ -171,11 +171,11 @@ func TestTranslatePerfBeforeAfter(t *testing.T) {
 		t.Errorf("64 / no limit: at most %d (no warm-up) and %d (warm-up) in flight, want 64", noWarm.peak, after.peak)
 	}
 	// Sent all at once, the first wave misses the cache; the warm-up
-	// leaves only the first request.
+	// leaves only the first request uncached in the fake cache model.
 	if noWarm.misses < 32 {
 		t.Errorf("without warm-up %d misses; the fake's cache model should make the first wave miss", noWarm.misses)
 	}
-	if after.misses > 2 {
+	if after.misses != 1 {
 		t.Errorf("with warm-up %d cache misses, want the first request only", after.misses)
 	}
 	if after.stats.CacheHitTokens <= noWarm.stats.CacheHitTokens {

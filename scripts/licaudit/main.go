@@ -49,7 +49,7 @@ func auditMain(args []string, stdout, stderr io.Writer, goMods func(string) ([]G
 	failed := false
 
 	if *only != "spdx" {
-		rep, err := Run(Options{Root: *root, GoModules: goMods})
+		rep, err := Run(Options{Root: *root, GoModules: goMods, RequireNPMTexts: !*check})
 		if err != nil {
 			fmt.Fprintln(stderr, "licaudit:", err)
 			return 2

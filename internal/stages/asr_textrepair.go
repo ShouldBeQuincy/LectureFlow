@@ -28,7 +28,7 @@ import (
 // stored like a transcription (one transaction: patches, summary and
 // sentences deleted, the new sentences inserted, text recomputed by
 // InsertSentences); a new sentence with the same (start_ms, end_ms,
-// asr_text) as an old one keeps its human_text.
+// asr_text) and the corresponding kept_idx keeps its human_text.
 
 // Job errors of a "修复断句" run (kind error).
 const (
@@ -61,6 +61,7 @@ type textRepairSentence struct {
 	ASRText      string              `json:"asr_text"`
 	LowConfWords []model.LowConfWord `json:"low_conf_words"`
 	Words        []model.Word        `json:"words"`
+	KeptIdx      *int                `json:"kept_idx,omitempty"`
 	Keep         bool                `json:"keep,omitempty"`
 }
 
@@ -70,6 +71,7 @@ type textRepairSentence struct {
 type textRepairResult struct {
 	PromptTermsUsed int `json:"prompt_terms_used"`
 	Sentences       []struct {
+		KeptIdx      *int                `json:"kept_idx"`
 		StartMS      int64               `json:"start_ms"`
 		EndMS        int64               `json:"end_ms"`
 		Text         string              `json:"text"`
@@ -89,13 +91,6 @@ func promptTerms(prompt string) []string {
 		}
 	}
 	return out
-}
-
-// sentenceKey identifies a sentence across the repair: a new sentence with
-// an old one's boundaries and ASR text is that sentence.
-type sentenceKey struct {
-	start, end int64
-	text       string
 }
 
 // textRepairRun is the run of a "修复断句" asr job.
@@ -123,7 +118,7 @@ func (s *asrStage) textRepairRun(ctx context.Context, job model.Job, lectureID s
 			errors.New("这节讲座没有转写句子，无法修复断句：请重跑转写")))
 	}
 	in := textRepairJob{Language: run.Language, PromptTermsUsed: job.Stats.PromptTermsUsed}
-	human := map[sentenceKey]string{}
+	var reviewed []model.Sentence
 	for _, x := range old {
 		if len(x.Words) == 0 {
 			return sched.Permanent(model.Errorf(CodeTextRepairNoWords, nil,
@@ -133,11 +128,13 @@ func (s *asrStage) textRepairRun(ctx context.Context, job model.Job, lectureID s
 		if lc == nil {
 			lc = []model.LowConfWord{}
 		}
-		in.Sentences = append(in.Sentences, textRepairSentence{StartMS: x.StartMS, EndMS: x.EndMS, ASRText: x.ASRText,
-			LowConfWords: lc, Words: x.Words, Keep: x.HumanText != nil})
+		input := textRepairSentence{StartMS: x.StartMS, EndMS: x.EndMS, ASRText: x.ASRText,
+			LowConfWords: lc, Words: x.Words, Keep: x.HumanText != nil}
 		if x.HumanText != nil {
-			human[sentenceKey{x.StartMS, x.EndMS, x.ASRText}] = *x.HumanText
+			input.KeptIdx = &x.Idx
+			reviewed = append(reviewed, x)
 		}
+		in.Sentences = append(in.Sentences, input)
 	}
 	prompt, _, err := s.asrPrompt(ctx, l)
 	if err != nil {
@@ -161,6 +158,16 @@ func (s *asrStage) textRepairRun(ctx context.Context, job model.Job, lectureID s
 	ss := make([]model.Sentence, 0, len(res.Sentences))
 	kept := 0
 	for _, r := range res.Sentences {
+		var human *string
+		if r.KeptIdx != nil {
+			if kept >= len(reviewed) || *r.KeptIdx != reviewed[kept].Idx ||
+				r.StartMS != reviewed[kept].StartMS || r.EndMS != reviewed[kept].EndMS ||
+				r.Text != reviewed[kept].ASRText || strings.TrimSpace(r.Text) == "" {
+				return model.Errorf(CodeTextRepairUnparsable, nil, errors.New("invalid kept sentence in textrepair result"))
+			}
+			human = reviewed[kept].HumanText
+			kept++
+		}
 		text := strings.TrimSpace(r.Text)
 		if text == "" {
 			continue
@@ -171,22 +178,18 @@ func (s *asrStage) textRepairRun(ctx context.Context, job model.Job, lectureID s
 		}
 		x := model.Sentence{
 			LectureID: lectureID, Idx: len(ss), StartMS: r.StartMS, EndMS: max(r.EndMS, r.StartMS),
-			ASRText: text, LowConfWords: r.LowConfWords, RepairedText: text, ZhStatus: model.ZhNone, Words: words,
-		}
-		if h, ok := human[sentenceKey{x.StartMS, x.EndMS, x.ASRText}]; ok {
-			x.HumanText = &h
-			kept++
+			ASRText: text, LowConfWords: r.LowConfWords, RepairedText: text, ZhStatus: model.ZhNone, Words: words, HumanText: human,
 		}
 		ss = append(ss, x)
 	}
 	if len(ss) == 0 {
 		return model.Errorf(CodeTextRepairUnparsable, nil, errors.New("断句修复结果 result.json 没有句子"))
 	}
-	if kept < len(human) {
+	if kept < len(reviewed) {
 		// never expected (textrepair.py returns the kept sentences as they
 		// are): nothing is written rather than a person's edit lost
 		return model.Errorf(CodeTextRepairUnparsable, nil,
-			fmt.Errorf("断句修复结果缺少 %d 句人工审阅过的句子，未写入", len(human)-kept))
+			fmt.Errorf("断句修复结果缺少 %d 句人工审阅过的句子，未写入", len(reviewed)-kept))
 	}
 	err = d.Store.Tx(ctx, func(tx db.Store) error {
 		if err := tx.DeletePatches(ctx, lectureID); err != nil {

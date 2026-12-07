@@ -26,7 +26,7 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "realgpu: uses the real GPU and real whisper models; run with -m realgpu")
     config.addinivalue_line(
-        "markers", "realmlx: uses real MLX on Apple Silicon (macOS CI); run with -m realmlx")
+        "markers", "realmlx: requires Apple Silicon and a local model; opt in with -m realmlx (skipped by default and in CI)")
 
 
 def pytest_collection_modifyitems(config, items):

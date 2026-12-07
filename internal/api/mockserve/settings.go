@@ -45,7 +45,7 @@ import (
 
 // settingsLatency is how long "测试连接" and "探测模型" take in the mock
 // (long enough to see the busy state; tests set it to 0).
-var settingsLatency = 700 * time.Millisecond
+var settingsLatency = newRaceConfig(700 * time.Millisecond)
 
 const mockProviderNotFound = "找不到这个提供商（可能已被删除），请刷新" // internal/api providerNotFound
 
@@ -155,6 +155,9 @@ func (m *mock) withSettings(w http.ResponseWriter, r *http.Request, s *store, fn
 	}
 	st.mu.Lock()
 	status, v, err := fn(st)
+	if err == nil {
+		v = st.loginBoundResponse(r.PathValue("id"), v)
+	}
 	st.mu.Unlock()
 	if err != nil {
 		writeErr(w, err)
@@ -181,6 +184,7 @@ func (st *store) settingsView() api.Settings {
 			rv.Thinking = model.ThinkingOff
 		}
 		rv.Configured, rv.Error, rv.ErrorInfo = true, "", nil
+		st.roleEffort(&rv) // oai-step5 (oai.go)
 		// the real texts and codes of settings.RoleTarget (P14.3: error_info)
 		roleErr := func(code string) *model.ErrorInfo {
 			return &model.ErrorInfo{Code: code, Params: map[string]any{"role": rv.Role}}
@@ -206,6 +210,9 @@ func (st *store) settingsView() api.Settings {
 	}
 	on := !st.redecodeOff // the real server always sends the switch
 	v.ASRRedecode = &on
+	// oai-step5 (oai.go): the risk confirmations and the public prices'
+	// sources, as the real server always sends them
+	v.Experimental, v.PublicPrices = st.experimentalViews(), api.PublicPriceSources()
 	return v
 }
 
@@ -250,7 +257,7 @@ func (st *store) providerView(p api.ProviderView) api.ProviderView {
 		p.TariffState = &v
 	}
 	p.RateLimits = mockRateLimits(p)
-	return p
+	return st.subView(p, time.Now()) // oai-step5: the subscription fields (oai.go)
 }
 
 // mockRateLimits is the provider's observed limits (T-PERF-03) with the
@@ -366,10 +373,17 @@ func (m *mock) putRole(w http.ResponseWriter, r *http.Request, s *store) {
 			return 0, nil, codedErr(http.StatusBadRequest, settings.CodeMaxTokensInvalid, map[string]any{"min": 1, "max": settings.MaxTokensLimit},
 				fmt.Sprintf("输出上限（max_tokens）必须是 1 到 %d 之间的整数", settings.MaxTokensLimit))
 		}
+		// oai-step5 (oai.go): the provider's capabilities (settings.checkRoleCaps)
+		p, _ := st.providerByID(in.ProviderID)
+		effort, err := st.checkRoleSub(p, name, params)
+		if err != nil {
+			return 0, nil, err
+		}
+		params.Effort = ""
 		res := settings.ResolveParams(role, params)
 		pid := in.ProviderID
 		rv := api.RoleView{Role: role, Label: label, ProviderID: &pid, Model: &name, Temperature: *res.Temperature, Window: res.Window, Thinking: thinking,
-			MaxTokens: res.MaxTokens, Batch: res.Batch}
+			MaxTokens: res.MaxTokens, Batch: res.Batch, Effort: effort, FastResponse: params.FastResponse}
 		if idx < 0 {
 			st.settings.Roles = append(st.settings.Roles, rv)
 		} else {
@@ -469,14 +483,55 @@ func (m *mock) putGeneral(w http.ResponseWriter, r *http.Request, s *store) {
 	}
 	m.withSettings(w, r, s, func(st *store) (int, any, error) {
 		g := st.settings.General
+		if g.DailyBudgets != nil {
+			copy := make(map[string]float64, len(g.DailyBudgets))
+			for k, v := range g.DailyBudgets {
+				copy[k] = v
+			}
+			g.DailyBudgets = copy
+		}
+		previous := g.DailyBudgets
+		if _, modern := patch["daily_budgets"]; modern {
+			g.DailyBudgets = nil
+		}
 		g.AutoChapters, g.LLMIdleTimeoutS = clonePtr(g.AutoChapters), clonePtr(g.LLMIdleTimeoutS)
 		b, _ := json.Marshal(patch)
 		if err := json.Unmarshal(b, &g); err != nil {
 			return 0, nil, errBad("请求体不是有效的 JSON：" + err.Error())
 		}
+		if _, modern := patch["daily_budgets"]; modern {
+			limits, conflict := settings.MergeBudgetPatch(previous, g.DailyBudgets)
+			if conflict {
+				return 0, nil, codedErr(http.StatusBadRequest, settings.CodeBudgetInvalid, nil, "同一币种的预算值冲突")
+			}
+			g.DailyBudgets = limits
+			g.DailyBudgetsConfirmed = true
+			g.DailyBudget = 0
+			for _, amount := range g.DailyBudgets {
+				if amount > 0 && (g.DailyBudget == 0 || amount < g.DailyBudget) {
+					g.DailyBudget = amount
+				}
+			}
+		} else if _, old := patch["daily_budget"]; old {
+			currency := "CNY"
+			if len(g.DailyBudgets) == 1 {
+				for c := range g.DailyBudgets {
+					currency = c
+				}
+			}
+			if g.DailyBudgets == nil {
+				g.DailyBudgets = map[string]float64{}
+			}
+			g.DailyBudgets[currency] = g.DailyBudget
+		}
 		// r4 T5: the checks and codes of settings.SetGeneral
 		if !(g.DailyBudget >= 0) || g.DailyBudget > 1e12 {
 			return 0, nil, codedErr(http.StatusBadRequest, settings.CodeBudgetInvalid, nil, "每日预算必须是不小于 0 的数（0 表示不限制）")
+		}
+		for c, v := range g.DailyBudgets {
+			if len(c) == 0 || len(c) > 8 || !(v >= 0) || v > 1e12 {
+				return 0, nil, codedErr(http.StatusBadRequest, settings.CodeBudgetInvalid, nil, "invalid currency budget")
+			}
 		}
 		if v := g.LLMIdleTimeoutS; v != nil && *v != 0 && (*v < settings.MinLLMIdleTimeoutS || *v > settings.MaxLLMIdleTimeoutS) {
 			return 0, nil, codedErr(http.StatusBadRequest, settings.CodeIdleTimeoutInvalid,
@@ -504,6 +559,13 @@ func (m *mock) listProviders(w http.ResponseWriter, r *http.Request, s *store) {
 	m.withSettings(w, r, s, func(st *store) (int, any, error) { return http.StatusOK, st.providerViews(), nil })
 }
 
+func mockDefaultConcurrency(ptype string) int {
+	if model.CapsFor(ptype).Auth == model.AuthCLILogin {
+		return settings.DefaultClaudeCLIMaxConcurrency
+	}
+	return settings.DefaultMaxConcurrency
+}
+
 // createProvider mirrors settings.CreateProvider (201 like the real handler).
 func (m *mock) createProvider(w http.ResponseWriter, r *http.Request, s *store) {
 	var in api.ProviderInput
@@ -511,14 +573,15 @@ func (m *mock) createProvider(w http.ResponseWriter, r *http.Request, s *store) 
 		writeErr(w, err)
 		return
 	}
-	if in.Name == nil || in.Type == nil || in.BaseURL == nil {
+	// oai-step5: a type that signs in has no base_url
+	if in.Name == nil || in.Type == nil || (in.BaseURL == nil && model.CapsFor(strings.TrimSpace(*in.Type)).Auth == model.AuthAPIKey) {
 		writeErr(w, errBad("请填写提供商的名称、类型和 base_url"))
 		return
 	}
 	m.withSettings(w, r, s, func(st *store) (int, any, error) {
 		p := api.ProviderView{
 			ID:             st.newID("01JPRV"),
-			MaxConcurrency: settings.DefaultMaxConcurrency,
+			MaxConcurrency: mockDefaultConcurrency(strings.TrimSpace(*in.Type)),
 			RPM:            settings.DefaultRPM,
 			CreatedAt:      time.Now().UTC().Format(time.RFC3339),
 			UsedByRoles:    []string{},
@@ -527,10 +590,13 @@ func (m *mock) createProvider(w http.ResponseWriter, r *http.Request, s *store) 
 		if in.BalanceAPI == nil {
 			// Prefill like the settings page does: DeepSeek has a balance API.
 			b := model.BalanceNone
-			if isDeepSeekURL(*in.BaseURL) {
+			if in.BaseURL != nil && isDeepSeekURL(*in.BaseURL) {
 				b = model.BalanceDeepSeek
 			}
 			in.BalanceAPI = &b
+		}
+		if err := st.checkProviderType("", in.Type); err != nil { // oai-step5 (oai.go)
+			return 0, nil, err
 		}
 		if err := applyProviderInput(&p, in); err != nil {
 			return 0, nil, err
@@ -563,6 +629,10 @@ func (m *mock) patchProvider(w http.ResponseWriter, r *http.Request, s *store) {
 			return 0, nil, &httpError{status: http.StatusNotFound, msg: mockProviderNotFound}
 		}
 		p := st.settings.Providers[i]
+		if err := st.checkProviderType(p.Type, in.Type); err != nil { // oai-step5 (oai.go)
+			return 0, nil, err
+		}
+		overage := st.overageAllowed(p.ID)
 		if err := applyProviderInput(&p, in); err != nil {
 			return 0, nil, err
 		}
@@ -570,6 +640,9 @@ func (m *mock) patchProvider(w http.ResponseWriter, r *http.Request, s *store) {
 			return 0, nil, err
 		}
 		st.settings.Providers[i] = p
+		if p.AllowPaidOverage != nil && *p.AllowPaidOverage && !overage && st.resume(p.ID, time.Now()) {
+			st.notify(api.ChangedEvent{Kind: "system"}) // paid overage allowed: the overage wait ends
+		}
 		st.settingsChanged()
 		return http.StatusOK, st.providerView(p), nil
 	})
@@ -591,8 +664,15 @@ func (m *mock) deleteProvider(w http.ResponseWriter, r *http.Request, s *store) 
 			}
 			return 0, nil, errConflict(fmt.Sprintf("提供商正被%s使用，请先在角色分配中改用其他提供商", strings.Join(labels, "、")))
 		}
+		// oai-step5: a provider whose sign-in LectureFlow keeps is signed
+		// out first; the answer says how (R110: sign_out)
+		signOut := st.signOutBeforeDelete(v)
 		st.settings.Providers = append(append([]api.ProviderView{}, st.settings.Providers[:i]...), st.settings.Providers[i+1:]...)
-		out := api.ProviderDeleteResult{SnapshotRefs: v.SnapshotRefs}
+		if model.CapsFor(v.Type).Auth != model.AuthAPIKey {
+			st.dropSub(v.ID)
+			st.notify(api.ChangedEvent{Kind: "provider_auth", ID: v.ID})
+		}
+		out := api.ProviderDeleteResult{SnapshotRefs: v.SnapshotRefs, SignOut: signOut}
 		if v.SnapshotRefs > 0 {
 			out.Warning = "使用该提供商的旧讲座将无法沿用原模型重跑"
 		}
@@ -623,11 +703,26 @@ func (m *mock) testProvider(w http.ResponseWriter, r *http.Request, s *store) {
 		writeError(w, http.StatusNotFound, mockProviderNotFound)
 		return
 	}
+	st.mu.Lock()
+	acked := st.oaiSt().acked(p.Type)
+	sub, isSub := st.subTest(p, modelName) // oai-step5 (oai.go)
+	st.mu.Unlock()
+	if !acked { // oai-step7: an experimental type not confirmed here
+		writeErr(w, notAckedErr())
+		return
+	}
+	if isSub {
+		if sub.OK && !sleepCtx(r, settingsLatency.Load()) {
+			return
+		}
+		writeJSON(w, http.StatusOK, sub)
+		return
+	}
 	if p.KeyHint == "" && !settings.IsLocal(p.BaseURL) {
 		writeJSON(w, http.StatusOK, api.ProviderTest{Error: fmt.Sprintf("提供商「%s」没有设置 API key", p.Name), Model: modelName})
 		return
 	}
-	if !sleepCtx(r, settingsLatency) {
+	if !sleepCtx(r, settingsLatency.Load()) {
 		return
 	}
 	latency := int64(180 + hashOf(p.ID)%520)
@@ -657,7 +752,7 @@ func (m *mock) probeProvider(w http.ResponseWriter, r *http.Request, s *store) {
 		writeError(w, http.StatusNotFound, mockProviderNotFound)
 		return
 	}
-	if !sleepCtx(r, settingsLatency) {
+	if !sleepCtx(r, settingsLatency.Load()) {
 		return
 	}
 	st.mu.Lock()
@@ -667,7 +762,21 @@ func (m *mock) probeProvider(w http.ResponseWriter, r *http.Request, s *store) {
 		return
 	}
 	p := st.settings.Providers[i]
+	if !st.oaiSt().acked(p.Type) { // oai-step7: an experimental type not confirmed here
+		writeErr(w, notAckedErr())
+		return
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
+	if sub, ok := st.subProbe(&p, now); ok { // oai-step5: the service's catalog (oai.go)
+		if sub.Models == nil {
+			sub.Models = []string{}
+		}
+		p.Models, p.ModelsProbedAt, p.ModelsError, p.ModelsErrorInfo = sub.Models, &now, sub.Error, sub.ErrorInfo
+		st.settings.Providers[i] = p
+		st.settingsChanged()
+		writeJSON(w, http.StatusOK, sub)
+		return
+	}
 	out := api.ProviderModels{ProbedAt: now}
 	switch {
 	case p.KeyHint == "" && !settings.IsLocal(p.BaseURL):
@@ -702,7 +811,7 @@ func (st *store) testModel(p api.ProviderView) string {
 		}
 	}
 	if len(p.Models) > 0 {
-		return p.Models[0]
+		return model.FirstOrdinaryCatalogModel(p.Models, p.Catalog)
 	}
 	return ""
 }
@@ -801,6 +910,12 @@ func applyProviderInput(p *api.ProviderView, in api.ProviderInput) error {
 	if in.OffpeakOnly != nil {
 		p.OffpeakOnly = *in.OffpeakOnly
 	}
+	if in.AllowPaidOverage != nil { // oai-step5
+		v := *in.AllowPaidOverage
+		p.AllowPaidOverage = &v
+	} else if !model.CapsFor(p.Type).DetectsPaidOverage {
+		p.AllowPaidOverage = nil
+	}
 	// like settings.applyTariff: the switch exists only with peak windows
 	if tf, err := tariff.Parse(string(p.Tariff)); err != nil || tf == nil || len(tf.PeakWindows) == 0 {
 		if in.OffpeakOnly != nil && *in.OffpeakOnly {
@@ -818,12 +933,16 @@ func validateProviderView(p api.ProviderView) error {
 	if len([]rune(p.Name)) > 64 {
 		return errBad("提供商名称不能超过 64 个字符")
 	}
-	if p.Type != model.ProviderOpenAI && p.Type != model.ProviderAnthropic {
+	if !model.ValidProviderType(p.Type) { // oai-step5: every type of the capability table
 		return errBad("提供商类型只能是 OpenAI 兼容（openai）或 Anthropic（anthropic）")
 	}
-	u, err := url.Parse(p.BaseURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return errBad("base_url 必须是 http:// 或 https:// 开头的完整地址")
+	if model.CapsFor(p.Type).Auth == model.AuthAPIKey {
+		u, err := url.Parse(p.BaseURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return errBad("base_url 必须是 http:// 或 https:// 开头的完整地址")
+		}
+	} else if err := unsupportedFieldErr(p); err != nil { // oai-step5 (oai.go), in the real order
+		return err
 	}
 	if p.MaxConcurrency < 1 || p.MaxConcurrency > settings.MaxConcurrencyLimit {
 		return errBad(fmt.Sprintf("并发上限必须在 1 到 %d 之间", settings.MaxConcurrencyLimit))
@@ -839,7 +958,7 @@ func validateProviderView(p api.ProviderView) error {
 			return errBad("价格必须是不小于 0 的数")
 		}
 	}
-	return nil
+	return overageErr(p) // oai-step5 (oai.go)
 }
 
 // checkProviderName is the UNIQUE constraint on provider.name (409).

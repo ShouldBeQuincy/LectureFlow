@@ -113,7 +113,7 @@ func TestGeneralIdleTimeoutFloor(t *testing.T) {
 		if err := s.SetGeneral(bg(), g); err != nil {
 			t.Fatalf("stored %d: saving again: %v", old, err)
 		}
-		if v, _, _ := st.GetKV(bg(), model.KVSettingsGeneral); v != `{"keep_original_media":true,"notifications":true,"daily_budget":3,"llm_idle_timeout_s":30}` {
+		if v, _, _ := st.GetKV(bg(), model.KVSettingsGeneral); v != `{"keep_original_media":true,"notifications":true,"daily_budget":3,"daily_budgets":{"CNY":3},"llm_idle_timeout_s":30}` {
 			t.Fatalf("stored %d: saved %s", old, v)
 		}
 	}

@@ -1,0 +1,77 @@
+{
+  "_doc": "Logos of other companies under web/vendor (scripts/licaudit/trademarks.go). A logo is its owner's trademark, not software under an open-source license, so it is never given a license or a version here. Its web/vendor directory must have an allowlist entry of scope \"trademark\" (packaging/licenses/allowlist.json, with the reason), and every file in that directory must be listed: under \"marks\" an image file (.svg or .png, without script) with path, owner, mark (what it shows), identifies (the service it stands for in LectureFlow), at least one http(s) source, guidelines (where the owner publishes how its marks may be used, or that none were found), retrieved and the sha256 of the file byte for byte; under \"own\" a file written by the LectureFlow contributors with its license (judged against the AGPL-3.0 table). Any other field is a violation. THIRD_PARTY_NOTICES.md lists the marks in section 12 with the statement that they are trademarks of their owners, that LectureFlow is not affiliated with or endorsed by them, and that they are not licensed under the AGPL.",
+  "marks": [
+    {
+      "path": "web/vendor/brand/chatgpt-button/chatgpt-logo-black.svg",
+      "owner": "OpenAI",
+      "mark": "ChatGPT logo (black) of the Sign in with ChatGPT button",
+      "identifies": "The \"Continue with ChatGPT\" button of the official \"Use your ChatGPT plan\" provider (Sign in with ChatGPT), on a white face on both themes",
+      "sources": [
+        "https://developers.openai.com/assets/siwc/sign-in-buttons/chatgpt-logo-black.svg"
+      ],
+      "guidelines": "OpenAI's Sign in with ChatGPT UI guidelines (developers.openai.com), which provide this button asset",
+      "retrieved": "2026-11-23",
+      "sha256": "b8b9aba7ba591f54bf1805f422bc23f32c44ee993643cc378cc77f766061f7a1",
+      "note": "Unchanged."
+    },
+    {
+      "path": "web/vendor/brand/deepseek/logo-mark-dark.svg",
+      "owner": "DeepSeek",
+      "mark": "DeepSeek logo mark, light ink (shown on the dark theme)",
+      "identifies": "DeepSeek's API (the DeepSeek providers in the provider settings)",
+      "sources": [
+        "https://api-docs.deepseek.com/img/logo-mark-dark.svg"
+      ],
+      "guidelines": "None found: no public usage guidelines for DeepSeek's marks were found when the file was obtained",
+      "retrieved": "2026-11-23",
+      "sha256": "357e144b8f2a169a0edb8eb4ef6472c9a6d4b5b8aa945561a61b09bed133e38d",
+      "note": "Unchanged."
+    },
+    {
+      "path": "web/vendor/brand/deepseek/logo-mark-light.svg",
+      "owner": "DeepSeek",
+      "mark": "DeepSeek logo mark, dark ink (shown on the light theme)",
+      "identifies": "DeepSeek's API (the DeepSeek providers in the provider settings)",
+      "sources": [
+        "https://api-docs.deepseek.com/img/logo-mark-light.svg"
+      ],
+      "guidelines": "None found: no public usage guidelines for DeepSeek's marks were found when the file was obtained",
+      "retrieved": "2026-11-23",
+      "sha256": "4c9f37448a6d4133476d16e7aa3db699360d16d84118317586520c5aa77b46b5",
+      "note": "Unchanged."
+    },
+    {
+      "path": "web/vendor/brand/openai/OAI_OpenAI-Blossom_Black.svg",
+      "owner": "OpenAI",
+      "mark": "OpenAI Blossom logo, black (shown on the light theme)",
+      "identifies": "OpenAI's services (the OpenAI providers in the provider settings)",
+      "sources": [
+        "https://cdn.openai.com/brand/openai-logos.zip"
+      ],
+      "guidelines": "OpenAI's brand page, https://openai.com/brand (where the logos are downloaded)",
+      "retrieved": "2026-11-23",
+      "sha256": "75c1e9fffa5e8c437bec1d67197a73992bca45d166c6ff23215185dea8fae92a",
+      "note": "File SVGs/OAI_OpenAI-Blossom_Black.svg of the archive (\"Download logos\" on openai.com/brand), unchanged."
+    },
+    {
+      "path": "web/vendor/brand/openai/OAI_OpenAI-Blossom_White.svg",
+      "owner": "OpenAI",
+      "mark": "OpenAI Blossom logo, white (shown on the dark theme)",
+      "identifies": "OpenAI's services (the OpenAI providers in the provider settings)",
+      "sources": [
+        "https://cdn.openai.com/brand/openai-logos.zip"
+      ],
+      "guidelines": "OpenAI's brand page, https://openai.com/brand (where the logos are downloaded)",
+      "retrieved": "2026-11-23",
+      "sha256": "01d158767c4eec0e47bd617e67759c33da0accd1438be1a8d29dfdb99ce87285",
+      "note": "File SVGs/OAI_OpenAI-Blossom_White.svg of the archive (\"Download logos\" on openai.com/brand), unchanged."
+    }
+  ],
+  "own": [
+    {
+      "path": "web/vendor/brand/SOURCES.md",
+      "license": "AGPL-3.0-or-later",
+      "note": "Where each mark came from and its SHA-256, written by the LectureFlow contributors (the project's license)."
+    }
+  ]
+}

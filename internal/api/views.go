@@ -164,7 +164,21 @@ func llmLabel(name, modelName string, p model.RoleParams) string {
 	if lv, ok := thinkingNames[model.ThinkingLevel(p)]; ok {
 		l += " · 深度思考 " + lv
 	}
+	if p.FastResponse {
+		l += " · 快速回应"
+	}
 	return l
+}
+
+// snapshotLabel is llmLabel of an LLM snapshot: without the temperature
+// when its provider does not send one (oai-step5: capabilities.temperature;
+// the snapshot's params keep it).
+func (s *Server) snapshotLabel(name string, snap model.LLMSnapshot) string {
+	p := snap.Params
+	if !s.sendsTemperature(snap.ProviderID) {
+		p.Temperature = nil
+	}
+	return llmLabel(name, snap.Model, p)
 }
 
 // thinkingNames are the labels' names of the thinking levels other than off.
@@ -247,7 +261,7 @@ func (s *Server) stageModel(stage, raw string) *StageModel {
 		name := s.providerName(snap.ProviderID, snap.ProviderName)
 		p := snap.Params
 		// Source (v3.2.x P1-b): "manual" for a model named for one retry.
-		return &StageModel{Label: llmLabel(name, snap.Model, p), ProviderID: snap.ProviderID, ProviderName: name, Model: snap.Model, Params: &p,
+		return &StageModel{Label: s.snapshotLabel(name, snap), ProviderID: snap.ProviderID, ProviderName: name, Model: snap.Model, Params: &p,
 			Source: snap.Source}
 	case model.StageASR:
 		a, ok := model.ParseASRSnapshot(raw)
@@ -268,7 +282,7 @@ func (s *Server) snapshotView(stage, raw string) SnapshotView {
 			name := s.providerName(snap.ProviderID, snap.ProviderName)
 			p := snap.Params
 			// v2 G5.5: the dialog shows "提示词 v1 → v2" when the versions differ.
-			return SnapshotView{Label: llmLabel(name, snap.Model, p), ProviderID: snap.ProviderID, ProviderName: name, Model: snap.Model, Params: &p,
+			return SnapshotView{Label: s.snapshotLabel(name, snap), ProviderID: snap.ProviderID, ProviderName: name, Model: snap.Model, Params: &p,
 				PromptVersion: model.SnapshotPromptVersion(snap)}
 		}
 	case model.StageASR:
@@ -322,35 +336,46 @@ func (s *Server) needsChoiceView(ctx context.Context, e *state.NeedsModelChoiceE
 	return out
 }
 
-// jobProvider is the provider whose prices apply to a job: the snapshot's
+// jobTarget returns the provider and model whose prices apply to a job: the snapshot's
 // provider for lecture LLM stages, the role's current provider otherwise.
-func (s *Server) jobProvider(j model.Job) string {
+func (s *Server) jobTarget(j model.Job) (string, string) {
 	if snap, ok := model.ParseLLMSnapshot(j.ConfigSnapshot); ok {
-		return snap.ProviderID
+		return snap.ProviderID, snap.Model
 	}
 	if s.set != nil && model.RoleOfStage(j.Stage) != "" {
 		if t, err := s.set.RoleTarget(model.RoleOfStage(j.Stage)); err == nil {
-			return t.ProviderID
+			return t.ProviderID, t.Model
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // usageOf is the token usage of a job with its estimated cost (SPEC §17.7):
-// stats.estimated_cost when the run recorded it, otherwise the prices of
-// the job's provider (A5.1), null without prices.
-func (s *Server) usageOf(j model.Job) UsageStats {
+// use recorded amounts when available. Only older jobs without billing
+// markers fall back to the provider's current prices (A5.1).
+func (s *Server) usageOf(j model.Job) (u UsageStats) {
 	st := j.Stats
-	u := UsageStats{PromptTokens: st.PromptTokens, CacheHitTokens: st.CacheHitTokens, CompletionTokens: st.CompletionTokens}
-	if st.EstimatedCost > 0 {
-		c := st.EstimatedCost
-		u.EstimatedCost = &c
+	st.RestoreRecordedCost()
+	u = UsageStats{PromptTokens: st.PromptTokens, CacheHitTokens: st.CacheHitTokens, CompletionTokens: st.CompletionTokens, UnpricedRequests: st.UnpricedRequests,
+		CostByCurrency: st.CostByCurrency, UnknownCosts: st.UnknownCosts}
+	if len(u.CostByCurrency) > 0 || len(u.UnknownCosts) > 0 || st.UnpricedRequests > 0 {
+		if len(u.CostByCurrency) == 1 && len(u.UnknownCosts) == 0 {
+			for c, v := range u.CostByCurrency {
+				u.Currency, u.EstimatedCost = c, &v
+			}
+		}
+		return u
+	}
+	// Subscription tokens cannot be priced from the retry's snapshot. An
+	// empty sibling job has nothing to contribute to the lecture sum either.
+	if st.SubscriptionRequests > 0 || (st.Requests == 0 && st.PromptTokens == 0 && st.CacheHitTokens == 0 && st.CompletionTokens == 0) {
 		return u
 	}
 	if s.set == nil {
 		if s.cfg != nil {
 			if c, ok := sched.EstimateCost(s.cfg, j.Stage, st); ok {
-				u.EstimatedCost = &c
+				u.EstimatedCost, u.Currency = &c, "CNY"
+				u.CostByCurrency = map[string]float64{"CNY": c}
 			}
 		}
 		return u
@@ -358,24 +383,63 @@ func (s *Server) usageOf(j model.Job) UsageStats {
 	if model.RoleOfStage(j.Stage) == "" {
 		return u
 	}
-	if p, ok := s.set.Provider(s.jobProvider(j)); ok {
-		if c, ok := p.EstimateCost(st.PromptTokens, st.CacheHitTokens, st.CompletionTokens); ok {
-			u.EstimatedCost = &c
+	snap, recorded := model.ParseLLMSnapshot(j.ConfigSnapshot)
+	if !recorded {
+		return u
+	}
+	if p, ok := s.set.Provider(snap.ProviderID); ok && p.Caps().DailyBudget {
+		started, _ := time.Parse(time.RFC3339, j.CreatedAt)
+		if j.StartedAt != nil {
+			if at, err := time.Parse(time.RFC3339, *j.StartedAt); err == nil {
+				started = at
+			}
+		}
+		if c, currency, ok := s.set.RequestCost(p.ID, snap.Model, started, st.PromptTokens, st.CacheHitTokens, st.CompletionTokens); ok {
+			u.EstimatedCost, u.Currency = &c, currency
+			u.CostByCurrency = map[string]float64{currency: c}
 		}
 	}
 	return u
 }
 
 func addUsage(sum *UsageStats, u UsageStats) {
+	sum.Add(u)
+}
+
+// Add includes a stage or historical job in the cumulative usage, retaining
+// independently recorded amounts and the number of unpriced requests.
+func (sum *UsageStats) Add(u UsageStats) {
+	if u.EstimatedCost != nil && len(u.CostByCurrency) == 0 && len(u.UnknownCosts) == 0 {
+		if c := model.NormalizeCurrency(u.Currency); c != "" {
+			u.CostByCurrency = map[string]float64{c: *u.EstimatedCost}
+		} else {
+			u.UnknownCosts = []float64{*u.EstimatedCost}
+		}
+	}
+	sum.UnpricedRequests += u.UnpricedRequests
 	sum.PromptTokens += u.PromptTokens
 	sum.CacheHitTokens += u.CacheHitTokens
 	sum.CompletionTokens += u.CompletionTokens
-	if u.EstimatedCost != nil {
-		c := *u.EstimatedCost
-		if sum.EstimatedCost != nil {
-			c += *sum.EstimatedCost
+	if len(u.UnknownCosts) > 0 {
+		sum.UnknownCosts = append(sum.UnknownCosts, u.UnknownCosts...)
+	}
+	if len(u.CostByCurrency) > 0 {
+		if sum.CostByCurrency == nil {
+			sum.CostByCurrency = map[string]float64{}
 		}
-		sum.EstimatedCost = &c
+		for c, v := range u.CostByCurrency {
+			sum.CostByCurrency[model.NormalizeCurrency(c)] += v
+		}
+		sum.EstimatedCost = nil
+		if len(sum.CostByCurrency) == 1 && len(sum.UnknownCosts) == 0 {
+			for _, v := range sum.CostByCurrency {
+				c := v
+				sum.EstimatedCost = &c
+			}
+		}
+	}
+	if len(sum.UnknownCosts) > 0 {
+		sum.EstimatedCost = nil
 	}
 }
 
@@ -437,6 +501,10 @@ func (s *Server) stageViews(scope string, jobs []model.Job, mediaDeleted bool, t
 			w := wait
 			v.WaitingFor = &w
 		}
+		if wait == model.WaitBudget && s.sc.Pool() != nil {
+			provider, modelName := s.jobTarget(j)
+			v.BudgetCurrency = s.sc.Pool().BudgetCurrencyFor(provider, modelName)
+		}
 		v.AllowedActions = withUseColab(j, wait, v.AllowedActions)
 		switch j.Status {
 		case model.StatusDone, model.StatusFailed, model.StatusCancelled, model.StatusStale:
@@ -478,12 +546,19 @@ func (s *Server) stageViews(scope string, jobs []model.Job, mediaDeleted bool, t
 			}
 		}
 		if j.Status == model.StatusRunning && wait == model.WaitBudget {
-			add("已达到今日预算上限：暂停发送新请求，明天 0 点（本地时间）自动恢复", model.ErrorInfo{Code: state.CodeNoteBudgetPaused})
+			currency := v.BudgetCurrency
+			note := "已达到今日预算上限，暂停发送新请求，明天 0 点（本地时间）自动恢复"
+			if currency != "" {
+				note = currency + "：" + note
+			}
+			add(note, model.ErrorInfo{Code: state.CodeNoteBudgetPaused, Params: map[string]any{"currency": currency}})
 		}
 		// SPEC-v2 D3 (lead ruling at the phase-2 gate): requests without a
 		// price are not counted against the daily budget, which may then be
 		// too low; a running LLM stage says so (it is not held back).
-		if j.Status == model.StatusRunning && wait != model.WaitBudget && model.RoleOfStage(j.Stage) != "" && s.sc != nil {
+		// oai-step5: not for a provider outside the daily budget
+		if j.Status == model.StatusRunning && wait != model.WaitBudget && model.RoleOfStage(j.Stage) != "" && s.sc != nil &&
+			!s.outsideBudget(j.ConfigSnapshot) {
 			if n := s.sc.BudgetUnpriced(context.Background()); n > 0 {
 				add(fmt.Sprintf("今天有 %d 个请求没有价格（未计价），每日预算可能低估了实际花费", n),
 					model.ErrorInfo{Code: state.CodeNoteBudgetUnpriced, Params: map[string]any{"n": n}})

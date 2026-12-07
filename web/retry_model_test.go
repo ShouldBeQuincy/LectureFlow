@@ -28,7 +28,7 @@ func TestRetryModelDecisions(t *testing.T) {
 		"disabled: !now.usable,",
 		"const initial = initialChoice(usable, now.usable);",
 		"const start = manualStart(snap, current, providers);",
-		"if (!first) model.value = modelAfterProviderChange(model.value, names);",
+		"if (!first) { model.value = riskOf(p, model.value) ? '' : modelAfterProviderChange(model.value, names); acceptedModel = model.value.trim(); }",
 		"model.required = c === 'manual' && providers.length > 0;",
 		"if (!out.model) return t('common.model_choice.model_missing');",
 		"if (currentNote) currentNote.hidden = c !== 'current';",

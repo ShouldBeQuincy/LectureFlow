@@ -64,6 +64,7 @@ export async function batchRerun(courseId, lectures) {
       let plan = null; // dry-run result for stage
       let seq = 0;
       let choice = '';
+      let modelProviders = [];
       const summary = h('div', { class: 'rr-summary', 'aria-live': 'polite' });
       const ok = h('button', { type: 'submit', class: 'btn btn-primary', disabled: true }, t('course.rerun.ok', { n: 0 }));
       const radios = stages.map((st) => {
@@ -85,8 +86,9 @@ export async function batchRerun(courseId, lectures) {
         sync();
         summary.replaceChildren(h('p', { class: 'dlg-hint' }, t('course.rerun.checking')));
         try {
-          const res = await api.rerunCourse(courseId, st, ids, { dryRun: true, quiet: true });
+          const [res, settings] = await Promise.all([api.rerunCourse(courseId, st, ids, { dryRun: true, quiet: true }), api.settings({ quiet: true }).catch(() => null)]);
           if (my !== seq) return;
+          modelProviders = Array.isArray(settings?.providers) ? settings.providers : [];
           plan = res;
           renderPlan();
         } catch (e) {
@@ -141,7 +143,7 @@ export async function batchRerun(courseId, lectures) {
                 'li',
                 null,
                 h('span', { class: 'rr-lec' }, byId.get(id) ? lectureLabel(byId.get(id)) : ds[0].lecture_title || id),
-                ds.map((d) => h('span', { class: 'rr-why' }, t('course.rerun.diff_row', { stage: U.stageName(d.stage), old: U.modelLabel(d.snapshot), new: U.modelLabel(d.current) }))),
+                ds.map((d) => h('span', { class: 'rr-why' }, t('course.rerun.diff_row', { stage: U.stageName(d.stage), old: U.modelLabel(d.snapshot, modelProviders), new: U.modelLabel(d.current, modelProviders) }))),
               ),
             ),
             lecs.size > shown.length ? h('li', { class: 'dim' }, t('course.rerun.more', { n: U.count(lecs.size - shown.length) })) : null,

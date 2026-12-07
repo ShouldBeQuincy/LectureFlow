@@ -15,9 +15,10 @@ import (
 
 func shortLoginClock(t *testing.T) {
 	t.Helper()
-	w, i := colabLoginWait, colabLoginImport
-	colabLoginWait, colabLoginImport = 150*time.Millisecond, 50*time.Millisecond
-	t.Cleanup(func() { colabLoginWait, colabLoginImport = w, i })
+	w, i := colabLoginWait.Load(), colabLoginImport.Load()
+	colabLoginWait.Store(150 * time.Millisecond)
+	colabLoginImport.Store(50 * time.Millisecond)
+	t.Cleanup(func() { colabLoginWait.Store(w); colabLoginImport.Store(i) })
 }
 
 func installGcloud(t *testing.T, url string) {
@@ -69,7 +70,7 @@ func TestMockGcloudComponent(t *testing.T) {
 	}
 	start := time.Now()
 	installGcloud(t, srv.URL)
-	if el := time.Since(start); el > obInstallDuration+3*obPhase+time.Second {
+	if el := time.Since(start); el > obInstallDuration.Load()+3*obPhase.Load()+time.Second {
 		t.Fatalf("a tool install took %v", el)
 	}
 	doJSON(t, "GET", srv.URL+"/api/components?mock=1", nil, 200, &list)
@@ -168,7 +169,7 @@ func TestMockColabLoginFailCancelNoURL(t *testing.T) {
 	}
 
 	doJSON(t, "POST", u+"/api/colab/auth/login?mock=ob_login_wait", nil, 202, &v)
-	time.Sleep(colabLoginWait + colabLoginImport + 50*time.Millisecond)
+	time.Sleep(colabLoginWait.Load() + colabLoginImport.Load() + 50*time.Millisecond)
 	doJSON(t, "GET", u+"/api/colab/auth/login?mock=ob_login_wait", nil, 200, &v)
 	if v.State != "waiting" || v.URL == "" {
 		t.Fatalf("ob_login_wait %+v", v)

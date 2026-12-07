@@ -80,8 +80,12 @@ func (e *env) useFakeTextRepair(res any) string {
 }
 
 func resultSentence(x model.Sentence) map[string]any {
-	return map[string]any{"start_ms": x.StartMS, "end_ms": x.EndMS, "text": x.ASRText,
+	row := map[string]any{"start_ms": x.StartMS, "end_ms": x.EndMS, "text": x.ASRText,
 		"low_conf_words": x.LowConfWords, "words": x.Words}
+	if x.HumanText != nil {
+		row["kept_idx"] = x.Idx
+	}
+	return row
 }
 
 var trStats = map[string]any{"version": 1, "words": 31, "segments": 1, "unpunctuated_segments": 1, "caps_segments": 0,
@@ -211,6 +215,15 @@ func TestTextRepairRunFailures(t *testing.T) {
 		{"no sentences", func(e *env, l model.Lecture, ss []model.Sentence) { e.must(e.st.DeleteSentences(e.ctx, l.ID)) },
 			func(ss []model.Sentence) any { return repairedResult(ss) }, CodeTextRepairNoSentences, true},
 		{"unparsable", nil, func(ss []model.Sentence) any { return "not an object" }, CodeTextRepairUnparsable, false},
+		{"a kept index returned twice", nil, func(ss []model.Sentence) any {
+			r := repairedResult(ss)
+			r["sentences"].([]any)[0] = resultSentence(ss[1])
+			return r
+		}, CodeTextRepairUnparsable, false},
+		{"a kept index with the wrong boundaries", nil, func(ss []model.Sentence) any {
+			ss[1].EndMS++
+			return repairedResult(ss)
+		}, CodeTextRepairUnparsable, false},
 		{"the reviewed sentence missing", nil, func(ss []model.Sentence) any {
 			r := repairedResult(ss)
 			x := sentence(1, "so the key is random.", 1000)
@@ -331,5 +344,53 @@ func TestPromptTerms(t *testing.T) {
 	}
 	if got := promptTerms(""); len(got) != 0 || got == nil {
 		t.Errorf("%#v", got)
+	}
+}
+
+func TestTextRepairKeepsBothHumanEdits(t *testing.T) {
+	e := newEnv(t)
+	l, ss := e.textRepairLecture()
+	// A repeated two-word sentence with degenerate but valid word times.
+	// idx identifies its two separate occurrences in the stored transcript.
+	first, second := "Check the buffer.", "Check the register."
+	for i, edit := range []*string{&first, &second} {
+		ss[i] = sentence(i, "Check it.", 0)
+		ss[i].EndMS = 0
+		for j := range ss[i].Words {
+			ss[i].Words[j].S, ss[i].Words[j].E = 0, 0
+		}
+		ss[i].HumanText = edit
+	}
+	e.must(e.st.DeleteSentences(e.ctx, l.ID))
+	e.must(e.st.InsertSentences(e.ctx, l.ID, ss))
+	// The worker correctly returns BOTH kept sentences in their original order.
+	e.useFakeTextRepair(repairedResult(ss))
+	r := e.run(e.stage(e.deps(nil), model.StageASR), l.ID)
+	e.must(r.err)
+	got, err := e.st.ListSentences(e.ctx, l.ID, 0, 0)
+	e.must(err)
+	if len(got) < 2 {
+		t.Fatalf("only %d sentences after repair", len(got))
+	}
+	for i, want := range []string{first, second} {
+		if got[i].HumanText == nil || *got[i].HumanText != want || got[i].Text != want {
+			t.Errorf("stage error %v, stored text at idx %d = %q, want %q", r.err, i, got[i].Text, want)
+		}
+	}
+}
+
+func TestTextRepairUnreviewedTwinKeepsASRText(t *testing.T) {
+	e := newEnv(t)
+	l, ss := e.textRepairLecture()
+	ss[0] = ss[1]
+	ss[0].Idx = 0
+	ss[0].HumanText = nil
+	e.must(e.st.DeleteSentences(e.ctx, l.ID))
+	e.must(e.st.InsertSentences(e.ctx, l.ID, ss))
+	e.useFakeTextRepair(repairedResult(ss))
+	e.must(e.run(e.stage(e.deps(nil), model.StageASR), l.ID).err)
+	got := e.sentences(l.ID)
+	if got[0].HumanText != nil || got[0].Text != ss[0].ASRText || got[1].HumanText == nil || got[1].Text != *ss[1].HumanText {
+		t.Fatal("human correction attached to the wrong occurrence")
 	}
 }

@@ -468,6 +468,9 @@ export function parseMpdTree(root, baseUrl, opts = {}) {
             if (re && !mpdPatterns.has(re)) {
               mpdPatterns.add(re);
               childPatterns.push(re);
+              if (opts?.onRepresentationTemplate && id && t.includes('$RepresentationID$')) {
+                opts.onRepresentationTemplate(t, repBase, id, bandwidth, re);
+              }
             }
           }
         } else if (list) {

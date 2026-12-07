@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -43,9 +44,10 @@ type querier interface {
 // sqlStore implements Store on top of database/sql. When tx is non-nil the
 // store is bound to that transaction and q == tx.
 type sqlStore struct {
-	db *sql.DB
-	tx *sql.Tx
-	q  querier
+	db               *sql.DB
+	tx               *sql.Tx
+	q                querier
+	scrubAfterCommit bool // a credential was removed or replaced inside this transaction
 }
 
 // New wraps an opened (and migrated) database.
@@ -82,7 +84,15 @@ func (s *sqlStore) Tx(ctx context.Context, fn func(tx Store) error) (err error) 
 		tx.Rollback()
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if inner.scrubAfterCommit {
+		if err := s.ScrubFreedSecrets(context.WithoutCancel(ctx)); err != nil {
+			slog.Warn("db: cleanup after removing or replacing a credential", "err", err)
+		}
+	}
+	return nil
 }
 
 func (s *sqlStore) Close() error {
@@ -1166,6 +1176,26 @@ func (s *sqlStore) SetKV(ctx context.Context, key, value string) error {
 	}
 	_, err := s.q.ExecContext(ctx, `INSERT INTO kv (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
 	return err
+}
+
+// PruneOrphanGlossaryChecks also removes old, already-cleared marker rows of
+// deleted courses. The existence check and deletion share the same transaction.
+func PruneOrphanGlossaryChecks(ctx context.Context, st Store) error {
+	return st.Tx(ctx, func(tx Store) error {
+		s, ok := tx.(*sqlStore)
+		if !ok {
+			return errors.New("db: pruning glossary markers needs a SQLite transaction")
+		}
+		for _, prefix := range []string{model.KVPendingGlossaryPrefix, model.KVPendingJanitorPrefix} {
+			_, err := s.q.ExecContext(ctx, `DELETE FROM kv WHERE key GLOB ?
+				AND NOT EXISTS (SELECT 1 FROM course WHERE id = substr(kv.key, ?))`,
+				prefix+"*", len(prefix)+1)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 var _ Store = (*sqlStore)(nil)

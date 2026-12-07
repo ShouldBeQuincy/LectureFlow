@@ -753,14 +753,15 @@ func errorInfoJSON(err error) string {
 // setStreamState records the playback file's state (kv stream:{lecture})
 // and tells the UI. A failure to record is logged: the file itself is what
 // GET /media serves.
-func (d Deps) setStreamState(ctx context.Context, lectureID string, st model.StreamState) {
+func (d Deps) setStreamState(ctx context.Context, lectureID string, st model.StreamState) error {
 	st.UpdatedAt = d.now().UTC().Format(time.RFC3339)
 	b, _ := json.Marshal(st)
 	if err := d.Store.SetKV(context.WithoutCancel(ctx), model.KVStreamPrefix+lectureID, string(b)); err != nil {
 		slog.Warn("stream: record state", "lecture", lectureID, "err", err)
-		return
+		return err
 	}
 	d.events().Changed("lecture", lectureID)
+	return nil
 }
 
 // StreamStateOf reads kv stream:{lecture}; ok is false when nothing was
@@ -822,6 +823,18 @@ func (s *streamStage) Run(ctx context.Context, lectureID string, progress func(f
 		return err
 	}
 	if fi, err := os.Stat(media); media == "" || err != nil || fi.IsDir() {
+		// A previous run may have published stream.mp4, recorded it and
+		// removed the upload just before the scheduler could commit done.
+		if media != "" && errors.Is(err, os.ErrNotExist) && within(media, dir) && !d.keepOriginalMedia() {
+			published, err := streamPublished(ctx, d, lectureID, dir)
+			if err != nil {
+				return err
+			}
+			if published {
+				progress(1)
+				return nil
+			}
+		}
 		err := sched.Permanent(model.Errorf(MediaOriginalMissing, nil,
 			fmt.Errorf("讲座的原始媒体文件不存在（%s），无法生成播放文件；可能已按 keep_original_media = false 在预处理后删除", l.MediaPath)))
 		d.setStreamState(ctx, lectureID, model.StreamState{Status: StreamFailed, Error: errorInfoJSON(err)})
@@ -848,7 +861,7 @@ func (s *streamStage) Run(ctx context.Context, lectureID string, progress func(f
 	if err != nil {
 		return fail(err)
 	}
-	d.setStreamState(ctx, lectureID, st)
+	recordErr := d.setStreamState(ctx, lectureID, st)
 	// The original that prep left for this task (a transcode, or a playback
 	// file prep could not make; lead ruling on keep_original_media) goes now
 	// that the playback file exists — unless prep is being run again, which
@@ -856,6 +869,9 @@ func (s *streamStage) Run(ctx context.Context, lectureID string, progress func(f
 	// stays, as with keep_original_media = true, rather than leaving the
 	// lecture without audio.wav and without its source.
 	if !d.keepOriginalMedia() {
+		if recordErr != nil && (st.Status == StreamReady || st.Status == StreamAudioOnly) {
+			return recordErr // keep the source until publication is recorded
+		}
 		if prepSettled(ctx, d, lectureID) {
 			removeOriginal(ctx, d, lectureID, media, dir, st.Status)
 		} else {
@@ -864,6 +880,29 @@ func (s *streamStage) Run(ctx context.Context, lectureID string, progress func(f
 	}
 	progress(1)
 	return nil
+}
+
+// streamPublished checks the managed output against its ready record.
+// A read failure leaves both intact for a later attempt.
+func streamPublished(ctx context.Context, d Deps, lectureID, dir string) (bool, error) {
+	st, ok, err := StreamStateOf(ctx, d.Store, lectureID)
+	if err != nil || !ok {
+		return false, err
+	}
+	if st.Status == StreamAudioOnly {
+		return true, nil // a source without video: recorded, nothing to publish (removeOriginal)
+	}
+	if st.Status != StreamReady {
+		return false, nil
+	}
+	fi, err := os.Lstat(filepath.Join(dir, model.StreamFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return fi.Mode().IsRegular() && fi.Size() > 0 && fi.Size() == st.SizeBytes, nil
 }
 
 // prepSettled reports whether the lecture's current prep job is done (no

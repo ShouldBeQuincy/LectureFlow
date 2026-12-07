@@ -442,6 +442,11 @@ func (s *Server) deleteLecture(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/lectures/{id}/launch (v1.1 A3).
 func (s *Server) launchLecture(w http.ResponseWriter, r *http.Request) {
+	// Windows may reset a Connection: close request if its body remains unread.
+	if _, err := io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20)); err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	id := r.PathValue("id")
 	if _, err := s.getLectureRow(r.Context(), id); err != nil {
 		s.fail(w, r, err)

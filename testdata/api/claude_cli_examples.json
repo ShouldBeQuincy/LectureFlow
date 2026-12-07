@@ -1,0 +1,689 @@
+{
+ "providers": {
+  "checking": {
+   "id": "claude-cli-checking",
+   "name": "Claude CLI 正在检测",
+   "type": "claude_cli",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 2,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 10,
+   "family": "anthropic",
+   "capabilities": {
+    "auth": "cli_login",
+    "wire": "cli_stream",
+    "model_catalog": "static",
+    "effort": "per_model",
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "plan_windows",
+    "detects_paid_overage": true,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": true,
+    "experimental": false
+   },
+   "auth": {
+    "state": "error",
+    "error": {
+     "code": "provider.cli_checking"
+    }
+   },
+   "allow_paid_overage": false,
+   "manage_usage_url": "https://claude.ai/settings/usage"
+  },
+  "error": {
+   "id": "claude-cli-error",
+   "name": "Claude CLI 出错",
+   "type": "claude_cli",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 2,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 10,
+   "family": "anthropic",
+   "capabilities": {
+    "auth": "cli_login",
+    "wire": "cli_stream",
+    "model_catalog": "static",
+    "effort": "per_model",
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "plan_windows",
+    "detects_paid_overage": true,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": true,
+    "experimental": false
+   },
+   "auth": {
+    "state": "error",
+    "error": {
+     "code": "llm.cli.crashed",
+     "params": {
+      "provider": "Claude CLI 出错",
+      "retries": 0,
+      "role": ""
+     }
+    },
+    "cli_path": "C:\\Users\\you\\.local\\bin\\claude.exe"
+   },
+   "allow_paid_overage": false,
+   "manage_usage_url": "https://claude.ai/settings/usage"
+  },
+  "expired": {
+   "id": "claude-cli-expired",
+   "name": "Claude CLI 登录过期",
+   "type": "claude_cli",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 2,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 10,
+   "family": "anthropic",
+   "capabilities": {
+    "auth": "cli_login",
+    "wire": "cli_stream",
+    "model_catalog": "static",
+    "effort": "per_model",
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "plan_windows",
+    "detects_paid_overage": true,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": true,
+    "experimental": false
+   },
+   "auth": {
+    "state": "expired",
+    "error": {
+     "code": "llm.cli.signed_out",
+     "params": {
+      "expired": true,
+      "provider": "Claude CLI 登录过期"
+     }
+    },
+    "cli_version": "2.1.330",
+    "cli_path": "C:\\Users\\you\\.local\\bin\\claude.exe"
+   },
+   "allow_paid_overage": false,
+   "manage_usage_url": "https://claude.ai/settings/usage"
+  },
+  "none": {
+   "id": "claude-cli-none",
+   "name": "Claude CLI 未登录",
+   "type": "claude_cli",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 2,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 10,
+   "family": "anthropic",
+   "capabilities": {
+    "auth": "cli_login",
+    "wire": "cli_stream",
+    "model_catalog": "static",
+    "effort": "per_model",
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "plan_windows",
+    "detects_paid_overage": true,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": true,
+    "experimental": false
+   },
+   "auth": {
+    "state": "none",
+    "error": {
+     "code": "llm.cli.signed_out",
+     "params": {
+      "expired": false,
+      "provider": "Claude CLI 未登录"
+     }
+    },
+    "cli_version": "2.1.330",
+    "cli_path": "C:\\Users\\you\\.local\\bin\\claude.exe"
+   },
+   "allow_paid_overage": false,
+   "manage_usage_url": "https://claude.ai/settings/usage"
+  },
+  "not_installed": {
+   "id": "claude-cli-not-installed",
+   "name": "Claude CLI 未安装",
+   "type": "claude_cli",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 2,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 10,
+   "family": "anthropic",
+   "capabilities": {
+    "auth": "cli_login",
+    "wire": "cli_stream",
+    "model_catalog": "static",
+    "effort": "per_model",
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "plan_windows",
+    "detects_paid_overage": true,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": true,
+    "experimental": false
+   },
+   "auth": {
+    "state": "not_installed",
+    "error": {
+     "code": "llm.cli.not_installed",
+     "params": {
+      "provider": "Claude CLI 未安装"
+     }
+    }
+   },
+   "allow_paid_overage": false,
+   "manage_usage_url": "https://claude.ai/settings/usage"
+  },
+  "signed_in": {
+   "id": "claude-cli",
+   "name": "Claude CLI",
+   "type": "claude_cli",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 2,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 10,
+   "family": "anthropic",
+   "capabilities": {
+    "auth": "cli_login",
+    "wire": "cli_stream",
+    "model_catalog": "static",
+    "effort": "per_model",
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "plan_windows",
+    "detects_paid_overage": true,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": true,
+    "experimental": false
+   },
+   "auth": {
+    "state": "signed_in",
+    "account_label": "team",
+    "cli_version": "2.1.330",
+    "cli_path": "C:\\Users\\you\\.local\\bin\\claude.exe"
+   },
+   "allow_paid_overage": false,
+   "manage_usage_url": "https://claude.ai/settings/usage"
+  },
+  "too_old": {
+   "id": "claude-cli-too-old",
+   "name": "Claude CLI 版本过旧",
+   "type": "claude_cli",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 2,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 10,
+   "family": "anthropic",
+   "capabilities": {
+    "auth": "cli_login",
+    "wire": "cli_stream",
+    "model_catalog": "static",
+    "effort": "per_model",
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "plan_windows",
+    "detects_paid_overage": true,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": true,
+    "experimental": false
+   },
+   "auth": {
+    "state": "not_installed",
+    "error": {
+     "code": "llm.cli.too_old",
+     "params": {
+      "min_version": "2.1.330",
+      "provider": "Claude CLI 版本过旧",
+      "version": "2.1.100"
+     }
+    },
+    "cli_version": "2.1.100",
+    "cli_path": "C:\\Users\\you\\.local\\bin\\claude.exe"
+   },
+   "allow_paid_overage": false,
+   "manage_usage_url": "https://claude.ai/settings/usage"
+  },
+  "wrong_billing": {
+   "id": "claude-cli-wrong-billing",
+   "name": "Claude CLI 计费方式不对",
+   "type": "claude_cli",
+   "base_url": "",
+   "key_hint": "",
+   "max_concurrency": 2,
+   "rpm": 60,
+   "balance_api": "none",
+   "price_input": null,
+   "price_cache_hit": null,
+   "price_output": null,
+   "currency": null,
+   "created_at": "2026-10-23T12:00:00Z",
+   "used_by_roles": [],
+   "snapshot_refs": 0,
+   "models": [],
+   "models_probed_at": null,
+   "tariff": null,
+   "offpeak_only": false,
+   "supports_thinking": false,
+   "default_batch_claude": 10,
+   "family": "anthropic",
+   "capabilities": {
+    "auth": "cli_login",
+    "wire": "cli_stream",
+    "model_catalog": "static",
+    "effort": "per_model",
+    "max_output_tokens": false,
+    "temperature": false,
+    "batch": true,
+    "account_usage": "plan_windows",
+    "detects_paid_overage": true,
+    "reset_credits": false,
+    "equiv_cost": true,
+    "daily_budget": false,
+    "startup_ping": false,
+    "limit_reset_known": true,
+    "experimental": false
+   },
+   "auth": {
+    "state": "wrong_billing",
+    "error": {
+     "code": "llm.cli.wrong_billing",
+     "params": {
+      "auth_method": "unknown",
+      "extra": [
+       {
+        "code": "llm.cli.billing_vars",
+        "params": {
+         "vars": [
+          "ANTHROPIC_API_KEY"
+         ]
+        }
+       }
+      ],
+      "provider": "Claude CLI 计费方式不对",
+      "vars": [
+       "ANTHROPIC_API_KEY"
+      ]
+     }
+    },
+    "cli_path": "C:\\Users\\you\\.local\\bin\\claude.exe"
+   },
+   "allow_paid_overage": false,
+   "manage_usage_url": "https://claude.ai/settings/usage"
+  }
+ },
+ "accounts": {
+  "checking": {
+   "auth": {
+    "state": "error",
+    "error": {
+     "code": "provider.cli_checking"
+    }
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://claude.ai/settings/usage"
+   }
+  },
+  "error": {
+   "auth": {
+    "state": "error",
+    "error": {
+     "code": "llm.cli.crashed",
+     "params": {
+      "provider": "Claude CLI 出错",
+      "retries": 0,
+      "role": ""
+     }
+    },
+    "cli_path": "C:\\Users\\you\\.local\\bin\\claude.exe"
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://claude.ai/settings/usage"
+   }
+  },
+  "expired": {
+   "auth": {
+    "state": "expired",
+    "error": {
+     "code": "llm.cli.signed_out",
+     "params": {
+      "expired": true,
+      "provider": "Claude CLI 登录过期"
+     }
+    },
+    "cli_version": "2.1.330",
+    "cli_path": "C:\\Users\\you\\.local\\bin\\claude.exe"
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://claude.ai/settings/usage"
+   }
+  },
+  "none": {
+   "auth": {
+    "state": "none",
+    "error": {
+     "code": "llm.cli.signed_out",
+     "params": {
+      "expired": false,
+      "provider": "Claude CLI 未登录"
+     }
+    },
+    "cli_version": "2.1.330",
+    "cli_path": "C:\\Users\\you\\.local\\bin\\claude.exe"
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://claude.ai/settings/usage"
+   }
+  },
+  "not_installed": {
+   "auth": {
+    "state": "not_installed",
+    "error": {
+     "code": "llm.cli.not_installed",
+     "params": {
+      "provider": "Claude CLI 未安装"
+     }
+    }
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://claude.ai/settings/usage"
+   }
+  },
+  "signed_in": {
+   "auth": {
+    "state": "signed_in",
+    "account_label": "team",
+    "cli_version": "2.1.330",
+    "cli_path": "C:\\Users\\you\\.local\\bin\\claude.exe"
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://claude.ai/settings/usage"
+   }
+  },
+  "too_old": {
+   "auth": {
+    "state": "not_installed",
+    "error": {
+     "code": "llm.cli.too_old",
+     "params": {
+      "min_version": "2.1.330",
+      "provider": "Claude CLI 版本过旧",
+      "version": "2.1.100"
+     }
+    },
+    "cli_version": "2.1.100",
+    "cli_path": "C:\\Users\\you\\.local\\bin\\claude.exe"
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://claude.ai/settings/usage"
+   }
+  },
+  "waiting": {
+   "auth": {
+    "state": "none",
+    "error": {
+     "code": "llm.cli.signed_out",
+     "params": {
+      "expired": false,
+      "provider": "Claude CLI 未登录"
+     }
+    },
+    "cli_version": "2.1.330",
+    "cli_path": "C:\\Users\\you\\.local\\bin\\claude.exe"
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://claude.ai/settings/usage"
+   },
+   "wait": {
+    "waiting_for": "provider_auth",
+    "reason": "provider_auth",
+    "since": "2026-10-23T13:50:00Z"
+   }
+  },
+  "wrong_billing": {
+   "auth": {
+    "state": "wrong_billing",
+    "error": {
+     "code": "llm.cli.wrong_billing",
+     "params": {
+      "auth_method": "unknown",
+      "extra": [
+       {
+        "code": "llm.cli.billing_vars",
+        "params": {
+         "vars": [
+          "ANTHROPIC_API_KEY"
+         ]
+        }
+       }
+      ],
+      "provider": "Claude CLI 计费方式不对",
+      "vars": [
+       "ANTHROPIC_API_KEY"
+      ]
+     }
+    },
+    "cli_path": "C:\\Users\\you\\.local\\bin\\claude.exe"
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://claude.ai/settings/usage"
+   }
+  }
+ },
+ "recheck": {
+  "not_installed": {
+   "auth": {
+    "state": "not_installed",
+    "error": {
+     "code": "llm.cli.not_installed",
+     "params": {
+      "provider": "Claude CLI 未安装"
+     }
+    }
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://claude.ai/settings/usage"
+   }
+  },
+  "signed_in": {
+   "auth": {
+    "state": "signed_in",
+    "account_label": "team",
+    "cli_version": "2.1.330",
+    "cli_path": "C:\\Users\\you\\.local\\bin\\claude.exe"
+   },
+   "plan_usage": {
+    "available": false,
+    "manage_url": "https://claude.ai/settings/usage"
+   }
+  }
+ },
+ "settings": {
+  "default": {
+   "path": "",
+   "ignore_env": false,
+   "path_auto": "C:\\Users\\you\\.local\\bin\\claude.exe"
+  },
+  "ignore_env": {
+   "path": "",
+   "ignore_env": true,
+   "path_auto": "C:\\Users\\you\\.local\\bin\\claude.exe"
+  },
+  "path": {
+   "path": "D:\\Tools\\claude\\claude.exe",
+   "ignore_env": false
+  }
+ },
+ "errors": {
+  "no_backend": {
+   "error": {
+    "code": "server.unavailable",
+    "params": {
+     "service": "claude_cli"
+    }
+   }
+  },
+  "path_desktop_only": {
+   "error": {
+    "code": "settings.claude_cli_path_desktop_only"
+   }
+  },
+  "path_invalid": {
+   "error": {
+    "code": "settings.claude_cli_path_invalid"
+   }
+  },
+  "path_not_granted": {
+   "error": {
+    "code": "settings.claude_cli_path_not_granted"
+   }
+  },
+  "recheck_unavailable": {
+   "error": {
+    "code": "provider.capability_unavailable",
+    "params": {
+     "capability": "recheck",
+     "provider": "DeepSeek"
+    },
+    "detail": "提供商「DeepSeek」不支持这项操作（recheck）"
+   }
+  }
+ }
+}

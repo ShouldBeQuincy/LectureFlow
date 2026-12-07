@@ -11,6 +11,7 @@ import { buildReport, scanReport, reportFileName, redactTrack } from '../../src/
 import { replayReport, compareReplay, compareProfile } from '../../src/lib/replay.js';
 import { validate } from '../../src/lib/jsonschema.js';
 import { parseHls, hlsTracks } from '../../src/lib/hls.js';
+import { detectTracks } from '../../src/lib/detect.js';
 import * as S from '../support/synth.mjs';
 import { reportFromSynthetic, runSynthetic, panoptoProfile } from '../support/reports.mjs';
 
@@ -165,8 +166,9 @@ test('HLS text: URIs redacted, free text shaped, comments dropped, byte ranges k
   const out = r.hls(text);
   assert.ok(!/Jane|Doe|SECRET|12345678|jdoe|0123456789abcdef/.test(out), out);
   assert.match(out, /VALUE="Xxxxxxx xx Xxxx Xxx"/);
-  assert.match(out, /NAME="Xxxxxxx",LANGUAGE="en",URI="a\/en.m3u8\?tok=\{tok18-1\}"/);
-  assert.match(out, /BANDWIDTH=2500000,RESOLUTION=1280x720,CODECS="avc1.4d401f,mp4a.40.2",AUDIO="aac"/);
+  assert.match(out, /NAME="ref-c3",LANGUAGE="en",URI="a\/en.m3u8\?tok=\{tok18-1\}"/);
+  assert.match(out, /BANDWIDTH=2500000,RESOLUTION=1280x720,CODECS="avc1.4d401f,mp4a.40.2",AUDIO="ref-b2"/);
+  assert.match(out, /GROUP-ID="ref-b2"/);
   assert.match(out, /#EXT-X-BYTERANGE:1000@2000/);
   assert.match(out, /#EXT-X-PROGRAM-DATE-TIME:0000-00-00X00:00:00.000X/);
   assert.ok(!out.includes('# generated'));
@@ -259,6 +261,254 @@ test('the final scan: "@" anywhere but in a byte range', () => {
   assert.equal(scanReport({ a: 'https://h/x?login=1' })[0].kind, 'identity_field');
 });
 
+for (const [file, original, replacement] of [
+  ['dash/protected.mpd', 'lang="en"', 'lang="Fixture-Person"'],
+  ['hls/master.m3u8', '"aac"', '"Fixture-Person"'],
+  ['dash/protected.mpd', 'id="v1080"', 'id="Fixture-Person" dependencyId="v540" label="Fixture-Person"'],
+]) {
+  test('export sanitizes derived ' + original + ' values and replays the tracks', async () => {
+    const url = S.GEN_HOST + '/' + file;
+    const texts = { ...S.genericTexts };
+    assert.ok(texts[url].includes(original));
+    texts[url] = texts[url].replaceAll(original, replacement);
+    const frames = S.genericFrames();
+    if (original === 'id="v1080"') {
+      frames[1].resources.push({ url: S.GEN_HOST + '/dash/v/Fixture-Person/init.mp4', initiatorType: 'fetch', responseStatus: 200 });
+    }
+    const webRequests = S.genericWebRequests;
+    const detection = await detectTracks({ frames, webRequests }, S.fakeIo(texts, S.genericFiles));
+    const { report, findings } = buildReport({ pageUrl: frames[0].url, frames, webRequests, detection });
+    assert.deepEqual(findings, []);
+    assert.doesNotMatch(JSON.stringify(report), /Fixture-Person/i);
+    assert.deepEqual(compareReplay(report, await replayReport(report)), []);
+    if (original === 'id="v1080"') {
+      const video = report.expected.tracks.find((t) => t.format === 'dash' && t.kind === 'video');
+      const [high, low] = video.variants;
+      assert.notEqual(high.id, low.id);
+      const manifest = report.inputs.fetches.find((f) => f.url === url).text;
+      assert.ok(manifest.includes(`id="${high.id}" dependencyId="${low.id}" label="${high.id}"`));
+      assert.ok(report.inputs.frames[1].resources.some((res) => res.url.endsWith(`/v/${high.id}/init.mp4`)));
+    }
+    if (file.startsWith('hls/')) {
+      const master = report.inputs.fetches.find((f) => f.url === url);
+      const parsed = parseHls(master.text, url);
+      const ids = parsed.renditions.map((r) => r.groupId);
+      assert.equal(ids.length, 2);
+      assert.ok(ids[0] && ids[0] === ids[1]);
+      assert.ok(parsed.variants.length && parsed.variants.every((v) => v.audio === ids[0]));
+      const audio = report.expected.tracks.flatMap((t) => t.variants || []).filter((v) => v.groupId);
+      assert.deepEqual(audio.map((v) => v.groupId), ids);
+    }
+  });
+}
+
+test('rendition names of the same shape stay distinct, group references agree, and NONE stays a sentinel', () => {
+  const text = [
+    '#EXTM3U',
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="Test-A",NAME="Track-A",URI="a.m3u8"',
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="Test-B",NAME="Track-B",URI="b.m3u8"',
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="Test-B",NAME="Track-A",URI="c.m3u8"',
+    '#EXT-X-STREAM-INF:BANDWIDTH=200,AUDIO="Test-B",VIDEO="Test-A",SUBTITLES="Test-B",CLOSED-CAPTIONS=NONE',
+    'v.m3u8',
+    '#EXT-X-STREAM-INF:BANDWIDTH=100,AUDIO="Test-A",CLOSED-CAPTIONS="NONE"',
+    'low.m3u8',
+  ].join('\n');
+  const url = S.GEN_HOST + '/master.m3u8';
+  const redacted = createRedactor().hls(text);
+  assert.doesNotMatch(redacted, /Test-|Track-/);
+  assert.match(redacted, /AUDIO="(ref-[a-z]+\d+)",VIDEO="(ref-[a-z]+\d+)",SUBTITLES="\1",CLOSED-CAPTIONS=NONE/);
+  assert.match(redacted, /CLOSED-CAPTIONS="ref-[a-z]+\d+"/);
+  const tracks = (s) => hlsTracks(parseHls(s, url), url).map((t) => [t.kind, t.url, t.variants.map((v) => v.url)]);
+  assert.deepEqual(tracks(redacted), tracks(text));
+});
+
+test('Representation ids in request addresses: a replay collapses the same segment runs, in the same order', async () => {
+  const base = S.GEN_HOST + '/dash/';
+  const set = (type, lang, ids) => `<AdaptationSet contentType="${type}" mimeType="${type}/mp4"${lang}>`
+    + '<SegmentTemplate media="$RepresentationID$/segment_$Number$.mp4" initialization="$RepresentationID$/init.mp4"/>'
+    + ids.map((id, i) => `<Representation id="${id}" bandwidth="${9000 - i}" codecs="${type === 'video' ? 'avc1.640028' : 'mp4a.40.2'}"/>`).join('') + '</AdaptationSet>';
+  for (const [video, audio, requests, runs] of [
+    // word ids: the three init segments are three addresses, not a run
+    [['tier-high', 'tier-medium', 'tier-low'], ['Fixture-Person'], ['tier-high/init.mp4', 'tier-medium/init.mp4', 'tier-low/init.mp4'], []],
+    // audio and video segments are two runs, the audio one first
+    [['video-hd'], ['audio-en'], ['video-hd/segment_1.mp4', 'video-hd/segment_2.mp4', 'video-hd/segment_3.mp4', 'video-hd/segment_4.mp4',
+      'audio-en/segment_1.mp4', 'audio-en/segment_2.mp4', 'audio-en/segment_3.mp4'], [3, 4]],
+    // ids that differ only in numbers: one run
+    [['v1080', 'v720', 'v540'], ['a128'], ['v1080/init.mp4', 'v720/init.mp4', 'v540/init.mp4', 'a128/init.mp4'], [3]],
+  ]) {
+    const url = base + 'manifest.mpd';
+    const text = `<MPD type="static" mediaPresentationDuration="PT50M"><Period>${set('video', '', video)}${set('audio', ' lang="en"', audio)}</Period></MPD>`;
+    const frames = [{ frameId: 0, url: S.GEN_HOST + '/watch', encryptedEvents: 0, elements: [], reads: [],
+      resources: [url, ...requests.map((p) => base + p)].map((u) => ({ url: u, initiatorType: 'fetch', responseStatus: 200 })) }];
+    const detection = await detectTracks({ frames, webRequests: [] }, S.fakeIo({ [url]: text }));
+    assert.deepEqual(detection.segmentRuns.map((s) => s.count), runs);
+    const { report, findings } = buildReport({ pageUrl: frames[0].url, frames, webRequests: [], detection });
+    assert.deepEqual(findings, []);
+    assert.doesNotMatch(JSON.stringify(report), new RegExp([...video, ...audio].join('|'), 'i'));
+    assert.deepEqual(compareReplay(report, await replayReport(report)), []);
+  }
+});
+
+test('a list of Representation ids is redacted id by id', () => {
+  const out = createRedactor().mpd('<MPD><Representation id="base"/><Representation id="Fixture-Person" dependencyId="base   Fixture-Person" associationId=" base "/></MPD>');
+  const [, low, high] = /id="(ref-[a-z]+\d+)"[^]*id="(ref-[a-z]+\d+)"/.exec(out);
+  assert.notEqual(low, high);
+  assert.ok(out.includes(`id="${high}" dependencyId="${low} ${high}" associationId="${low}"`), out);
+});
+
+async function templateReportInput(ids, counts, pattern, { hls = false, extra = [], init = '' } = {}) {
+  const base = S.GEN_HOST + '/dash/';
+  const mpd = base + 'stream.mpd';
+  const texts = { ...S.genericTexts };
+  texts[mpd] = '<MPD><Period><AdaptationSet contentType="video"><SegmentTemplate media="' + pattern + '"' + (init ? ' initialization="' + init + '"' : '') + '/>'
+    + ids.map((id, i) => `<Representation id="${id}" bandwidth="${1000 + i}"/>`).join('') + '</AdaptationSet></Period></MPD>';
+  const urls = [mpd];
+  if (hls) {
+    const master = S.GEN_HOST + '/hls/master.m3u8';
+    texts[master] = texts[master].replaceAll('"aac"', '"' + ids[0] + '"');
+    urls.unshift(master);
+  }
+  ids.forEach((id, i) => {
+    for (let j = 1; j <= counts[i]; j++) {
+      urls.push(base + pattern.replaceAll('$RepresentationID$', id).replaceAll('$Number$', String(j)));
+    }
+  });
+  urls.push(...extra.map((p) => base + p));
+  const pageUrl = S.GEN_HOST + '/watch';
+  const frames = [{ frameId: 0, url: pageUrl, elements: [],
+    resources: urls.map((url) => ({ url, initiatorType: 'fetch', responseStatus: 200 })) }];
+  const detection = await detectTracks({ frames, webRequests: [] }, S.fakeIo(texts));
+  return { pageUrl, frames, webRequests: [], detection, now: new Date('2026-12-07T00:00:00Z') };
+}
+
+test('template classes preserve numeric, prefix and multi-letter run ordering in a mixed report', async () => {
+  const folder = '$RepresentationID$/piece_$Number$.mp4';
+  const many = Array.from({ length: 29 }, (_, i) => 'Tier-' + String.fromCharCode(65 + Math.floor(i / 26), 65 + i % 26));
+  const counts = many.map((_, i) => 3 + i);
+  for (const [ids, requests, pattern, runs] of [
+    [['Layer09', 'Layer2', 'Layer70'], [1, 1, 1], folder, [3]],
+    [['REF-A1', 'REF-A2'], [3, 4], folder, [7]],
+    [['Tier-A', 'Tier-A-alt'], [3, 4], folder, [4, 3]],
+    [['Tier-A', 'Tier-AB'], [3, 4], folder, [3, 4]],
+    [['Tier-A', 'Tier-AB'], [3, 4], '$RepresentationID$_$Number$.mp4', [4, 3]],
+    [many, counts, folder, counts],
+  ]) {
+    const input = await templateReportInput(ids, requests, pattern, { hls: true });
+    assert.deepEqual(input.detection.segmentRuns.map((s) => s.count), runs);
+    const { report, findings } = buildReport(input);
+    assert.deepEqual(findings, []);
+    const json = JSON.stringify(report).toLowerCase();
+    for (const id of ids) assert.ok(!json.includes(id.toLowerCase()), id);
+    assert.deepEqual(compareReplay(report, await replayReport(report)), []);
+    const variants = report.expected.tracks.find((t) => t.format === 'dash').variants;
+    if (ids.length > 26) assert.ok(variants.some((v) => /^ref-[a-z]{2}\d+$/.test(v.id)));
+    const shared = variants.find((v) => v.bandwidth === 1000).id;
+    assert.equal(new Set(variants.map((v) => v.id)).size, ids.length);
+    const master = report.inputs.fetches.find((f) => f.text?.includes('#EXT-X-MEDIA:'));
+    const parsed = parseHls(master.text, master.url);
+    assert.deepEqual(parsed.renditions.map((r) => r.groupId), [shared, shared]);
+    assert.deepEqual(parsed.variants.map((v) => v.audio), [shared, shared]);
+    const audio = report.expected.tracks.filter((t) => t.format === 'hls' && t.kind === 'audio');
+    assert.deepEqual(audio.flatMap((t) => t.variants.map((v) => v.groupId)), [shared, shared]);
+  }
+});
+
+test('prefix ids are ordered by what follows them in the numbered template', async () => {
+  for (const [pattern, init] of [
+    // the initialization address continues differently from the media address
+    ['$RepresentationID$/piece_$Number$.mp4', '$RepresentationID$_init.mp4'],
+    // a character after the id that is not a letter, digit or - . / _ ~
+    ['$RepresentationID$=$Number$.mp4', ''],
+  ]) {
+    const ids = ['Tier-A', 'Tier-A-alt'];
+    const input = await templateReportInput(ids, [3, 4], pattern, { init, extra: init ? ids.map((id) => init.replace('$RepresentationID$', id)) : [] });
+    assert.deepEqual(input.detection.segmentRuns.map((s) => s.count), [4, 3]);
+    const { report, findings } = buildReport(input);
+    assert.deepEqual(findings, []);
+    assert.doesNotMatch(JSON.stringify(report), /tier-a/i);
+    assert.deepEqual(compareReplay(report, await replayReport(report)), []);
+  }
+});
+
+test('the literal template prefilter exports the same bytes as checking every pattern', async (t) => {
+  const ids = ['Fixture-A.1', 'Fixture-Ax1', 'Fixture-A.2'];
+  const input = await templateReportInput(ids, [3, 4, 2], '$RepresentationID$/alt-$RepresentationID$-$Number$.mp4', {
+    hls: true, extra: ['unrelated.mp4', 'Fixture-A.1/unrelated.mp4', 'fixture-a.2/alt-fixture-a.2-1.mp4'],
+  });
+  const filtered = buildReport(input);
+  assert.deepEqual(filtered.findings, []);
+  assert.deepEqual(compareReplay(filtered.report, await replayReport(filtered.report)), []);
+  // In this synchronous reference export, make just the literal-id check
+  // on request addresses succeed. Every candidate then reaches pattern.exec.
+  const includes = String.prototype.includes;
+  let forced = 0;
+  const mock = t.mock.method(String.prototype, 'includes', function (search, ...args) {
+    if (ids.includes(search) && this.startsWith(S.GEN_HOST + '/')) {
+      if (!includes.call(this, search, ...args)) forced++;
+      return true;
+    }
+    return includes.call(this, search, ...args);
+  });
+  let unfiltered;
+  try {
+    unfiltered = buildReport(input);
+  } finally {
+    mock.mock.restore();
+  }
+  assert.ok(forced > 0);
+  assert.deepEqual(Buffer.from(JSON.stringify(filtered)), Buffer.from(JSON.stringify(unfiltered)));
+});
+
+test('custom key format identifiers keep their DRM signal and ordinary AES stays clear', () => {
+  const r = createRedactor();
+  for (const [format, protectedTrack] of [['Fixture-Person', false], ['Fixture-Person-widevine', true], ['identity', false]]) {
+    const text = '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,KEYFORMAT="' + format + '",URI="key"\n#EXTINF:1,\na.ts';
+    const out = r.hls(text);
+    assert.doesNotMatch(out, /Fixture-Person/);
+    assert.equal(parseHls(out, S.GEN_HOST).drm, protectedTrack);
+    assert.deepEqual(scanReport({ inputs: { fetches: [{ text: out }] } }), []);
+  }
+});
+
+test('export check refuses original manifest identifiers even without an email or account field', () => {
+  const marker = 'Fixture-Person';
+  const r = createRedactor();
+  for (const key of ['GROUP-ID', 'AUDIO', 'VIDEO', 'SUBTITLES', 'CLOSED-CAPTIONS', 'NAME', 'DATA-ID', 'PATHWAY-ID', 'STABLE-RENDITION-ID', 'STABLE-VARIANT-ID', 'CHARACTERISTICS', 'KEYFORMAT']) {
+    const text = '#EXTM3U\n#EXT-X-MEDIA:' + key + '="' + marker + '"';
+    check(text, r.hls(text));
+  }
+  for (const fragment of ['<Representation id="VALUE"/>', '<BaseURL serviceLocation="VALUE"/>', '<Representation dependencyId="other VALUE"/>',
+    '<Label>VALUE</Label>', '<Role label="VALUE"/>', '<SupplementalProperty schemeIdUri="VALUE" value="VALUE"/>']) {
+    const text = '<MPD>' + fragment.replace('VALUE', marker) + '</MPD>';
+    check(text, r.mpd(text));
+  }
+  for (const track of [{ name: marker }, { variants: [{ groupId: marker }] }, { variants: [{ id: marker }] }]) {
+    const findings = scanReport({ expected: { tracks: [track] } });
+    assert.equal(findings.length, 1);
+    assert.ok(!JSON.stringify(findings).includes(marker));
+  }
+  const unissued = { expected: { tracks: [{ variants: [{ groupId: 'ref-a42' }] }] } };
+  assert.deepEqual(scanReport(unissued), []);
+  assert.equal(scanReport(unissued, new Set(['ref-a1'])).length, 1);
+  const issued = r.identifier('Fixture-Other');
+  const master = r.hls('#EXTM3U\n#EXT-X-MEDIA:GROUP-ID="Fixture-Other"');
+  const scanMaster = (text) => scanReport({ inputs: { fetches: [{ text }] } }, r.fakes);
+  assert.deepEqual(scanMaster(master), []);
+  assert.equal(scanMaster(master.replace(issued, 'ref-zz42')).length, 1);
+  // an address the redactor could not parse is its own "(invalid)", not an identifier
+  const unparsed = r.mpd('<MPD><SupplementalProperty schemeIdUri="urn:mpeg:dash:role:2011" value="http://"/></MPD>');
+  assert.match(unparsed, /value="\(invalid\)"/);
+  assert.deepEqual(scanReport({ inputs: { fetches: [{ text: unparsed }] } }, r.fakes), []);
+  function check(text, sanitized) {
+    const scan = (body) => scanReport({ inputs: { fetches: [{ text: body }] } });
+    assert.doesNotMatch(sanitized, /Fixture-Person/);
+    assert.deepEqual(scan(sanitized), []);
+    const findings = scan(text);
+    assert.equal(findings.length, 1);
+    assert.ok(!JSON.stringify(findings).includes(marker));
+  }
+});
+
 test('host placeholders: a tenant of the profile’s wildcard hosts becomes "tenant", an LMS page is masked (lead ruling 8)', async () => {
   const { hostRedactor, createRedactor, tenantBasesOf } = await import('../../src/lib/redact.js');
   const bases = tenantBasesOf(panoptoProfile);
@@ -338,7 +588,7 @@ test('language fields keep a language tag and shape anything else (FB1 L-3: DASH
 test('SEC18: letter-only and separator-cut tokens are masked; words with numbers stay (低-4, 低-6)', () => {
   const r = createRedactor();
   // masked: letters only, cut by "-", "_", "." or a percent escape, all upper case, codes
-  for (const tok of ['QwErTyUiOpAsDf', 'AbCdEfGhIjKl', 'ABCDEFGHIJKLMNOPQRSTUVWX', 'aB3dE-5gH7j-K9xQ2', 'Xk9pQ_2mZ7v_L4aB3', 'Xk9p.Q2mZ7vL4', 'Xk9p%51Q2mZ7vL4', '3fa9c01b7e2d', 'CSC3631W10L2']) {
+  for (const tok of ['QwErTyUiOpAsDf', 'AbCdEfGhIjKl', 'ABCDEFGHIJKLMNOPQRSTUVWX', 'aB3dE-5gH7j-K9xQ2', 'Xk9pQ_2mZ7v_L4aB3', 'Xk9p.Q2mZ7vL4', 'Xk9p%51Q2mZ7vL4', '3fa9c01b7e2d', 'CSC1003W10L2']) {
     const out = r.url(`https://share.example.org/s/${tok}/master.m3u8`);
     const fake = out.split('/')[4];
     assert.equal(fake.length, tok.length, out);

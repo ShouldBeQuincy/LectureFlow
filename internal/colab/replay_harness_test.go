@@ -43,6 +43,9 @@ type replayServer struct {
 	finished bool
 	failures []string
 	wsDone   sync.WaitGroup
+	// advance moves the test's fake clock (a response's held_sec); set by
+	// newEnv before the first request.
+	advance func(time.Duration)
 }
 
 // loadReplay reads a sample of testdata/replay, resolving "extends".
@@ -329,7 +332,14 @@ func (rs *replayServer) serve(w http.ResponseWriter, r *http.Request) {
 	for k, v := range resp.Headers {
 		w.Header().Set(k, rs.sub(v))
 	}
+	held, advance := time.Duration(resp.HeldSec*float64(time.Second)), rs.advance
+	if held > 0 && advance == nil {
+		rs.failures = append(rs.failures, where+": held_sec needs the test's clock (newEnv)")
+	}
 	rs.mu.Unlock()
+	if held > 0 && advance != nil {
+		advance(held) // Colab held the request (a long poll)
+	}
 	w.WriteHeader(resp.Status)
 	_, _ = io.WriteString(w, out)
 }

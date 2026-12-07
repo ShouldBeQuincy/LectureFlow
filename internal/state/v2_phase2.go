@@ -150,8 +150,9 @@ func EnqueueAux(ctx context.Context, st db.Store, scope, scopeID, stage string) 
 // RoleConfigured reports whether an LLM role is usable: its role_setting has
 // a provider and a model, and that provider exists and has a non-empty
 // api_key, or its base_url is this machine (localhost, 127.0.0.0/8, ::1),
-// where servers may run without a key (like settings.SnapshotUsable). It
-// reads the database, so it can be called inside a transaction.
+// where servers may run without a key (like settings.SnapshotUsable); a
+// provider that signs in, see credentialReady (oai-step5). It reads the
+// database, so it can be called inside a transaction.
 func RoleConfigured(ctx context.Context, st db.Store, role string) (bool, error) {
 	rows, err := st.ListRoleSettings(ctx)
 	if err != nil {
@@ -171,9 +172,47 @@ func RoleConfigured(ctx context.Context, st db.Store, role string) (bool, error)
 		if err != nil {
 			return false, err
 		}
-		return p.APIKey != "" || isLocalURL(p.BaseURL), nil
+		return credentialReady(ctx, st, p)
 	}
 	return false, nil
+}
+
+// credentialReady is RoleConfigured's "has what it needs to make requests"
+// (oai-step5), judged through st so that it works inside a transaction
+// (settings.CredentialReady may read the Service's own store, which would
+// wait for the one connection the transaction holds):
+//   - an API-key type: a key or a base_url on this machine, as before;
+//   - a type that keeps a credential on a track (model.TrackOf): the
+//     provider has a stored OAuth credential (the default checker of
+//     settings.CredentialReady, asked of st; a Store without
+//     db.OAuthCredentialStore has none);
+//   - any other sign-in (the Claude Code CLI: LectureFlow keeps no
+//     credential, and state cannot ask the checker settings has for it):
+//     configured. Whether it can run is found when the request starts, and
+//     one that cannot waits with waiting_for provider_auth instead of the
+//     task never being queued.
+//
+// Before all of that (R104 S4): a provider of an Experimental type is not
+// configured while st holds no confirmation of the current risk notice
+// (experimental.go, the rules of settings.ExperimentalAcked).
+func credentialReady(ctx context.Context, st db.Store, p model.Provider) (bool, error) {
+	caps := p.Caps()
+	if caps.Experimental {
+		if ok, err := experimentalAcked(ctx, st, p.Type); err != nil || !ok {
+			return false, err
+		}
+	}
+	if caps.Auth == model.AuthAPIKey {
+		return p.APIKey != "" || isLocalURL(p.BaseURL), nil
+	}
+	if model.TrackOf(p.Type) == "" {
+		return true, nil
+	}
+	oc, ok := st.(db.OAuthCredentialStore)
+	if !ok {
+		return false, nil
+	}
+	return oc.HasOAuthCredential(ctx, p.ID)
 }
 
 // isLocalURL mirrors settings.IsLocal (state does not import settings):

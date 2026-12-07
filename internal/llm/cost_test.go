@@ -75,6 +75,9 @@ func TestCostRecorderGetsModelAndStart(t *testing.T) {
 	if r.start.Before(before) || r.start.After(after) || after.Sub(r.start) < 20*time.Millisecond {
 		t.Fatalf("start %v not when the request was sent (%v .. %v)", r.start, before, after)
 	}
+	if amount, ok := u.LastEstimate(); !ok || !amount.Priced || amount.Amount != 0.5 || amount.Currency != "" {
+		t.Fatalf("legacy cost recorder returned a scalar with no denomination: %+v, recorded=%v", amount, ok)
+	}
 	// Other sinks get the tokens as before; the WithUsage totals too.
 	if stats.Stats.PromptTokens != 100 || stats.Stats.Requests != 1 || u.Totals().Requests != 1 {
 		t.Fatalf("stats %+v usage %+v", stats.Stats, u.Totals())
@@ -110,8 +113,13 @@ func TestRequestCostRecordedInUsageDaily(t *testing.T) {
 	pool := sched.NewPoolWithSettings(st, set, sched.PoolOptions{})
 	c := NewWithSettings(set, pool, pool, t.TempDir(), nil)
 	for _, role := range []string{model.RoleSummary, model.RoleRepair} {
-		if _, err := c.Complete(ctx, role, "sys", "user", true); err != nil {
+		usage := &Usage{}
+		if _, err := c.Complete(WithUsage(ctx, usage), role, "sys", "user", true); err != nil {
 			t.Fatal(err)
+		}
+		e, recorded := usage.LastEstimate()
+		if !recorded || e.Priced != (role == model.RoleSummary) || (e.Priced && e.Currency != "CNY") {
+			t.Fatalf("%s: recorded=%v estimate=%+v", role, recorded, e)
 		}
 	}
 	rows, err := st.ListUsageDaily(ctx, "")

@@ -274,9 +274,9 @@ function open(opts) {
 
   // two courses: the line, with both codes, a hint after the stages and
   // before the cost sentence
-  const two = await shown({ courses: ['CSC3631', 'MTH2001'] });
-  const want = line(['CSC3631', 'MTH2001']);
-  assert.ok(want !== 'course.confirm.launch_courses' && want.includes('CSC3631') && want.includes('MTH2001'), 'the key names both courses');
+  const two = await shown({ courses: ['CSC1003', 'MTH2001'] });
+  const want = line(['CSC1003', 'MTH2001']);
+  assert.ok(want !== 'course.confirm.launch_courses' && want.includes('CSC1003') && want.includes('MTH2001'), 'the key names both courses');
   const at = two.paras.findIndex((p) => p.textContent === want);
   assert.ok(at >= 0, 'two courses: the line is shown');
   assert.ok(/(^|\s)dlg-hint(\s|$)/.test(two.paras[at].className), 'two courses: the line is a hint');
@@ -298,8 +298,8 @@ function open(opts) {
     [[{}], 'no courses'],
     [[null], 'null opts'],
     [[{ courses: [] }], 'empty'],
-    [[{ courses: ['CSC3631'] }], 'one course'],
-    [[{ courses: 'CSC3631, MTH2001' }], 'not a list'],
+    [[{ courses: ['CSC1003'] }], 'one course'],
+    [[{ courses: 'CSC1003, MTH2001' }], 'not a list'],
   ]) {
     const s = await shown(...extra);
     assert.equal(s.text, before.text, `${what}: as before`);
@@ -308,11 +308,11 @@ function open(opts) {
 
   // en: the plural form, the list joined by its separator
   await I.setLocale('en');
-  const en = await shown({ courses: ['CSC3631', 'MTH2001'] });
-  assert.ok(en.text.includes('From 2 courses: CSC3631, MTH2001.'), 'en: "From 2 courses: CSC3631, MTH2001."');
+  const en = await shown({ courses: ['CSC1003', 'MTH2001'] });
+  assert.ok(en.text.includes('From 2 courses: CSC1003, MTH2001.'), 'en: "From 2 courses: CSC1003, MTH2001."');
   await I.setLocale('zh-CN');
-  const zh = await shown({ courses: ['CSC3631', 'MTH2001'] });
-  assert.ok(zh.text.includes('来自 2 门课：CSC3631、MTH2001。'), 'zh-CN: "来自 2 门课：CSC3631、MTH2001。"');
+  const zh = await shown({ courses: ['CSC1003', 'MTH2001'] });
+  assert.ok(zh.text.includes('来自 2 门课：CSC1003、MTH2001。'), 'zh-CN: "来自 2 门课：CSC1003、MTH2001。"');
 }
 
 console.log('r9 freeze checks: ok');

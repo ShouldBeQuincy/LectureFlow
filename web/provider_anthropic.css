@@ -1,0 +1,11 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (C) 2026 LectureFlow contributors. Licensed under the GNU AGPL v3 or later; see LICENSE. */
+.ccli-form:not([hidden]), .ccli-settings { display: grid; gap: 10px; min-width: 0; }
+.ccli-notice { min-width: 0; margin: 0; padding: 8px 12px 12px; border: 1px solid var(--warn); border-radius: var(--r-md); background: var(--warn-soft); }
+.ccli-notice legend { padding-inline: 4px; font-weight: 600; }
+.ccli-notice > p + p, .ccli-notice > label { margin-top: 6px; }
+.ccli-auth, .ccli-settings { overflow-wrap: anywhere; }
+.ccli-settings { margin-block: 12px; }
+.ccli-path, .ccli-command { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.ccli-path code, .ccli-command code { min-width: 0; overflow-wrap: anywhere; user-select: all; }
+.ccli-command { align-items: center; width: fit-content; max-width: 100%; padding-inline-start: 8px; border-inline-start: 2px solid var(--border-3); }

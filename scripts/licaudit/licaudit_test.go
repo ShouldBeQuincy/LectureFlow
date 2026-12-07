@@ -446,6 +446,61 @@ func TestNPMLockfile(t *testing.T) {
 	}
 }
 
+func TestNPMNoticeGeneration(t *testing.T) {
+	for _, spec := range []npmLock{desktopNPM, extensionNPM} {
+		t.Run(spec.base, func(t *testing.T) {
+			r := newRepo(t)
+			r.write(spec.lock, `{"lockfileVersion":3,"packages":{
+				"node_modules/electron":{"version":"1.2.3","license":"MIT","dev":false},
+				"node_modules/test-tool":{"version":"2.0.0","license":"MIT","dev":true}
+			}}`)
+			dir := spec.base + "/node_modules/electron/"
+			args := []string{"-root", r.root, "-only", "deps"}
+			var stdout, stderr bytes.Buffer
+			previous := "Existing notices\n"
+			out := r.write("THIRD_PARTY_NOTICES.md", previous)
+			for _, state := range []string{"missing directory", "notice only", "blank license"} {
+				switch state {
+				case "notice only":
+					r.write(dir+"NOTICE", "Package attribution")
+					r.write(dir+"LICENSE-third-party", "Bundled third-party attribution")
+				case "blank license":
+					r.write(dir+"LICENSE", " \n\t")
+				}
+				stderr.Reset()
+				if code := auditMain(args, &stdout, &stderr, nil, nil); code == 0 || !strings.Contains(stderr.String(), "electron") {
+					t.Fatalf("%s: exit %d, stderr %q", state, code, stderr.String())
+				}
+				if b, err := os.ReadFile(out); err != nil || string(b) != previous {
+					t.Fatalf("%s: existing notices changed or unreadable: %v", state, err)
+				}
+			}
+			if code := auditMain(append(args, "-check"), &stdout, &stderr, nil, nil); code != 0 {
+				t.Fatalf("metadata check failed: %d, %s", code, stderr.String())
+			}
+			body := fixture(t, "mit.txt")
+			r.write(dir+"LICENSE", body)
+			if code := auditMain(args, &stdout, &stderr, nil, nil); code != 0 {
+				t.Fatalf("generation failed: %d, %s", code, stderr.String())
+			}
+			b, err := os.ReadFile(out)
+			if err != nil || !strings.Contains(string(b), "Used by: electron 1.2.3 (LICENSE)") ||
+				!strings.Contains(string(b), strings.TrimSpace(strings.ReplaceAll(body, "\r\n", "\n"))) {
+				t.Fatalf("missing npm license in regenerated appendix: %v", err)
+			}
+		})
+	}
+}
+
+func TestNPMNamedLicenseFiles(t *testing.T) {
+	for _, name := range []string{"LICENSE-MIT", "LICENSE.MIT", "LICENSES/MIT.txt"} {
+		c := Component{License: "MIT OR ISC", Texts: []LicenseText{{File: name, Text: fixture(t, "mit.txt")}}}
+		if !hasNPMLicenseText(c) {
+			t.Errorf("did not recognise the package license in %s", name)
+		}
+	}
+}
+
 func TestVendorDirectory(t *testing.T) {
 	r := newRepo(t)
 	r.write("web/vendor/lib-a/LICENSE", fixture(t, "mit.txt"))

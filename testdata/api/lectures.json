@@ -97,7 +97,7 @@
      "prompt_tokens": 500000,
      "cache_hit_tokens": 480000,
      "completion_tokens": 30000,
-     "estimated_cost": 0.12
+     "estimated_cost": 0.12, "cost_by_currency": {"CNY": 0.12}
     }
    },
    {
@@ -139,7 +139,7 @@
    "prompt_tokens": 901000,
    "cache_hit_tokens": 830000,
    "completion_tokens": 42900,
-   "estimated_cost": 0.12
+   "estimated_cost": 0.12, "cost_by_currency": {"CNY": 0.12}
   }
  },
  {

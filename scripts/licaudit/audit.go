@@ -24,6 +24,9 @@ const (
 	// KindReference: an upstream whose protocol was reimplemented without
 	// copying code (SPEC-v3 V14.6); listed for its notices.
 	KindReference = "reference"
+	// KindTrademark: a logo of another company under web/vendor, not
+	// licensed code (trademarks.go).
+	KindTrademark = "trademark"
 )
 
 // Component is one third-party item in the notices.
@@ -47,6 +50,8 @@ type Component struct {
 	Ref   *ReferenceEntry
 	// Bin: the binaries.json entry (source code, statically linked libraries).
 	Bin *BinaryEntry
+	// Mark: the trademarks.json entry of a logo of another company.
+	Mark *MarkEntry
 }
 
 // LicenseText is one license or notice file of a component.
@@ -90,8 +95,9 @@ type GoModule struct {
 
 // Options drive one audit run. Tests replace GoModules with fixtures.
 type Options struct {
-	Root      string
-	GoModules func(root string) ([]GoModule, error) // nil: skip Go
+	Root            string
+	GoModules       func(root string) ([]GoModule, error) // nil: skip Go
+	RequireNPMTexts bool                                  // generating the notices appendix requires installed license files
 }
 
 // Paths inside the repository.
@@ -103,6 +109,7 @@ const (
 	binariesFile  = licDir + "/binaries.json"
 	mediaFile     = licDir + "/media.json"
 	refsFile      = licDir + "/references.json"
+	marksFile     = licDir + "/trademarks.json"
 	assetsDir     = "assets"
 	componentsDir = "packaging/components"
 	vendorDir     = "web/vendor"
@@ -118,10 +125,12 @@ type AllowEntry struct {
 	Version string `json:"version,omitempty"` // empty: any version
 	File    string `json:"file,omitempty"`    // only this license/notice file
 	License string `json:"license,omitempty"` // license to show in the notices
-	// Scope is mandatory: "distributed" (shipped by LectureFlow) or
+	// Scope is mandatory: "distributed" (shipped by LectureFlow),
 	// "user-fetched" (only for Python packages of the component lock files:
 	// the component manager downloads them on the user's computer from PyPI
-	// or a mirror; LectureFlow never distributes them).
+	// or a mirror; LectureFlow never distributes them) or "trademark" (only
+	// for a whole web/vendor directory of other companies' logos, with no
+	// version, file or license: trademarks.go).
 	Scope  string `json:"scope"`
 	Reason string `json:"reason"`
 }
@@ -130,6 +139,7 @@ type AllowEntry struct {
 const (
 	ScopeDistributed = "distributed"
 	ScopeUserFetched = "user-fetched"
+	ScopeTrademark   = "trademark"
 )
 
 type allowlist struct {
@@ -163,8 +173,15 @@ func loadAllowlist(root string, r *Report) (*allowlist, error) {
 			if e.Kind != KindPython || e.File != "" {
 				r.fail("allowlist", e.Kind+" "+e.Name, e.Version, "", fmt.Sprintf("%s entry %d: scope user-fetched is only for whole Python packages of the component lock files, not for kind %q", allowlistFile, i+1, e.Kind))
 			}
+		case ScopeTrademark:
+			if e.Kind != KindVendor || e.File != "" || e.Version != "" {
+				r.fail("allowlist", e.Kind+" "+e.Name, e.Version, "", fmt.Sprintf("%s entry %d: scope trademark is only for a whole %s directory of other companies' logos (kind %q, no version, no file)", allowlistFile, i+1, vendorDir, KindVendor))
+			}
+			if e.License != "" {
+				r.fail("allowlist", e.Kind+" "+e.Name, e.Version, e.License, fmt.Sprintf("%s entry %d: a trademark entry names no license: the marks are not licensed", allowlistFile, i+1))
+			}
 		default:
-			r.fail("allowlist", e.Kind+" "+e.Name, e.Version, "", fmt.Sprintf("%s entry %d: scope must be %q or %q, got %q", allowlistFile, i+1, ScopeDistributed, ScopeUserFetched, e.Scope))
+			r.fail("allowlist", e.Kind+" "+e.Name, e.Version, "", fmt.Sprintf("%s entry %d: scope must be %q, %q or %q, got %q", allowlistFile, i+1, ScopeDistributed, ScopeUserFetched, ScopeTrademark, e.Scope))
 		}
 	}
 	return al, nil
@@ -176,15 +193,25 @@ func (e *AllowEntry) valid() bool {
 	if strings.TrimSpace(e.Reason) == "" {
 		return false
 	}
-	return e.Scope == ScopeDistributed || (e.Scope == ScopeUserFetched && e.Kind == KindPython && e.File == "")
+	switch e.Scope {
+	case ScopeDistributed:
+		return true
+	case ScopeUserFetched:
+		return e.Kind == KindPython && e.File == ""
+	case ScopeTrademark:
+		return e.Kind == KindVendor && e.File == "" && e.Version == "" && e.License == ""
+	}
+	return false
 }
 
 // match returns the entry accepting the component (file == "" for the whole
-// component). Entries without a reason never accept anything.
+// component). Entries without a reason never accept anything. Trademark
+// entries never accept a component under the license policy: they only
+// route a web/vendor directory to the trademark audit (trademarkEntry).
 func (al *allowlist) match(kind, name, version, file string) *AllowEntry {
 	for i := range al.Entries {
 		e := &al.Entries[i]
-		if !e.valid() || e.Kind != kind || !strings.EqualFold(e.Name, name) || e.File != file {
+		if !e.valid() || e.Scope == ScopeTrademark || e.Kind != kind || !strings.EqualFold(e.Name, name) || e.File != file {
 			continue
 		}
 		if e.Version != "" && e.Version != version {
@@ -232,7 +259,7 @@ func Run(opt Options) (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	steps := []func(Options, *Report, *allowlist) error{auditGo, auditVendor, auditNPM, auditPython, auditOffline, auditException, auditModels, auditTools, auditBinaries, auditMedia, auditReferences, auditExtension}
+	steps := []func(Options, *Report, *allowlist) error{auditGo, auditVendor, auditTrademarks, auditNPM, auditPython, auditOffline, auditException, auditModels, auditTools, auditBinaries, auditMedia, auditReferences, auditExtension}
 	for _, s := range steps {
 		if err := s(opt, r, al); err != nil {
 			return nil, err
@@ -258,7 +285,7 @@ func Run(opt Options) (*Report, error) {
 }
 
 func kindOrder(k string) int {
-	for i, x := range []string{KindGo, KindVendor, KindNPM, KindPython, KindModel, KindTool, KindBinary, KindMedia, KindReference, KindExtension} {
+	for i, x := range []string{KindGo, KindVendor, KindNPM, KindPython, KindModel, KindTool, KindBinary, KindMedia, KindReference, KindExtension, KindTrademark} {
 		if x == k {
 			return i
 		}
@@ -429,6 +456,9 @@ func auditVendor(opt Options, r *Report, al *allowlist) error {
 	for _, e := range ents {
 		if !e.IsDir() {
 			continue
+		}
+		if _, te := al.trademarkEntry(e.Name()); te != nil {
+			continue // other companies' logos, not code: auditTrademarks
 		}
 		dir := filepath.Join(base, e.Name())
 		name, version, declared, source := e.Name(), "", "", ""

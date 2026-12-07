@@ -34,16 +34,20 @@ export function updateStages(lec) {
  * estimated cost null when no stage had one), ms (their time added up)}.
  */
 export function lastRun(stages) {
-  const usage = { prompt_tokens: 0, cache_hit_tokens: 0, completion_tokens: 0, estimated_cost: null };
+  const usage = { prompt_tokens: 0, cache_hit_tokens: 0, completion_tokens: 0, estimated_cost: null, cost_unpriced_requests: 0, cost_by_currency: {}, unknown_costs: [] };
   let ms = 0;
   for (const s of stages) {
     const st = s.stats || {};
     usage.prompt_tokens += Number(st.prompt_tokens) || 0;
     usage.cache_hit_tokens += Number(st.cache_hit_tokens) || 0;
     usage.completion_tokens += Number(st.completion_tokens) || 0;
-    if (st.estimated_cost != null && isFinite(st.estimated_cost)) usage.estimated_cost = (usage.estimated_cost || 0) + Number(st.estimated_cost);
+    usage.cost_unpriced_requests += st.cost_unpriced_requests || 0;
+    const { totals, unknownCosts } = U.sumLocalCosts([st], 'estimated_cost');
+    for (const [currency, amount] of totals) usage.cost_by_currency[currency] = (usage.cost_by_currency[currency] || 0) + amount;
+    usage.unknown_costs.push(...unknownCosts);
     if (Number(s.duration_ms) > 0) ms += Number(s.duration_ms);
   }
+  if (Object.keys(usage.cost_by_currency).length === 1 && !usage.unknown_costs.length) usage.estimated_cost = Object.values(usage.cost_by_currency)[0];
   return { usage, ms };
 }
 

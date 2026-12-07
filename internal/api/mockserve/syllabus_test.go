@@ -5,13 +5,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,11 +25,13 @@ import (
 // fastSyllabus shortens the simulated work of syllabus.go for one test.
 func fastSyllabus(t *testing.T) {
 	t.Helper()
-	old := sylTiming
-	sylTiming.format, sylTiming.queued, sylTiming.run, sylTiming.extract, sylTiming.term = 0, 20*time.Millisecond, 150*time.Millisecond, 20*time.Millisecond, 60*time.Millisecond
-	sylTiming.matQueued, sylTiming.slowTerms = 20*time.Millisecond, 50*time.Millisecond
-	sylTiming.reviewQueued, sylTiming.review = 20*time.Millisecond, 80*time.Millisecond
-	t.Cleanup(func() { sylTiming = old })
+	old := sylTiming.Load()
+	fast := old
+	fast.format, fast.queued, fast.run, fast.extract, fast.term = 0, 20*time.Millisecond, 150*time.Millisecond, 20*time.Millisecond, 60*time.Millisecond
+	fast.matQueued, fast.slowTerms = 20*time.Millisecond, 50*time.Millisecond
+	fast.reviewQueued, fast.review = 20*time.Millisecond, 80*time.Millisecond
+	sylTiming.Store(fast)
+	t.Cleanup(func() { sylTiming.Store(old) })
 }
 
 func eventually(t *testing.T, what string, cond func() bool) {
@@ -85,7 +90,7 @@ func TestCourseCreateAndPatchValidation(t *testing.T) {
 	srv := testServer(t)
 	var e api.ErrorBody
 	doJSON(t, "POST", srv.URL+"/api/courses", api.CourseCreate{Name: "  "}, 400, &e)
-	doJSON(t, "POST", srv.URL+"/api/courses", api.CourseCreate{Name: "Crypto", Code: strp("CSC 3631")}, 400, &e)
+	doJSON(t, "POST", srv.URL+"/api/courses", api.CourseCreate{Name: "Crypto", Code: strp("CSC 1003")}, 400, &e)
 	if !strings.Contains(e.Error.Detail, "空格") {
 		t.Errorf("code with a space: %q", e.Error.Detail)
 	}
@@ -446,7 +451,21 @@ func TestFixtureTermCounts(t *testing.T) {
 // the glossary arrives after the other reads.
 func TestScenariosGlossaryAndSyllabus(t *testing.T) {
 	fastSyllabus(t)
-	srv := testServer(t)
+	root := filepath.Join("..", "..", "..")
+	h := newHandler(filepath.Join(root, "web"), filepath.Join(root, "testdata", "api"), 10*time.Millisecond).(*handler)
+	started, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseSlow := func() { releaseOnce.Do(func() { close(release) }) }
+	h.m.slowTermsWait = func(ctx context.Context) {
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	t.Cleanup(releaseSlow)
 	base := srv.URL + "/api/courses/" + courseID(c3631)
 	var e api.ErrorBody
 	doJSON(t, "GET", base+"/terms?mock=error", nil, 500, &e)
@@ -462,14 +481,77 @@ func TestScenariosGlossaryAndSyllabus(t *testing.T) {
 		t.Error("default scenario lost the glossary")
 	}
 
-	t0 := time.Now()
+	type slowResult struct {
+		status int
+		terms  []api.Term
+		err    error
+	}
+	results := make(chan slowResult, 1)
+	go func() {
+		defer close(finished)
+		res, err := http.Get(base + "/terms?mock=slow")
+		if err != nil {
+			results <- slowResult{err: err}
+			return
+		}
+		defer res.Body.Close()
+		var slow []api.Term
+		err = json.NewDecoder(res.Body).Decode(&slow)
+		results <- slowResult{status: res.StatusCode, terms: slow, err: err}
+	}()
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("slow glossary did not reach the wait point")
+	}
 	doJSON(t, "GET", base+"?mock=slow", nil, 200, &c)
-	course := time.Since(t0)
-	t0 = time.Now()
-	var slow []api.Term
-	doJSON(t, "GET", base+"/terms?mock=slow", nil, 200, &slow)
-	if d := time.Since(t0); d < course+sylTiming.slowTerms-10*time.Millisecond || len(slow) != len(terms) {
-		t.Errorf("slow glossary: %v (course %v), %d terms", d, course, len(slow))
+	select {
+	case <-finished:
+		t.Fatal("slow glossary completed before the course")
+	default:
+	}
+	releaseSlow()
+	<-finished
+	result := <-results
+	if result.err != nil || result.status != http.StatusOK || len(result.terms) != len(terms) {
+		t.Errorf("slow glossary: status %d, %d terms (want %d), error %v", result.status, len(result.terms), len(terms), result.err)
+	}
+}
+
+func TestDefaultSlowGlossaryDelay(t *testing.T) {
+	fastSyllabus(t)
+	slow := sylTiming.Load()
+	slow.slowTerms = 150 * time.Millisecond
+	sylTiming.Store(slow)
+	root := filepath.Join("..", "..", "..")
+	h := newHandler(filepath.Join(root, "web"), filepath.Join(root, "testdata", "api"), 10*time.Millisecond).(*handler)
+	elapsed := make(chan time.Duration, 1)
+	h.m.slowTermsElapsed = func(d time.Duration) { elapsed <- d }
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	base := srv.URL + "/api/courses/" + courseID(c3631)
+	res, err := http.Get(base + "/terms?mock=slow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("slow glossary status %d", res.StatusCode)
+	}
+	var terms []api.Term
+	if err := json.NewDecoder(res.Body).Decode(&terms); err != nil {
+		t.Fatal(err)
+	}
+	if len(terms) == 0 {
+		t.Fatal("slow glossary returned no terms")
+	}
+	select {
+	case d := <-elapsed:
+		if d < sylTiming.Load().slowTerms {
+			t.Fatalf("default slow wait took %v, want at least %v", d, sylTiming.Load().slowTerms)
+		}
+	default:
+		t.Fatal("default slow wait was not observed")
 	}
 }
 

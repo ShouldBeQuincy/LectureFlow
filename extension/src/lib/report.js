@@ -24,7 +24,7 @@
 // data stops the export (findings), even where the redaction removed it.
 // Pure.
 
-import { createRedactor, shape, isIdentityField, tenantBasesOf, safeLanguage } from './redact.js';
+import { createRedactor, shape, isIdentityField, tenantBasesOf, safeLanguage, isReportIdentifier, hasRawManifestIdentifier } from './redact.js';
 import { classifyUrl, C_OTHER, KIND_AUDIO, KIND_VIDEO } from './classify.js';
 import { summarize } from './detect.js';
 import { cleanObservedRecord } from './observe.js';
@@ -70,8 +70,23 @@ export function buildReport(input) {
       if (u && !profile.match.hosts.some((h) => hostMatches(h, u.hostname))) maskHosts.push(u.hostname);
     }
   }
-  const r = createRedactor({ tenantBases: tenantBasesOf(profile), maskHosts });
+  const reservedIdentifiers = new Set();
+  const opts = { tenantBases: tenantBasesOf(profile), maskHosts, reservedIdentifiers };
+  const r = createRedactor(opts);
+  const result = redactReport(input, profile, r);
+  // A later manifest field can itself spell an alias issued earlier. All
+  // such input spellings are now reserved, so one fresh pass suffices.
+  for (const id of reservedIdentifiers) {
+    if (r.fakes.has(id)) return redactReport(input, profile, createRedactor(opts));
+  }
+  return result;
+}
+
+function redactReport(input, profile, r) {
   const at = (w) => r.setWhere(w);
+  for (const f of input.detection?.fetches || []) {
+    if (!f.truncated && f.text && f.text.length <= MAX_TEXT && f.text.trimStart().startsWith('<')) r.collectTemplates(f.text, f.url);
+  }
 
   at('page');
   const page = {
@@ -138,7 +153,7 @@ export function buildReport(input) {
       // f.truncated: the background did not keep this text (src/lib/retain.js)
       if (f.truncated || body.length > MAX_TEXT) out.truncated = true;
       else if (body.startsWith('#EXTM3U')) out.text = r.hls(text);
-      else if (body.startsWith('<')) out.text = r.mpd(text);
+      else if (body.startsWith('<')) out.text = r.mpd(text, f.url);
       else if (body) out.text = '';
     }
     if (f.error) out.error = shape(f.error, 80);
@@ -228,7 +243,7 @@ export function buildReport(input) {
   }
   if (Object.keys(limits).length) report.limits = limits;
 
-  const findings = [...r.findings, ...scanReport(report)].map(({ kind, where, detail }) => ({ kind, where, detail }));
+  const findings = [...r.findings, ...scanReport(report, r.fakes)].map(({ kind, where, detail }) => ({ kind, where, detail }));
   return { report, findings: dedupeFindings(findings) };
 }
 
@@ -249,8 +264,14 @@ function redactObserved(r, profile, records) {
   return out;
 }
 
+function redactSelector(r, t) {
+  // DASH normalizes the AdaptationSet language to lower case in its selector.
+  if (t.format !== 'dash' || !t.language) return t.selector;
+  return `${t.kind}:${r.dashLanguage(t.url, t.language)}:${t.selector.slice(t.selector.lastIndexOf(':') + 1)}`;
+}
+
 function redactTrackId(r, t) {
-  return t.selector ? `${r.url(t.url)}#lf=${t.selector}` : r.url(t.url);
+  return t.selector ? `${r.url(t.url)}#lf=${redactSelector(r, t)}` : r.url(t.url);
 }
 
 export function redactTrack(r, t) {
@@ -265,13 +286,18 @@ export function redactTrack(r, t) {
     frameIds: t.frameIds,
     protected: !!t.protected,
   };
-  if (t.selector) out.selector = t.selector;
+  if (t.selector) out.selector = redactSelector(r, t);
   if (t.quality) out.quality = t.quality;
   if (t.durationSec) out.durationSec = t.durationSec;
   if (t.mime) out.mime = safeType(t.mime);
-  if (t.variants) out.variants = t.variants.map((v) => ({ ...v, ...(v.url ? { url: r.url(v.url) } : {}), ...(v.id ? { id: r.segment(String(v.id)) } : {}) }));
-  if (t.name) out.name = shape(t.name);
-  if (t.language) out.language = safeLanguage(t.language);
+  if (t.variants) out.variants = t.variants.map((v) => ({
+    ...v,
+    ...(v.url ? { url: r.url(v.url) } : {}),
+    ...(v.id ? { id: r.identifier(v.id) } : {}),
+    ...(v.groupId ? { groupId: r.identifier(v.groupId) } : {}),
+  }));
+  if (t.name) out.name = r.identifier(t.name);
+  if (t.language) out.language = safeLanguage(t.format === 'dash' ? r.dashLanguage(t.url, t.language) : t.language);
   if (t.unreadable) out.unreadable = true;
   return out;
 }
@@ -292,10 +318,27 @@ function dateOnly(d) {
 
 /**
  * Last line of defence over the finished report: any "@" (other than an
- * HLS byte range "1000@2000") or an identity-like query parameter name.
+ * HLS byte range "1000@2000"), identity-like query names or original
+ * manifest identifiers. At export, verify the report issued each alias.
  */
-export function scanReport(report) {
+export function scanReport(report, fakes) {
   const findings = [];
+  const validId = (v) => isReportIdentifier(v) && (!v || !fakes || fakes.has(v));
+  function rawIdentifier(where) {
+    findings.push({ kind: 'name', where, detail: 'unredacted manifest identifier' });
+  }
+  for (const [i, f] of (report.inputs?.fetches || []).entries()) {
+    if (f.text && hasRawManifestIdentifier(f.text, validId)) rawIdentifier(`inputs.fetches[${i}].text`);
+  }
+  for (const [i, t] of (report.expected?.tracks || []).entries()) {
+    const path = `expected.tracks[${i}]`;
+    if (t.name && !validId(t.name)) rawIdentifier(path + '.name');
+    for (const [j, v] of (t.variants || []).entries()) {
+      for (const k of ['groupId', 'id']) {
+        if (v[k] && !validId(v[k])) rawIdentifier(`${path}.variants[${j}].${k}`);
+      }
+    }
+  }
   const walk = (v, path) => {
     if (typeof v === 'string') {
       const stripped = v.replace(/\d+@\d+/g, '');

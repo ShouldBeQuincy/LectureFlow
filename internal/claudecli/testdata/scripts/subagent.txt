@@ -1,0 +1,6 @@
+# Constructed from the documentation, not a real recording (依据文档构造，非真实录制).
+# A message of a sub-agent (parent_tool_use_id set; null in every real
+# sample). Stopped at once.
+stdout {"type":"system","subtype":"init","cwd":"C:\\Users\\user\\cwd","session_id":"00000000-0000-4000-8000-000000000001","tools":[],"mcp_servers":[],"model":"claude-haiku-5-5","permissionMode":"default","slash_commands":[],"apiKeySource":"none","claude_code_version":"2.1.330","output_style":"default"}
+stdout {"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_PLACEHOLDER01","type":"message","role":"assistant","content":[{"type":"text","text":"CANARY-ANSWER-7f3e"}],"stop_reason":null},"parent_tool_use_id":"toolu_PLACEHOLDER01","session_id":"00000000-0000-4000-8000-000000000001"}
+hang

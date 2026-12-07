@@ -20,6 +20,20 @@ type RateFeedback interface {
 	Succeeded(provider string)
 }
 
+// ProviderWaitNoter is implemented by an API pool that holds a provider
+// whose wire reported a wait signal (sched.Pool does: NoteProviderWait). The
+// subscription wire tells it a wait signal (a *sched.ProviderWaitError: a
+// used-up plan, a sign-in that needs the user) the moment it classified the
+// answer, before it releases the request's slot, so that other jobs'
+// requests get the provider's hold instead of being sent. It never tells it
+// the pool's own refusal (Acquire handing back a hold), and never anything
+// else. A pool without it is not told; the run's end still reports the
+// signal to the scheduler. The result (whether the pool took it as a
+// signal) is not used.
+type ProviderWaitNoter interface {
+	NoteProviderWait(err error) bool
+}
+
 type sentHookKey struct{}
 
 // WithSentHook returns ctx whose HTTP attempts call fn right before the
@@ -65,4 +79,7 @@ func firstEventHookFrom(ctx context.Context) func() {
 	return fn
 }
 
-var _ RateFeedback = (*sched.Pool)(nil)
+var (
+	_ RateFeedback      = (*sched.Pool)(nil)
+	_ ProviderWaitNoter = (*sched.Pool)(nil)
+)

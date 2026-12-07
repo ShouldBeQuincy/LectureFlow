@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -128,7 +129,7 @@ func TestImportLegacyOnce(t *testing.T) {
 		DeviceMode: model.ASRDeviceModeAuto, MultiDevice: true, BatteryAware: true, MemReserveMB: 2048}) {
 		t.Errorf("asr = %+v", a)
 	}
-	if g := s.General(); g != (model.GeneralSettings{KeepOriginalMedia: false, Notifications: true, DailyBudget: 5}) {
+	if g := s.General(); !reflect.DeepEqual(g, model.GeneralSettings{KeepOriginalMedia: false, Notifications: true, DailyBudget: 5, DailyBudgets: map[string]float64{"CNY": 5}}) {
 		t.Errorf("general = %+v", g)
 	}
 	if v, ok, _ := st.GetKV(bg(), model.KVSettingsImported); !ok || v != "1" {
@@ -619,7 +620,7 @@ func TestSetASRAndGeneral(t *testing.T) {
 	}
 	// persisted
 	s2, _ := Open(bg(), st, nil)
-	if g := s2.General(); g != (model.GeneralSettings{DailyBudget: 3.5}) || s2.ASR().VRAMPerJobMB != 6000 || s2.ASR().ComputeType != "float16" {
+	if g := s2.General(); !reflect.DeepEqual(g, model.GeneralSettings{DailyBudget: 3.5, DailyBudgets: map[string]float64{"CNY": 3.5}}) || s2.ASR().VRAMPerJobMB != 6000 || s2.ASR().ComputeType != "float16" {
 		t.Fatalf("reloaded: %+v %+v", g, s2.ASR())
 	}
 }

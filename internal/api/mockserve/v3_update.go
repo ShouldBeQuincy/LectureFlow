@@ -46,7 +46,7 @@ import (
 var compFlag = flag.String("components", "", "component demo state for every scenario: demo (v3_update.go)")
 
 // updDownload is how long a simulated app update downloads (tests shorten it).
-var updDownloadDur = 6 * time.Second
+var updDownloadDur = newRaceConfig(6 * time.Second)
 
 const updVersion = "3.1.0"
 
@@ -121,14 +121,14 @@ func (m *mock) upd(r *http.Request) (*updStates, *updState) {
 
 // view advances a download and returns the UpdateStatus.
 func (st *updState) view(now time.Time) api.UpdateStatus {
-	if st.State == "downloading" && now.Sub(st.Started) >= updDownloadDur {
+	if st.State == "downloading" && now.Sub(st.Started) >= updDownloadDur.Load() {
 		st.State = "ready"
 	}
 	v := api.UpdateStatus{State: st.State, Version: st.Version, DownloadRequested: st.Requested, InstallOnQuit: st.InstallOnQuit,
 		UpdatedAt: now.UTC().Format(time.RFC3339)}
 	switch st.State {
 	case "downloading":
-		v.Percent = float64(int(100 * now.Sub(st.Started).Seconds() / updDownloadDur.Seconds()))
+		v.Percent = float64(int(100 * now.Sub(st.Started).Seconds() / updDownloadDur.Load().Seconds()))
 	case "ready":
 		v.Percent = 100
 	case "error":
@@ -324,7 +324,7 @@ func (m *mock) compUpdate(w http.ResponseWriter, r *http.Request, _ *store) {
 	if c.Kind == "model" {
 		src = st.sources.Models.Mode
 	}
-	t := st.compNewTask("update", []string{id}, src, obInstallDuration/2)
+	t := st.compNewTask("update", []string{id}, src, obInstallDuration.Load()/2)
 	writeJSON(w, http.StatusAccepted, map[string]any{"task": st.taskView(t, time.Now())})
 }
 

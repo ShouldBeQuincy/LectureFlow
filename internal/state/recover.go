@@ -10,9 +10,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"lectureflow/internal/db"
+	"lectureflow/internal/media"
 	"lectureflow/internal/model"
 )
 
@@ -28,7 +30,8 @@ import (
 //     task (v2) is never retried automatically and stays failed, except
 //     the stream task (recoverRequeues);
 //  2. queued jobs are left alone;
-//  3. *.tmp files under the course directories (lecture, material and
+//  3. backups from interrupted exports restore missing files before ordinary *.tmp files
+//     under the course directories (lecture, material and
 //     syllabus dirs, including export/) are deleted. One that cannot be
 //     deleted is logged and skipped (removeTmp): the start goes on;
 //  4. (test-chaos 2, beyond §4.7) the directories of deleted lectures that
@@ -42,15 +45,25 @@ func Recover(ctx context.Context, st db.Store, dataDir string) error {
 		return err
 	}
 	for _, j := range running {
-		requeued, err := FailJob(ctx, st, j.ID, interruptedError, recoverRequeues(j.Stage))
-		if err != nil {
+		if err := RecoverInterruptedJob(ctx, st, j); err != nil {
 			return err
 		}
-		slog.Info("recovered interrupted job", "job", j.ID, "scope", j.Scope, "id", j.ScopeID, "stage", j.Stage, "requeued", requeued)
 	}
-	removeTmp(filepath.Join(dataDir, "courses"))
+	if err := removeTmp(ctx, st, filepath.Join(dataDir, "courses")); err != nil {
+		return err
+	}
 	SweepLectureDirs(ctx, st, dataDir)
 	return nil
+}
+
+// RecoverInterruptedJob applies the startup retry policy to a current running
+// job whose worker is gone. Its first transition checks that it is still running.
+func RecoverInterruptedJob(ctx context.Context, st db.Store, j model.Job) error {
+	requeued, err := FailJob(ctx, st, j.ID, interruptedError, recoverRequeues(j.Stage))
+	if err == nil {
+		slog.Info("recovered interrupted job", "job", j.ID, "scope", j.Scope, "id", j.ScopeID, "stage", j.Stage, "requeued", requeued)
+	}
+	return err
 }
 
 // recoverRequeues reports whether an interrupted job of stage is requeued
@@ -76,12 +89,12 @@ var interruptedError = model.ErrInterruptedByRestart
 // cannot be read: before test-chaos 1 such a failure stopped the start, and
 // an ffmpeg left running by a LectureFlow that was killed keeps its .tmp
 // open (without allowing deletion) until it finishes, for many minutes on a
-// long recording. A skipped file is garbage that is never taken for a
-// product: audio.wav, stream.mp4 and the export files are written through a
-// name no other program holds (stages.tmpFor). The next start tries again.
-func removeTmp(root string) {
-	held := 0
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+// long recording. Temporary files are never served as products. An export
+// backup may still be needed to restore an interrupted publish. The next
+// start retries files that could not be removed or restored.
+func removeTmp(ctx context.Context, st db.Store, root string) error {
+	var temps []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
 				slog.Warn("startup recovery: a directory could not be read; its temporary files stay", "path", path, "err", err)
@@ -89,15 +102,71 @@ func removeTmp(root string) {
 			return nil
 		}
 		if !d.IsDir() && strings.HasSuffix(d.Name(), ".tmp") {
-			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				held++
-				slog.Warn("startup recovery: a temporary file could not be removed (probably still open in another program); skipped",
-					"path", path, "err", err)
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
 			}
+			parts := strings.Split(rel, string(filepath.Separator))
+			if len(parts) == 5 && parts[1] == "lectures" && parts[3] == model.ExportDirName {
+				if match := exportBackup.FindStringSubmatch(d.Name()); match != nil {
+					if d.Type().IsRegular() && media.IDElement(match[1]) {
+						return recoverExportFile(ctx, st, parts[0], parts[2], path, filepath.Join(filepath.Dir(path), match[1]))
+					}
+					return nil
+				}
+			}
+			temps = append(temps, path)
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	held := 0
+	for _, path := range temps {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			held++
+			slog.Warn("startup recovery: a temporary file could not be removed", "path", path, "err", err)
+		}
+	}
 	if held > 0 {
 		slog.Warn("startup recovery: temporary files left for the next start", "count", held)
 	}
+	return nil
+}
+
+// replaceFiles uses tmpFor(final+".old"), including its numbered fallbacks.
+var exportBackup = regexp.MustCompile(`^(.+)\.old(?:\.[1-9])?\.tmp$`)
+
+func recoverExportFile(ctx context.Context, st db.Store, courseID, lectureID, backup, final string) error {
+	fi, statErr := os.Lstat(final)
+	remove := statErr == nil && fi.Mode().IsRegular()
+	if !remove {
+		l, err := st.GetLecture(ctx, lectureID)
+		if err != nil && !errors.Is(err, db.ErrNotFound) {
+			return err
+		}
+		if err == nil && l.CourseID == courseID {
+			j, err := st.GetCurrentJob(ctx, model.ScopeLecture, lectureID, model.StageExport)
+			if err != nil && !errors.Is(err, db.ErrNotFound) {
+				return err
+			}
+			// Only done and its invalidated state prove the publish completed.
+			remove = err == nil && (j.Status == model.StatusDone || j.Status == model.StatusStale)
+		}
+	}
+	if remove {
+		if err := os.Remove(backup); err != nil {
+			slog.Warn("startup recovery: could not remove old export", "path", backup, "err", err)
+		}
+		return nil
+	}
+	if !errors.Is(statErr, fs.ErrNotExist) {
+		slog.Warn("startup recovery: export destination unavailable; keeping backup", "path", final, "err", statErr)
+		return nil
+	}
+	if err := os.Rename(backup, final); err != nil {
+		slog.Warn("startup recovery: could not restore export; keeping backup", "path", backup, "err", err)
+	}
+	return nil
 }

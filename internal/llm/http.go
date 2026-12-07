@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -118,6 +119,98 @@ type HTTPClient struct {
 	// limits: the account limits Anthropic answers reported, per provider
 	// and model (ratelimits.go, T-PERF-03). Not persisted.
 	limits rateLimitStore
+
+	// subMu guards the two ends of the subscription wires
+	// (wire_responses.go): subAuth gives the access tokens of a provider's
+	// sign-in (SetSubscriptionAuth), subUsage takes the usage of every
+	// subscription request (SetSubscriptionRecorder).
+	subMu    sync.RWMutex
+	subAuth  SubscriptionAuth
+	subUsage SubscriptionRecorder
+	// subProbe: this client's registration as the probes' token source.
+	subProbe *authBox
+	// planBinder is the single receiver factory for passive Codex usage.
+	// Both binder setters replace it. Guarded by subMu.
+	planBinder func(providerID string, login <-chan struct{}) (note func(model.PlanUsage), stale func() bool)
+}
+
+// SetPlanUsageSink sets where the usage limits that an answer of a
+// Codex-compatible provider reports in its headers go: a passive
+// model.PlanUsage (Passive true; only the values the headers give) with the
+// provider's id, once per answer that reports any. nil = they are dropped.
+// f is called while the request still holds its API pool slot: it must
+// return quickly and must not call into the client; a panic in f is
+// recovered (one log line) and the request goes on. Safe for concurrent
+// use.
+func (c *HTTPClient) SetPlanUsageSink(f func(providerID string, u model.PlanUsage)) {
+	if f == nil {
+		c.SetPlanUsageSinkFactory(nil)
+		return
+	}
+	c.SetPlanUsageSinkFactory(func(id string) func(model.PlanUsage) {
+		return func(u model.PlanUsage) { f(id, u) }
+	})
+}
+
+// SetPlanUsageSinkFactory is SetPlanUsageBinder for a factory that cannot
+// tell whether a receiver it bound went stale (its receivers never are): a
+// sign-in that changes while an attempt reads its credentials then costs
+// that attempt's usage. The application uses the lifetime-aware binder.
+func (c *HTTPClient) SetPlanUsageSinkFactory(f func(string) func(model.PlanUsage)) {
+	if f == nil {
+		c.SetPlanUsageBinder(nil)
+		return
+	}
+	c.SetPlanUsageBinder(func(id string) (func(model.PlanUsage), func() bool) { return f(id), nil })
+}
+
+// SetPlanUsageBinder ignores the login for provider-only callers and tests.
+func (c *HTTPClient) SetPlanUsageBinder(f func(providerID string) (note func(model.PlanUsage), stale func() bool)) {
+	if f == nil {
+		c.SetPlanUsageLoginBinder(nil)
+		return
+	}
+	c.SetPlanUsageLoginBinder(func(id string, _ <-chan struct{}) (func(model.PlanUsage), func() bool) {
+		return f(id)
+	})
+}
+
+// SetPlanUsageLoginBinder sets the receiver factory for passive Codex usage.
+// A pooled attempt first binds inside its slot, before reading the credentials
+// for its admitted login. If it reaches transport handoff, it binds again to
+// stamp the observation order, then rechecks that same login. Rebinding does
+// not consult stale or trigger another credential read. The handoff receiver
+// gets only usage parsed from that attempt's endpoint response headers; it
+// can reject a retired login under its cache lock even if the call finishes.
+// All passive usage setters replace the same factory; nil disables reporting.
+func (c *HTTPClient) SetPlanUsageLoginBinder(f func(providerID string, login <-chan struct{}) (note func(model.PlanUsage), stale func() bool)) {
+	c.subMu.Lock()
+	c.planBinder = f
+	c.subMu.Unlock()
+}
+
+// SetSubscriptionAuth sets where the requests of the subscription providers
+// (model.ProviderCaps.Auth other than api_key and cli_login) get their
+// access tokens: the sign-in manager. nil = none, and those requests fail
+// with CodeWireUnavailable. The same source serves TestConnection and
+// ProbeModels for those providers (a registration of the package: they have
+// no client; the last one set wins, and nil removes only this client's own).
+// Safe for concurrent use.
+func (c *HTTPClient) SetSubscriptionAuth(a SubscriptionAuth) {
+	c.subMu.Lock()
+	defer c.subMu.Unlock()
+	c.subAuth = a
+	unregisterProbeAuth(c.subProbe)
+	c.subProbe = registerProbeAuth(a)
+}
+
+// SetSubscriptionRecorder sets where the usage of every request to a
+// subscription provider goes (the scheduler's usage_daily, never the daily
+// budget); nil = the call log only. Safe for concurrent use.
+func (c *HTTPClient) SetSubscriptionRecorder(r SubscriptionRecorder) {
+	c.subMu.Lock()
+	c.subUsage = r
+	c.subMu.Unlock()
 }
 
 var _ Client = (*HTTPClient)(nil)
@@ -394,6 +487,23 @@ type chatRequest struct {
 	MaxCompletionTokens int `json:"max_completion_tokens,omitempty"`
 }
 
+// meteredAnswer keeps wire-level usage presence until the request is recorded.
+type meteredAnswer struct {
+	Result
+	usageComplete bool
+}
+
+// setUsage keeps the available token counts even when the other count is absent.
+func (r *meteredAnswer) setUsage(input, output *int64) {
+	r.usageComplete = input != nil && output != nil && *input >= 0 && *output >= 0
+	if input != nil {
+		r.PromptTokens = *input
+	}
+	if output != nil {
+		r.CompletionTokens = *output
+	}
+}
+
 type chatResponse struct {
 	Choices []struct {
 		Message struct {
@@ -402,8 +512,8 @@ type chatResponse struct {
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
 	Usage *struct {
-		PromptTokens         int64  `json:"prompt_tokens"`
-		CompletionTokens     int64  `json:"completion_tokens"`
+		PromptTokens         *int64 `json:"prompt_tokens"`
+		CompletionTokens     *int64 `json:"completion_tokens"`
 		PromptCacheHitTokens *int64 `json:"prompt_cache_hit_tokens"`
 		PromptTokensDetails  *struct {
 			CachedTokens int64 `json:"cached_tokens"`
@@ -437,9 +547,10 @@ type attemptErr struct {
 	// res: failTruncated, failRefusal: the answer with its usage; any other
 	// failure with usage set: the usage a stream reported before it failed
 	// (tokens only, SEC4 M1)
-	res      Result
-	usage    bool
-	category string // failRefusal: stop_details.category
+	res          Result
+	usage        bool
+	usageMissing bool   // a billed response omitted counts needed for pricing
+	category     string // failRefusal: stop_details.category
 	// permanent: not retried whatever the kind (a stream too long to read,
 	// SEC4 L2 / L3; failTimeLimit)
 	permanent bool
@@ -484,7 +595,7 @@ func (e *attemptErr) retryable() bool {
 type target struct {
 	providerID   string // API pool and usage_daily key
 	providerName string // for messages
-	ptype        string // model.ProviderOpenAI | model.ProviderAnthropic
+	ptype        string // one of model.ProviderTypes; its wire is model.CapsFor(ptype).Wire
 	baseURL      string
 	key          string
 	model        string
@@ -493,6 +604,12 @@ type target struct {
 	thinking     string // model.Thinking*: the level sent (off when the provider does not support it)
 	maxTokens    int    // RoleParams.MaxTokens, the user's output limit (0 = automatic; maxtokens.go)
 	batch        int    // RoleParams.Batch (translate; 0 = not set)
+	// effort is RoleParams.Effort: the provider's own reasoning effort of a
+	// type whose capability is model.EffortPerModel ("" = the model's
+	// default, nothing sent). The chat-completions and Anthropic wires
+	// never read it.
+	effort       string
+	fastResponse bool
 }
 
 // limitsOf returns the user's output limit and the batch size of params
@@ -548,7 +665,9 @@ func (c *HTTPClient) resolveSettings(ctx context.Context, role string) (target, 
 		return target{}, sched.Permanent(model.Errorf(CodeNoModel, map[string]any{"role": role},
 			fmt.Errorf("LLM 角色 %s 没有指定模型，请在设置中选择模型", role)))
 	}
-	if p.APIKey == "" && !settings.IsLocal(p.BaseURL) {
+	// A provider that signs in some other way has no key to miss: whether
+	// it is signed in is its own wire's to say (wire.go).
+	if p.Caps().Auth == model.AuthAPIKey && p.APIKey == "" && !settings.IsLocal(p.BaseURL) {
 		return target{}, sched.Permanent(model.Errorf(CodeNoAPIKey, map[string]any{"provider": p.Name},
 			fmt.Errorf("提供商「%s」没有设置 API key，请在设置页填写后点击重试", p.Name)))
 	}
@@ -558,7 +677,7 @@ func (c *HTTPClient) resolveSettings(ctx context.Context, role string) (target, 
 		providerID: p.ID, providerName: p.Name, ptype: p.Type, baseURL: p.BaseURL, key: p.APIKey,
 		model: t.Model, temperature: temperatureOf(role, t.Params),
 		deepseek: deepseek, thinking: c.thinkingFor(role, p.Name, p.Type, deepseek, t.Params),
-		maxTokens: mt, batch: batch,
+		maxTokens: mt, batch: batch, effort: t.Params.Effort, fastResponse: t.Params.FastResponse,
 	}, nil
 }
 
@@ -610,6 +729,12 @@ func (c *HTTPClient) Complete(ctx context.Context, role, system, user string, js
 	tg, err := c.resolve(ctx, role)
 	if err != nil {
 		return Result{}, err
+	}
+	// A provider that does not speak one of the two wires below is another
+	// file's (wire.go); everything from here on is chat completions or
+	// Anthropic's Messages, byte for byte as before.
+	if res, handled, err := c.completeOtherWire(ctx, tg, role, system, user, jsonMode); handled {
+		return res, err
 	}
 	// maxTokens is the max_tokens of the request; 0 = not sent (most
 	// OpenAI-compatible requests: the server's default limit applies).
@@ -737,14 +862,14 @@ func (c *HTTPClient) Complete(ctx context.Context, role, system, user string, js
 			}
 		}
 		if aerr == nil {
-			c.reportUsage(ctx, tg, res, start)
-			return res, nil
+			c.reportUsage(ctx, tg, res.Result, start, res.usageComplete)
+			return res.Result, nil
 		}
 		if aerr.billed() {
 			// The truncated or declined answer was billed: it counts like any
 			// other; so does the input (and any output reported) of a stream
 			// that failed after message_start, cancelled ones included (SEC4 M1).
-			c.reportUsage(ctx, tg, aerr.res, start)
+			c.reportUsage(ctx, tg, aerr.res, start, !aerr.usageMissing)
 		}
 		if ctx.Err() != nil {
 			return Result{}, ctx.Err()
@@ -955,23 +1080,42 @@ func timeoutScaled(tg target) bool {
 // usage_daily (priced by the period start falls in, v2 P12.5, when the
 // recorder is a CostRecorder), the job's stats sink (with that cost) and the
 // WithUsage totals.
-func (c *HTTPClient) reportUsage(ctx context.Context, tg target, res Result, start time.Time) {
-	cost, priced := 0.0, false
-	if c.usage != nil {
-		// Spent tokens count even when the job is cancelled right now.
-		uctx := context.WithoutCancel(ctx)
-		if cr, ok := c.usage.(CostRecorder); ok {
-			cost, priced = cr.RecordRequest(uctx, tg.providerID, tg.model, start, res.PromptTokens, res.CacheHitTokens, res.CompletionTokens)
-		} else {
-			c.usage.RecordUsage(uctx, tg.providerID, res.PromptTokens, res.CacheHitTokens, res.CompletionTokens)
+func (c *HTTPClient) reportUsage(ctx context.Context, tg target, res Result, start time.Time, usageComplete bool) {
+	estimate := c.recordMeteredUsage(context.WithoutCancel(ctx), tg, res, start, usageComplete)
+	if estimate != nil {
+		sched.ReportRequestEstimate(ctx, res.PromptTokens, res.CompletionTokens, res.CacheHitTokens, *estimate)
+	} else {
+		sched.ReportUsage(ctx, res.PromptTokens, res.CompletionTokens, res.CacheHitTokens)
+	}
+	if u := UsageFrom(ctx); u != nil {
+		u.addEstimate(res, estimate)
+	}
+}
+
+// recordMeteredUsage returns the estimate written by the recorder. Older sinks
+// can still count requests and tokens when no estimate is available.
+func (c *HTTPClient) recordMeteredUsage(ctx context.Context, tg target, res Result, start time.Time, usageComplete bool) *model.RequestEstimate {
+	if cr, ok := c.usage.(meteredRequestRecorder); ok {
+		e := cr.RecordMeteredRequest(ctx, tg.providerID, tg.model, start, res.PromptTokens, res.CacheHitTokens, res.CompletionTokens, usageComplete)
+		return &e
+	}
+	if usageComplete {
+		switch cr := c.usage.(type) {
+		case RequestCostRecorder:
+			e := cr.RecordRequestCost(ctx, tg.providerID, tg.model, start, res.PromptTokens, res.CacheHitTokens, res.CompletionTokens)
+			return &e
+		case CostRecorder:
+			cost, priced := cr.RecordRequest(ctx, tg.providerID, tg.model, start, res.PromptTokens, res.CacheHitTokens, res.CompletionTokens)
+			return &model.RequestEstimate{Amount: cost, Priced: priced}
 		}
 	}
-	// The scheduler's stats sink owns job.stats (NOTES.md, Gate A round 2).
-	// Without a priced estimate it prices the tokens itself (sched.ReportUsageCost).
-	sched.ReportUsageCost(ctx, res.PromptTokens, res.CompletionTokens, res.CacheHitTokens, cost, priced)
-	if u := UsageFrom(ctx); u != nil {
-		u.Add(res)
+	if c.usage != nil {
+		c.usage.RecordUsage(ctx, tg.providerID, res.PromptTokens, res.CacheHitTokens, res.CompletionTokens)
 	}
+	if !usageComplete {
+		return &model.RequestEstimate{}
+	}
+	return nil
 }
 
 // truncatedError is the job error of an answer still truncated after the
@@ -1024,6 +1168,15 @@ func refusalError(call callInfo, category string, retries int) error {
 		call.role, what, call.providerName, call.model, ErrRefusal))
 }
 
+func (c *HTTPClient) acquire(ctx context.Context, call callInfo) (func(), error) {
+	if pool, ok := c.pool.(interface {
+		AcquireModel(context.Context, string, string) (func(), error)
+	}); ok {
+		return pool.AcquireModel(ctx, call.provider, call.model)
+	}
+	return c.pool.Acquire(ctx, call.provider)
+}
+
 type callInfo struct {
 	role, provider, providerName, api, model, url, key string
 	timeout                                            time.Duration
@@ -1032,12 +1185,13 @@ type callInfo struct {
 	long bool
 
 	// For the call log (calllog.go).
-	id        string // one Complete call
-	try       int    // the stage's request for the same answer (WithCallTrace), 0 = no trace
-	effort    string // thinking level sent
-	budget    int    // the tokens max_tokens holds for thinking (maxtokens.go)
-	jsonMode  bool
-	maxTokens int // max_tokens of the next attempt, 0 = not sent
+	id          string // one Complete call
+	try         int    // the stage's request for the same answer (WithCallTrace), 0 = no trace
+	effort      string // thinking level sent
+	serviceTier string // requested service tier; empty for standard
+	budget      int    // the tokens max_tokens holds for thinking (maxtokens.go)
+	jsonMode    bool
+	maxTokens   int // max_tokens of the next attempt, 0 = not sent
 	// structured: the next attempt carries a JSON Schema; thinkingType and
 	// effortSent: thinking.type and output_config.effort as sent (Anthropic).
 	structured               bool
@@ -1065,15 +1219,15 @@ func setAuth(h http.Header, api, key string) {
 // attempt performs one HTTP request holding an API pool slot. start is when
 // the request was sent (after the pool granted it): the moment that decides
 // its peak or off-peak price (v2 P12.5).
-func (c *HTTPClient) attempt(ctx context.Context, call callInfo, body []byte, n int, reason string) (_ Result, start time.Time, _ *attemptErr) {
+func (c *HTTPClient) attempt(ctx context.Context, call callInfo, body []byte, n int, reason string) (_ meteredAnswer, start time.Time, _ *attemptErr) {
 	queued := time.Now()
 	if c.pool != nil {
-		release, err := c.pool.Acquire(ctx, call.provider)
+		release, err := c.acquire(ctx, call)
 		if err != nil {
 			if ctx.Err() != nil {
-				return Result{}, start, &attemptErr{kind: failNetwork, err: ctx.Err()}
+				return meteredAnswer{}, start, &attemptErr{kind: failNetwork, err: ctx.Err()}
 			}
-			return Result{}, start, &attemptErr{kind: failPool, err: fmt.Errorf("api pool: %w", err)}
+			return meteredAnswer{}, start, &attemptErr{kind: failPool, err: fmt.Errorf("api pool: %w", err)}
 		}
 		defer release()
 	}
@@ -1106,7 +1260,7 @@ func (c *HTTPClient) attempt(ctx context.Context, call callInfo, body []byte, n 
 	hreq, err := http.NewRequestWithContext(rctx, http.MethodPost, call.url, bytes.NewReader(body))
 	if err != nil {
 		// Malformed base_url: not retryable (status 0 → permanent, generic message).
-		return Result{}, start, &attemptErr{kind: failStatus, status: 0, body: err.Error(), err: err}
+		return meteredAnswer{}, start, &attemptErr{kind: failStatus, status: 0, body: err.Error(), err: err}
 	}
 	hreq.Header.Set("Content-Type", "application/json")
 	if call.stream {
@@ -1196,10 +1350,10 @@ func (c *HTTPClient) attempt(ctx context.Context, call callInfo, body []byte, n 
 	if aerr != nil && aerr.kind == failTimeout && ctx.Err() == nil && errors.Is(actx.Err(), context.DeadlineExceeded) {
 		aerr.deadline = true
 	}
-	c.observeLimits(call, out, res, aerr) // streamed or not, any status (T-PERF-03)
+	c.observeLimits(call, out, res.Result, aerr) // streamed or not, any status (T-PERF-03)
 	rec := c.calls.end(ctx, call, n, out, aerr)
 	ended = true
-	reportEnd(ctx, call, n, start.Add(out.duration), rec, res, aerr)
+	reportEnd(ctx, call, n, start.Add(out.duration), rec, res.Result, aerr)
 	return res, start, aerr
 }
 
@@ -1232,34 +1386,34 @@ func drainBody(body io.ReadCloser, end func(), done func(eof bool)) {
 }
 
 // answer turns the HTTP exchange of an attempt into its Result or failure.
-func (c *HTTPClient) answer(ctx context.Context, call callInfo, out attemptOutcome, err error) (Result, *attemptErr) {
+func (c *HTTPClient) answer(ctx context.Context, call callInfo, out attemptOutcome, err error) (meteredAnswer, *attemptErr) {
 	status, respBody := out.status, out.respBody
 	if err != nil {
 		// so: what a stream gave before the read failed (nil when the
 		// response was not a stream); its usage goes with the failure.
 		so := out.stream
 		if ctx.Err() != nil {
-			return Result{}, so.failWith(&attemptErr{kind: failNetwork, err: ctx.Err()})
+			return meteredAnswer{}, so.failWith(&attemptErr{kind: failNetwork, err: ctx.Err()})
 		}
 		if so != nil && so.aerr != nil && (so.aerr.kind == failTruncated || so.aerr.kind == failRefusal) {
 			// The stop reason came before the stream broke: the answer is
 			// over, truncated or declined (SEC4 L9).
-			return Result{}, so.aerr
+			return meteredAnswer{}, so.aerr
 		}
 		if out.idle {
-			return Result{}, so.failWith(&attemptErr{kind: failIdle, err: fmt.Errorf("%w (%s)", errIdle, call.idle)})
+			return meteredAnswer{}, so.failWith(&attemptErr{kind: failIdle, err: fmt.Errorf("%w (%s)", errIdle, call.idle)})
 		}
 		if errors.Is(err, context.DeadlineExceeded) || isTimeout(err) {
 			if stillStreaming(call, out) {
 				// Cut while the answer was still coming: it is longer than one
 				// attempt may take. The same request would be cut again and
 				// billed again, so it is not sent again (SEC4 M4).
-				return Result{}, so.failWith(&attemptErr{kind: failTimeLimit, permanent: true,
+				return meteredAnswer{}, so.failWith(&attemptErr{kind: failTimeLimit, permanent: true,
 					err: fmt.Errorf("the attempt timeout of %s ran out while the answer was still streaming", call.timeout)})
 			}
-			return Result{}, so.failWith(&attemptErr{kind: failTimeout, err: err})
+			return meteredAnswer{}, so.failWith(&attemptErr{kind: failTimeout, err: err})
 		}
-		return Result{}, so.failWith(&attemptErr{kind: failNetwork, err: err})
+		return meteredAnswer{}, so.failWith(&attemptErr{kind: failNetwork, err: err})
 	}
 	if status != http.StatusOK {
 		ae := &attemptErr{kind: failStatus, status: status, body: redactSnippet(respBody, call.key)}
@@ -1267,10 +1421,10 @@ func (c *HTTPClient) answer(ctx context.Context, call callInfo, out attemptOutco
 		if status == http.StatusBadRequest && call.api != model.ProviderAnthropic {
 			ae.errParam, ae.errCode = openAIErrorFields(respBody)
 		}
-		return Result{}, ae
+		return meteredAnswer{}, ae
 	}
 	if out.stream != nil {
-		return out.stream.res, out.stream.aerr
+		return meteredAnswer{out.stream.res, out.stream.usageComplete}, out.stream.aerr
 	}
 	if call.api == model.ProviderAnthropic {
 		res, aerr := parseAnthropic(respBody, call.key)
@@ -1278,15 +1432,14 @@ func (c *HTTPClient) answer(ctx context.Context, call callInfo, out attemptOutco
 	}
 	var cr chatResponse
 	if err := json.Unmarshal(respBody, &cr); err != nil {
-		return Result{}, &attemptErr{kind: failEnvelope, body: redactSnippet(respBody, call.key), err: err}
+		return meteredAnswer{}, &attemptErr{kind: failEnvelope, body: redactSnippet(respBody, call.key), err: err}
 	}
 	if len(cr.Choices) == 0 {
-		return Result{}, &attemptErr{kind: failEnvelope, body: redactSnippet(respBody, call.key), err: errors.New("no choices in response")}
+		return meteredAnswer{}, &attemptErr{kind: failEnvelope, body: redactSnippet(respBody, call.key), err: errors.New("no choices in response")}
 	}
-	res := Result{Text: cr.Choices[0].Message.Content}
+	res := meteredAnswer{Result: Result{Text: cr.Choices[0].Message.Content}}
 	if u := cr.Usage; u != nil {
-		res.PromptTokens = u.PromptTokens
-		res.CompletionTokens = u.CompletionTokens
+		res.setUsage(u.PromptTokens, u.CompletionTokens)
 		switch {
 		case u.PromptCacheHitTokens != nil:
 			res.CacheHitTokens = *u.PromptCacheHitTokens
@@ -1298,19 +1451,19 @@ func (c *HTTPClient) answer(ctx context.Context, call callInfo, out attemptOutco
 	case finishLength:
 		// Cut off at max_tokens (or the context length): the same failure
 		// as Anthropic's stop_reason max_tokens (appendix D2).
-		return Result{}, &attemptErr{kind: failTruncated, res: res, err: errors.New("finish_reason length")}
+		return meteredAnswer{}, &attemptErr{kind: failTruncated, res: res.Result, usageMissing: !res.usageComplete, err: errors.New("finish_reason length")}
 	case finishContentFilter:
 		// Stopped by the provider's content filter: the same failure as
 		// Anthropic's stop_reason refusal (ErrRefusal; never retried, its
 		// usage counts). Content that came before the filter is cut short
 		// and is not an answer. No category is given.
-		return Result{}, &attemptErr{kind: failRefusal, res: res, err: errors.New("finish_reason content_filter")}
+		return meteredAnswer{}, &attemptErr{kind: failRefusal, res: res.Result, usageMissing: !res.usageComplete, err: errors.New("finish_reason content_filter")}
 	case finishInsufficientResource:
 		// DeepSeek: the inference service ran out of resources and cut the
 		// answer short. A temporary server failure like a 5xx or an
 		// overload: retried with the backoff; the cut-off content is not
 		// an answer; the billed usage counts (N50b).
-		return Result{}, &attemptErr{kind: failResource, res: res, usage: true, err: errors.New("finish_reason insufficient_system_resource")}
+		return meteredAnswer{}, &attemptErr{kind: failResource, res: res.Result, usageMissing: !res.usageComplete, usage: true, err: errors.New("finish_reason insufficient_system_resource")}
 	}
 	return res, nil
 }
@@ -1332,6 +1485,10 @@ func isTimeout(err error) bool {
 }
 
 // parseRetryAfter reads delay-seconds or an HTTP date, capped at MaxRetryAfter.
+// A number that is no delay — NaN, an infinity, a negative number, or one
+// past the range of time.Duration (which converted to a negative wait, so
+// the retry went at once) — counts as no Retry-After at all: ok is false and
+// the caller's backoff stands. A date in the past is a wait of 0, as before.
 func parseRetryAfter(v string) (time.Duration, bool) {
 	v = strings.TrimSpace(v)
 	if v == "" {
@@ -1339,10 +1496,12 @@ func parseRetryAfter(v string) (time.Duration, bool) {
 	}
 	var d time.Duration
 	if secs, err := strconv.ParseFloat(v, 64); err == nil {
-		if secs < 0 {
-			secs = 0
+		ns := secs * float64(time.Second)
+		// float64(math.MaxInt64) is 2^63: ns at or above it does not fit.
+		if math.IsNaN(ns) || secs < 0 || ns >= float64(math.MaxInt64) {
+			return 0, false
 		}
-		d = time.Duration(secs * float64(time.Second))
+		d = time.Duration(ns)
 	} else if t, err := http.ParseTime(v); err == nil {
 		d = max(time.Until(t), 0)
 	} else {

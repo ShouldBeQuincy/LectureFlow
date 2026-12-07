@@ -59,6 +59,10 @@ type CardJob struct {
 	// Reconnect: the device does not answer and the lecture is trying
 	// again in place (v3.2.x); absent otherwise.
 	Reconnect *Reconnect `json:"reconnect,omitempty"`
+	// WaitingFor: while the lecture waits for the device to be assigned,
+	// why (a waiting_for value: remote_queue, remote_captcha for Colab);
+	// absent otherwise (v3.3.x).
+	WaitingFor string `json:"waiting_for,omitempty"`
 }
 
 // Reconnect tells that a lecture on a remote device waits for the device to

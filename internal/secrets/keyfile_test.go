@@ -16,6 +16,16 @@ import (
 	"time"
 )
 
+func TestPeekTrustedImportKeyRejectsOversizedFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, KeyFileName), bytes.Repeat([]byte{'x'}, (64<<10)+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PeekTrustedImportKey(dir); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("oversized source key: %v", err)
+	}
+}
+
 func sealWithCurrent(t *testing.T) string {
 	t.Helper()
 	s, err := Seal([]byte(fakeAPIKey))

@@ -16,9 +16,9 @@ import (
 )
 
 func TestMockAppUpdate(t *testing.T) {
-	old := updDownloadDur
-	updDownloadDur = 200 * time.Millisecond
-	t.Cleanup(func() { updDownloadDur = old })
+	old := updDownloadDur.Load()
+	updDownloadDur.Store(200 * time.Millisecond)
+	t.Cleanup(func() { updDownloadDur.Store(old) })
 	u := testServer(t).URL
 
 	get := func(sc string) api.UpdateStatus {
@@ -88,11 +88,11 @@ type compListView struct {
 }
 
 func TestMockComponentsSettings(t *testing.T) {
-	old := obInstallDuration
-	obInstallDuration = 300 * time.Millisecond
-	oldPhase := obPhase
-	obPhase = 20 * time.Millisecond
-	t.Cleanup(func() { obInstallDuration, obPhase = old, oldPhase })
+	old := obInstallDuration.Load()
+	obInstallDuration.Store(300 * time.Millisecond)
+	oldPhase := obPhase.Load()
+	obPhase.Store(20 * time.Millisecond)
+	t.Cleanup(func() { obInstallDuration.Store(old); obPhase.Store(oldPhase) })
 	u := testServer(t).URL
 
 	list := func() compListView {

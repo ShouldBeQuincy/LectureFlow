@@ -37,10 +37,10 @@ import (
 )
 
 // playerTiming: the simulated durations (tests shorten them).
-var playerTiming = struct {
+var playerTiming = newRaceConfig(struct {
 	chapters time.Duration // POST chapters → done
 	stream   time.Duration // pending → ready
-}{chapters: 3 * time.Second, stream: 20 * time.Second}
+}{chapters: 3 * time.Second, stream: 20 * time.Second})
 
 // playerData is the player state of one store (resume positions and
 // chapters live only in memory, like everything else in the mock).
@@ -218,7 +218,7 @@ func (s *store) startStream(id string) {
 	}
 	l.Stream = &api.StreamInfo{Status: "generating"}
 	s.changed(l)
-	total := playerTiming.stream
+	total := playerTiming.Load().stream
 	const steps = 10
 	for k := 1; k <= steps; k++ {
 		k := k
@@ -375,7 +375,7 @@ func (m *mock) postChapters(w http.ResponseWriter, r *http.Request, s *store) {
 		gen, fail, n := c.gen, scenario(r) == "error", len(ss)
 		hash := sentenceHash(ss)
 		s.notify(api.ChangedEvent{Kind: "chapters", ID: id})
-		time.AfterFunc(playerTiming.chapters, func() {
+		time.AfterFunc(playerTiming.Load().chapters, func() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			if c.gen != gen {

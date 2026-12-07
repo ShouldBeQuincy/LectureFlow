@@ -19,7 +19,8 @@
 // Pure.
 
 import { parseXml, serializeXml, localName } from './xml.js';
-import { playlistLines, parseAttributeList } from './hls.js';
+import { HLS_LIMITS, drmKeyFormat, playlistLines, parseAttributeList } from './hls.js';
+import { TEMPLATE_LIMITS, isTemplatePattern, parseMpd, resolvedTemplateRegex } from './dash.js';
 
 // ---------------------------------------------------------------- shapes
 
@@ -73,6 +74,7 @@ const PEOPLE_DIRS = new Set(['user', 'users', 'people', 'person', 'student', 'st
 // ------------------------------------------------------------- redactor
 
 const UUID_RE = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
+const WHOLE_UUID = new RegExp(`^${UUID_RE}$`);
 // One pass over a segment: a template variable is skipped, an ID-like run
 // replaced. Groups: 1 template, 2 base64url-like token (upper case, lower
 // case and digits, 32+ characters: Kaltura KS tickets and JWTs can sit in
@@ -99,7 +101,7 @@ const isDigit = (c) => c >= '0' && c <= '9';
  *   S  a short code: [A-Za-z][a-z]?\d+(unit)?      ("Mp4", "H264", "Hz2ch"), at most one
  * with at least one W — or only N ("1920x1080p30"). "Week10Lecture2",
  * "Mp4Audio128k", "DeliveryInfo" read so; "Xk9pQ2mZ7vL4", "QwErTyUiOpAsDf",
- * "ABCDEFGHIJKL", "CSC3631W10L2" do not. A random string is unlikely to
+ * "ABCDEFGHIJKL", "CSC1003W10L2" do not. A random string is unlikely to
  * split this way; when unsure, the run is masked.
  */
 const UNITS = new Set(['x', 'p', 'i', 'k', 'm', 's', 'h', 'ch', 'hz', 'kb', 'mb', 'gb', 'ms', 'st', 'nd', 'rd', 'th']);
@@ -259,6 +261,110 @@ export function createRedactor(opts = {}) {
   const fakes = new Set();
   const findings = [];
   const mapHost = hostRedactor(opts);
+  const identifiers = new Map();
+  const reservedIdentifiers = opts.reservedIdentifiers || new Set();
+  const segmentTemplates = new Map();
+  const dashLanguages = new Map();
+  // Detection groups request addresses that differ only in their numbers
+  // into segment runs, listed in the order of their addresses (merge.js
+  // urlTemplate, collapseSegmentRuns), and an expanded $RepresentationID$
+  // is part of such an address. So ids that differ only in numbers get
+  // aliases that do ("ref-a1", "ref-a2"), other ids aliases that differ in
+  // letters too ("ref-b3"). Order the classes of template ids by their
+  // path shapes so comparable segment runs keep their relative order.
+  const identifierShapes = new Map();
+  const templateIdShapes = new Map();
+  const idShape = (value) => value.replace(/\d+/g, '#');
+  function classLetters(i) {
+    let letters = '';
+    for (; i >= 0; i = Math.floor(i / 26) - 1) letters = String.fromCharCode(97 + (i % 26)) + letters;
+    return letters;
+  }
+  function assignTemplateClasses() {
+    // The lexical order of a, ..., z, aa, ... differs from issuance order.
+    // Sort the available codes too; subsequent non-template classes still
+    // receive unused codes. The numeric suffix sorts before another letter.
+    const shapes = [...templateIdShapes.keys()].filter((s) => !identifierShapes.has(s)).sort();
+    const codes = shapes.map((_, i) => classLetters(identifierShapes.size + i)).sort();
+    const sortKey = (s) => s + templateIdShapes.get(s).suffix;
+    shapes.sort((a, b) => sortKey(a) < sortKey(b) ? -1 : sortKey(a) > sortKey(b) ? 1 : 0);
+    shapes.forEach((s, i) => identifierShapes.set(s, codes[i]));
+    templateIdShapes.clear();
+  }
+  let nextIdentifier = 1;
+  function identifier(value) {
+    if (!value) return '';
+    if (!identifiers.has(value)) {
+      if (/^ref-/i.test(value)) {
+        const lower = value.toLowerCase();
+        if (isReportIdentifier(lower)) reservedIdentifiers.add(lower);
+      }
+      if (templateIdShapes.size) assignTemplateClasses();
+      const s = idShape(value);
+      if (!identifierShapes.has(s)) identifierShapes.set(s, classLetters(identifierShapes.size));
+      const prefix = 'ref-' + identifierShapes.get(s);
+      // A Representation id over the parser limit must still be over that
+      // limit on replay (absent from variants, unusable in templates).
+      let alias;
+      do {
+        const n = String(nextIdentifier++);
+        alias = value.length > TEMPLATE_LIMITS.attrLength
+          ? prefix + '1' + n.padStart(TEMPLATE_LIMITS.attrLength - 4, '0')
+          : prefix + n;
+      } while (reservedIdentifiers.has(alias));
+      identifiers.set(value, alias);
+      fakes.add(alias);
+    }
+    return identifiers.get(value);
+  }
+
+  // A request for an expanded $RepresentationID$ carries the id too. Use
+  // the detector's bounded, validated URL patterns to replace precisely
+  // the expansions, even when the id also occurs in the host or filename.
+  function collectTemplates(text, base) {
+    if (!text.includes('$RepresentationID$')) return;
+    parseMpd(text, base, { onRepresentationTemplate(template, repBase, id, bandwidth, source) {
+      if (segmentTemplates.has(source) || segmentTemplates.size >= TEMPLATE_LIMITS.matchers) return;
+      const marker = 'lfreportrepresentation';
+      const marked = resolvedTemplateRegex(template, repBase, marker, bandwidth);
+      if (!marked) return;
+      const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const parts = marked.split(marker);
+      if (parts.length < 2 || parts.join(escaped) !== source || !isTemplatePattern(source)) return;
+      segmentTemplates.set(source, { pattern: new RegExp(parts.join('(' + escaped + ')'), 'd'), id });
+      // A prefix id ends where the template continues: "tier-alt/" sorts
+      // before "tier/". Use the literal path text after the id, up to the
+      // first number or the query, that its templates have in common. A
+      // template with a number (media) counts before one without
+      // (initialization): its requests are the ones that come in runs.
+      const numbered = marked.includes('\\d{');
+      const suffix = idShape(/^(?:[^\\$]|\\[^d?])*/.exec(parts[1])[0].replace(/\\(.)/g, '$1'));
+      const shape = idShape(id);
+      const previous = templateIdShapes.get(shape);
+      if (!previous || numbered > previous.numbered) templateIdShapes.set(shape, { suffix, numbered });
+      else if (numbered === previous.numbered) {
+        let n = 0;
+        while (n < suffix.length && suffix[n] === previous.suffix[n]) n++;
+        previous.suffix = suffix.slice(0, n);
+      }
+    } });
+  }
+
+  function maskTemplateId(href) {
+    if (href.length <= TEMPLATE_LIMITS.urlLength) {
+      for (const { pattern, id } of segmentTemplates.values()) {
+        // Each capture matches the case-sensitive literal id in this href.
+        if (!href.includes(id)) continue;
+        const match = pattern.exec(href);
+        if (!match) continue;
+        for (const [start, end] of match.indices.slice(1).reverse()) {
+          href = href.slice(0, start) + identifier(id) + href.slice(end);
+        }
+        break;
+      }
+    }
+    return href;
+  }
   let where = '';
 
   const note = (kind, detail) => {
@@ -411,7 +517,7 @@ export function createRedactor(opts = {}) {
     if (v === '') return '';
     if (EMAIL_LIKE.test(v) || v.includes('@')) note('email', 'query value');
     let cls;
-    if (new RegExp(`^${UUID_RE}$`).test(v)) cls = 'uuid';
+    if (WHOLE_UUID.test(v)) cls = 'uuid';
     else if (/^\d+$/.test(v)) cls = `num${v.length}`;
     else if (/^[0-9a-fA-F]{8,}$/.test(v)) cls = `hex${v.length}`;
     else if (v.length >= 16) cls = `tok${v.length}`;
@@ -456,6 +562,18 @@ export function createRedactor(opts = {}) {
     }
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return `${u.protocol}`;
     if (u.username || u.password) note('identity_field', 'user name in URL');
+    u.hash = '';
+    if (segmentTemplates.size) {
+      const masked = maskTemplateId(u.href);
+      if (masked !== u.href) {
+        try {
+          u = new URL(masked);
+        } catch {
+          note('name', 'manifest identifier in URL authority');
+          return '(invalid)';
+        }
+      }
+    }
     const mapped = mapHost(u.hostname);
     const host = u.port ? `${mapped}:${u.port}` : mapped;
     if (/\d{7,12}/.test(mapped)) note('student_id', 'host name with a long number');
@@ -491,29 +609,45 @@ export function createRedactor(opts = {}) {
     uriRef,
     query,
     segment,
+    identifier,
+    collectTemplates,
+    dashLanguage: (url, lang) => dashLanguages.get(url)?.get(lang) ?? safeLanguage(lang),
     shape,
     note,
     hls: (text) => redactHls(text, api()),
-    mpd: (text) => redactMpd(text, api()),
+    mpd(text, url) {
+      const languages = new Map();
+      if (url) dashLanguages.set(url, languages);
+      return redactMpd(text, api(), languages);
+    },
   };
 
   function api() {
-    return { url, uriRef, segment, note, shape, fakeHex };
+    return { url, uriRef, segment, note, shape, fakeHex, identifier };
   }
 }
 
 // ------------------------------------------------------------- HLS text
 
-// Attribute values kept as they are (numbers, enumerations, codecs, group
-// references); every other value is reduced to its shape.
+// Group references, rendition names and site-assigned identifiers must stay
+// distinct for replay, including names with identical letter/digit shapes.
+const HLS_IDS = new Set(['GROUP-ID', 'AUDIO', 'VIDEO', 'SUBTITLES', 'CLOSED-CAPTIONS', 'NAME',
+  'DATA-ID', 'PATHWAY-ID', 'STABLE-VARIANT-ID', 'STABLE-RENDITION-ID', 'CHARACTERISTICS', 'ID', 'CLASS',
+  'IMPORT', 'QUERYPARAM']);
+function hlsIdentifier(key, value, quoted) {
+  if (key === 'KEYFORMAT') return !/^(?:identity|com\.apple\.streamingkeydelivery|com\.microsoft\.playready|urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed)$/.test(value) && drmKeyFormat(value) !== value;
+  return HLS_IDS.has(key) && !(key === 'CLOSED-CAPTIONS' && !quoted && value === 'NONE');
+}
+const HLS_TRACK_IDS = new Set(['GROUP-ID', 'AUDIO', 'VIDEO', 'NAME']);
+
 const HLS_SAFE_ATTRS = new Set([
   'BANDWIDTH', 'AVERAGE-BANDWIDTH', 'RESOLUTION', 'CODECS', 'SUPPLEMENTAL-CODECS', 'FRAME-RATE', 'HDCP-LEVEL',
-  'VIDEO-RANGE', 'ALLOWED-CPC', 'TYPE', 'GROUP-ID', 'AUDIO', 'VIDEO', 'SUBTITLES', 'CLOSED-CAPTIONS', 'DEFAULT',
-  'AUTOSELECT', 'FORCED', 'LANGUAGE', 'ASSOC-LANGUAGE', 'CHANNELS', 'INSTREAM-ID', 'CHARACTERISTICS', 'METHOD',
-  'KEYFORMAT', 'KEYFORMATVERSIONS', 'PROGRAM-ID', 'SCORE', 'BYTERANGE', 'DATA-ID', 'TIME-OFFSET', 'PRECISE',
+  'VIDEO-RANGE', 'ALLOWED-CPC', 'TYPE', 'DEFAULT',
+  'AUTOSELECT', 'FORCED', 'LANGUAGE', 'ASSOC-LANGUAGE', 'CHANNELS', 'INSTREAM-ID', 'METHOD',
+  'KEYFORMAT', 'KEYFORMATVERSIONS', 'PROGRAM-ID', 'SCORE', 'BYTERANGE', 'TIME-OFFSET', 'PRECISE',
   'CAN-SKIP-UNTIL', 'CAN-SKIP-DATERANGES', 'HOLD-BACK', 'PART-HOLD-BACK', 'CAN-BLOCK-RELOAD', 'PART-TARGET',
-  'DURATION', 'INDEPENDENT', 'GAP', 'LAST-MSN', 'LAST-PART', 'BYTERANGE-START', 'BYTERANGE-LENGTH', 'PATHWAY-ID',
-  'STABLE-VARIANT-ID', 'STABLE-RENDITION-ID', 'BIT-DEPTH', 'SAMPLE-RATE',
+  'DURATION', 'INDEPENDENT', 'GAP', 'LAST-MSN', 'LAST-PART', 'BYTERANGE-START', 'BYTERANGE-LENGTH',
+  'BIT-DEPTH', 'SAMPLE-RATE',
 ]);
 const HLS_URI_ATTRS = new Set(['URI', 'SERVER-URI']);
 const HLS_HEX_ATTRS = new Set(['IV']);
@@ -558,6 +692,12 @@ function redactHls(text, r) {
           if (HLS_URI_ATTRS.has(k)) nv = r.uriRef(v);
           else if (HLS_HEX_ATTRS.has(k)) nv = /^0x[0-9a-f]+$/i.test(v) ? '0x' + r.fakeHex(v.slice(2)) : r.shape(v);
           else if (HLS_LANG_ATTRS.has(k)) nv = safeLanguage(v);
+          else if (hlsIdentifier(k, v, quoted)) {
+            if (HLS_TRACK_IDS.has(k) && v.length > HLS_LIMITS.attrLength) nv = '';
+            else if (k === 'KEYFORMAT') nv = drmKeyFormat(v) || r.identifier(v);
+            else nv = r.identifier(v);
+          }
+          else if (k === 'CLOSED-CAPTIONS') nv = 'NONE';
           else if (HLS_SAFE_ATTRS.has(k) && SAFE_VALUE.test(v)) nv = v;
           else {
             if (!HLS_SAFE_ATTRS.has(k) && !['NAME', 'VALUE', 'ID', 'CLASS'].includes(k) && isIdentityField(k)) {
@@ -592,12 +732,20 @@ const MPD_SAFE_ATTRS = new Set([
   'width', 'height', 'frameRate', 'sar', 'par', 'scanType', 'bandwidth', 'audioSamplingRate', 'maxWidth', 'maxHeight',
   'minWidth', 'minHeight', 'maxBandwidth', 'minBandwidth', 'maxFrameRate', 'timescale', 'startNumber', 'endNumber',
   'presentationTimeOffset', 'indexRange', 'indexRangeExact', 'range', 'mediaRange', 't', 'd', 'r', 'n', 'k',
-  'schemeIdUri', 'group', 'xmlns', 'xmlns:xsi', 'xmlns:cenc', 'xmlns:xlink', 'xmlns:mspr', 'xmlns:dvb',
+  'schemeIdUri', 'xmlns', 'xmlns:xsi', 'xmlns:cenc', 'xmlns:xlink', 'xmlns:mspr', 'xmlns:dvb',
   'xmlns:scte35', 'xmlns:dashif', 'xmlns:ms', 'xsi:schemaLocation', 'availabilityTimeOffset',
   'availabilityTimeComplete', 'contentComponent', 'audioChannelConfiguration', 'maximumSAPPeriod', 'qualityRanking',
-  'dependencyId', 'codingDependency', 'selectionPriority',
+  'codingDependency', 'selectionPriority',
 ]);
-const MPD_ID_ATTRS = new Set(['id', 'cenc:default_KID', 'default_KID', 'serviceLocation', 'dvb:priority', 'dvb:weight']);
+const MPD_ID_ATTRS = new Set(['id', 'label', 'group', 'serviceLocation', 'associationId', 'dependencyId', 'mediaStreamStructureId']);
+const MPD_ID_LISTS = new Set(['dependencyId', 'associationId', 'mediaStreamStructureId']);
+const MPD_SCHEMES = new Set(['urn:mpeg:dash:role:2011', 'urn:mpeg:dash:mp4protection:2011',
+  'urn:mpeg:dash:23003:3:audio_channel_configuration:2011', 'urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed',
+  'urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95', 'urn:uuid:94ce86fb-07ff-4f43-adb8-93d2fa968ca2']);
+function mpdIdentifier(key, value) {
+  if (key === 'default_KID') return !WHOLE_UUID.test(value);
+  return MPD_ID_ATTRS.has(key) || (key === 'schemeIdUri' && !MPD_SCHEMES.has(value.toLowerCase()));
+}
 const MPD_URL_TEXT = new Set(['BaseURL', 'Location', 'PatchLocation', 'Laurl', 'laurl']);
 const MPD_OPAQUE_TEXT = new Set(['pssh', 'pro', 'IsEncrypted', 'IV_size', 'KID']);
 const MPD_SAFE_VALUE = /^[A-Za-z0-9 .,:+\-_/=#$%]*$/;
@@ -605,18 +753,22 @@ const MPD_SAFE_VALUE = /^[A-Za-z0-9 .,:+\-_/=#$%]*$/;
 /**
  * A descriptor's value attribute (Role, Accessibility, AudioChannel-
  * Configuration, SupplementalProperty…; security review L6): short
- * enumerations and numbers stay ("main", "2", "F801"); an address is
- * redacted as one; anything longer or ID-like becomes its shape — a
- * vendor's property may carry a token or a person's id.
+ * standard values stay ("main", "2", "F801"); an address is redacted
+ * as one and custom descriptor values get report-local identifiers.
  */
-function mpdValue(v, r) {
-  const s = String(v);
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return r.uriRef(s);
-  if (/^[A-Za-z0-9._:-]{0,24}$/.test(s) && !/\d{5,}|[0-9a-fA-F]{16,}/.test(s)) return s;
-  return r.shape(s);
+function mpdLiteral(element, value) {
+  if (element === 'Role') return /^(?:main|alternate|supplementary|commentary|dub|caption|subtitle|sign|description|forced-subtitle|emergency|enhanced-audio-intelligibility)$/.test(value);
+  if (element === 'ContentProtection') return /^(?:cenc|cbcs|cbc1|cens)$/.test(value);
+  return element === 'AudioChannelConfiguration' && /^[A-Fa-f0-9]{1,4}$/.test(value);
 }
 
-function redactMpd(text, r) {
+function mpdValue(v, r, element) {
+  const s = String(v);
+  if (/^https?:\/\//i.test(s)) return r.uriRef(s);
+  return mpdLiteral(element, s) ? s : r.identifier(s);
+}
+
+function redactMpd(text, r, languages) {
   let root;
   try {
     root = parseXml(text);
@@ -629,9 +781,14 @@ function redactMpd(text, r) {
       const local = localName(k);
       let nv;
       if (MPD_URL_ATTRS.has(local)) nv = r.uriRef(v);
-      else if (local === 'value') nv = mpdValue(v, r);
-      else if (local === 'lang') nv = safeLanguage(v);
-      else if (MPD_ID_ATTRS.has(k) || MPD_ID_ATTRS.has(local)) nv = r.segment(v);
+      else if (local === 'value') nv = mpdValue(v, r, localName(el.name));
+      else if (local === 'lang') {
+        nv = safeLanguage(v);
+        if (localName(el.name) === 'AdaptationSet' && k === 'lang') languages.set(v.toLowerCase(), nv.toLowerCase());
+      } else if (MPD_ID_LISTS.has(local)) nv = v.trim().split(/\s+/).map(r.identifier).join(' ');
+      else if (mpdIdentifier(local, v)) nv = r.identifier(v);
+      else if (local === 'default_KID') nv = r.segment(v);
+      else if (k === 'dvb:priority' || k === 'dvb:weight') nv = /^\d+$/.test(v) ? r.segment(v) : r.shape(v);
       else if ((MPD_SAFE_ATTRS.has(k) || MPD_SAFE_ATTRS.has(local)) && MPD_SAFE_VALUE.test(v)) nv = v;
       else if (/^(availabilityStartTime|publishTime|availabilityEndTime)$/.test(local)) nv = r.shape(v);
       else {
@@ -647,10 +804,49 @@ function redactMpd(text, r) {
       else if (c.text !== undefined && c.text.trim() !== '') {
         if (MPD_URL_TEXT.has(local)) children.push({ text: r.uriRef(c.text.trim()) });
         else if (MPD_OPAQUE_TEXT.has(local)) children.push({ text: '{opaque}' });
+        else if (local === 'Label' || local === 'GroupLabel') children.push({ text: r.identifier(c.text.trim()) });
         else children.push({ text: r.shape(c.text) });
       }
     }
     return { name: el.name, attrs, children };
   };
   return '<?xml version="1.0" encoding="UTF-8"?>\n' + serializeXml(walk(root)) + '\n';
+}
+
+// Validate the finished report, independently of the values seen by its
+// redactor. A finding identifies the affected field without quoting it.
+export function isReportIdentifier(value) {
+  return value === '' || (typeof value === 'string' && /^ref-[a-z]+[1-9]\d*$/.test(value));
+}
+
+export function hasRawManifestIdentifier(text, validId) {
+  if (text.trimStart().startsWith('#EXTM3U')) {
+    for (const line of playlistLines(text)) {
+      const colon = line.indexOf(':');
+      if (colon < 0 || !HLS_ATTR_TAGS.has(line.slice(0, colon).trim())) continue;
+      for (const [key, { value, quoted }] of parseAttributeList(line.slice(colon + 1))) {
+        if (hlsIdentifier(key, value, quoted) && !validId(value)) return true;
+      }
+    }
+    return false;
+  }
+  if (!text.trimStart().startsWith('<')) return false;
+  function check(el) {
+    const element = localName(el.name);
+    for (const [key, value] of el.attrs) {
+      const local = localName(key);
+      if (MPD_ID_LISTS.has(local)) {
+        if (!value.split(/\s+/).every(validId)) return true;
+      } else if (mpdIdentifier(local, value) && !validId(value)) return true;
+      // "(invalid)": what the redactor writes for an address that does not parse
+      if (local === 'value' && !/^https?:\/\//i.test(value) && value !== '(invalid)' && !mpdLiteral(element, value) && !validId(value)) return true;
+    }
+    return el.children.some((c) => c.name ? check(c) :
+      (element === 'Label' || element === 'GroupLabel') && !validId(c.text.trim()));
+  }
+  try {
+    return check(parseXml(text));
+  } catch {
+    return true;
+  }
 }

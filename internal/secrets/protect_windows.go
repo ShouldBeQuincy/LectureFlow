@@ -6,11 +6,18 @@
 package secrets
 
 import (
+	"encoding/binary"
 	"fmt"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+// DPAPI's serialized blob stores dwFlags at byte offset 40. Reject machine
+// scope before unprotecting: a local account can create and open those blobs.
+func userScopedKeyBlob(blob []byte) bool {
+	return len(blob) >= 44 && binary.LittleEndian.Uint32(blob[40:44])&windows.CRYPTPROTECT_LOCAL_MACHINE == 0
+}
 
 // osProtection: Windows protects the key file with DPAPI.
 var osProtection = ProtectionDPAPI

@@ -29,7 +29,8 @@ function pathGrantSecret(token) {
 /**
  * createPathGranter({ api, log }) → async grant(paths, kind = 'file'):
  * registers the paths with api.grantPaths in chunks. kind 'file': paths the
- * page may copy by path (the file dialog, a drop); 'folder': the folder
+ * page may copy by path (the file dialog, a drop); 'executable': a single
+ * program pick, valid only for the CLI setting; 'folder': the folder
  * dialog's pick, which the data directory endpoints need for every path,
  * local or on the network (security review SEC24 R1; the main process
  * grants every folder the dialog picks). Never throws: without a running
@@ -39,7 +40,7 @@ function pathGrantSecret(token) {
 function createPathGranter({ api, log }) {
   if (!api || typeof api.grantPaths !== 'function') throw new TypeError('createPathGranter: api.grantPaths is required');
   return async function grantPaths(paths, kind = 'file') {
-    if (kind !== 'file' && kind !== 'folder') throw new TypeError(`grantPaths: unknown kind ${kind}`);
+    if (!['file', 'folder', 'executable'].includes(kind)) throw new TypeError(`grantPaths: unknown kind ${kind}`);
     const list = Array.isArray(paths) ? paths.filter((p) => typeof p === 'string' && p !== '') : [];
     for (let i = 0; i < list.length; i += PATH_GRANT_CHUNK) {
       try {

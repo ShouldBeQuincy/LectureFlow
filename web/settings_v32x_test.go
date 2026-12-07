@@ -83,7 +83,7 @@ func TestSettingsV32xWiring(t *testing.T) {
 		// idle timeout: 0 (off) or MIN..MAX, the hint and error name the bounds
 		"(num(idle) !== 0 && (num(idle) < MIN_IDLE_TIMEOUT_S || num(idle) > MAX_IDLE_TIMEOUT_S))",
 		"t('errors.settings.idle_timeout_invalid', { min: MIN_IDLE_TIMEOUT_S, max: MAX_IDLE_TIMEOUT_S })",
-		"t('settings.general.idle_timeout_hint', { n: DEFAULT_IDLE_TIMEOUT_S, min: MIN_IDLE_TIMEOUT_S, max: MAX_IDLE_TIMEOUT_S })",
+		"longHint('settings.general.idle_timeout_summary', 'settings.general.idle_timeout_hint', { n: DEFAULT_IDLE_TIMEOUT_S, min: MIN_IDLE_TIMEOUT_S, max: MAX_IDLE_TIMEOUT_S })",
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("view_settings.js lacks %q", want)
@@ -102,7 +102,7 @@ func TestSettingsV32xWiring(t *testing.T) {
 
 	keys := []string{
 		"settings.provider.anthropic_limits_note", "settings.provider.anthropic_limits_link",
-		"settings.roles.max_tokens", "settings.roles.max_tokens_label", "settings.roles.max_tokens_auto", "settings.roles.max_tokens_hint",
+		"settings.roles.max_tokens", "settings.roles.max_tokens_label", "settings.roles.max_tokens_auto",
 		"settings.roles.batch_summary", "settings.roles.batch_experimental", "settings.roles.batch_value_chip", "settings.roles.batch_label",
 		"settings.roles.batch_hint", "settings.roles.thinking_floor_short", "settings.roles.thinking_floor_note",
 		"settings.general.auto_chapters", "settings.general.auto_chapters_hint", "settings.general.auto_chapters_no_role",

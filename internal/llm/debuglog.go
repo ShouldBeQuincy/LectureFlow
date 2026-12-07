@@ -40,8 +40,9 @@ type debugEntry struct {
 // debugLog appends request and response to {logDir}/{job_id}.jsonl when
 // log_level = debug. Old files are removed with the call log's (calllog.go,
 // pruneLocked: CallLogKeepDays, CallLogMaxBytes; by the day a file was
-// last written). Authentication headers (Authorization, x-api-key) are
-// never written, and a key echoed in the response or the error is redacted
+// last written). Authentication headers (Authorization, x-api-key) and the
+// account id of a Codex-compatible sign-in (Chatgpt-Account-Id) are never
+// written, and a key echoed in the response or the error is redacted
 // (sec2-app L1).
 func (c *HTTPClient) debugLog(ctx context.Context, call callInfo, h http.Header, reqBody []byte, attempt, status int, respBody []byte, err error, d time.Duration) {
 	if c.cfg.LogLevel != "debug" {
@@ -53,7 +54,7 @@ func (c *HTTPClient) debugLog(ctx context.Context, call callInfo, h http.Header,
 	}
 	hdr := map[string]string{}
 	for k, v := range h {
-		if strings.EqualFold(k, "Authorization") || strings.EqualFold(k, "x-api-key") {
+		if strings.EqualFold(k, "Authorization") || strings.EqualFold(k, "x-api-key") || strings.EqualFold(k, codexAccountHdr) {
 			continue
 		}
 		hdr[k] = strings.Join(v, ", ")

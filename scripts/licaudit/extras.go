@@ -204,6 +204,9 @@ type ReferenceEntry struct {
 	LicenseText       string   `json:"license_text"`
 	LicenseTextSHA256 string   `json:"license_text_sha256"`
 	LicenseTextSource string   `json:"license_text_source,omitempty"`
+	// Note: a statement to print with the entry (for example that the
+	// integration is not supported by the upstream's owner).
+	Note string `json:"note,omitempty"`
 }
 
 func auditReferences(opt Options, r *Report, al *allowlist) error {

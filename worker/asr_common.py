@@ -272,7 +272,7 @@ DEGENERATE_UPPERCASE = "uppercase"
 WINDOW_PUNCT = ".,?!;:"
 # "unpunctuated": at least this many words, no sentence end among them and at most one
 # other mark (comma, ...) per UNPUNCTUATED_WORDS_PER_MARK words. Normal Whisper text has
-# a comma or full stop every ~10 words and a sentence end in every window (CSC3631,
+# a comma or full stop every ~10 words and a sentence end in every window (CSC1003,
 # 2 lectures, 209 windows); the degenerate style has none at all, or a stray comma or
 # two in 60 words. Shorter windows (the end of a talk, a pause) are left alone.
 UNPUNCTUATED_MIN_WORDS = 30

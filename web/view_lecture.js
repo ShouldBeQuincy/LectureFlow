@@ -14,11 +14,19 @@
 // in the download menu as soon as asr is done.
 // ext web3: the ⋯ menu offers "添加第二视角…" in the desktop app (lecture_angles.js).
 // colab-obs: a lecture transcribed in speed mode says so ("本节用极速模式（切成 N 段）").
+// oai-step5: a stage waiting for its subscription provider (its usage
+// limit, a sign-in) gets a wait notice, not a failure: the provider's words
+// for why, and the wait's actions (管理用量, 现在重试, 重新登录; none of them
+// changes the provider) — provider_usage.js. The lecture is then not said
+// to be processed in the background (it waits for the user or the service).
 
 import { api, DESKTOP } from './api.js';
+import { mountImportPause } from './import_pause.js';
 import { h, clear, btn, iconBtn, preserveFocus, toast, everySecond, stopEverySecond } from './dom.js';
 import { icon } from './icons.js';
 import { pipelineBar, streamProgress, modelRetryFirst, settingsLink, stageEta, mixedModelsText } from './pipeline.js';
+import { providerWaitWhy, stageProvider } from './pipeline.js';
+import * as PU from './provider_usage.js';
 import { menuButton, bindContextMenu } from './menu.js';
 import { lectureDownloadMenu, waitsForProvider, englishOnly } from './lecture_english.js';
 import * as A from './actions.js';
@@ -68,6 +76,7 @@ export function mountLecture(root, route, ctx) {
   let timer = null;
   let shownCost = null;
   let shownWait = ''; // the wait notices shown (they follow the resources)
+  let shownCaptcha = false; // C214: the header drawn while waiting for Colab's reCAPTCHA (captchaOf)
   let headSum = null; // the status text beside the bar (renderHead)
   // T24 S3: the settings' providers with their probed models, read once,
   // and only when a failure may be a model its provider no longer lists
@@ -79,10 +88,12 @@ export function mountLecture(root, route, ctx) {
 
   const el = h('div', { class: 'page page-lecture' });
   const headEl = h('div', { class: 'lec-head' });
+  const importSlot = h('div', { class: 'import-pause-slot' });
   const tabsEl = h('div', { class: 'lec-tabs', role: 'tablist', 'aria-label': t('lecture.tab.aria') });
   const panelEl = h('div', { class: 'lec-tabpanel', role: 'tabpanel' });
-  el.append(headEl, tabsEl, panelEl);
+  el.append(headEl, importSlot, tabsEl, panelEl);
   root.append(el);
+  const refreshImportPause = mountImportPause(importSlot, () => alive);
   // Right click / Shift+F10 on the header: the lecture row's menu (A12.2).
   bindContextMenu(headEl, () => (lecture ? menuItems(lecture) : null));
   // the lecture row's menu without "open", and the second angle before
@@ -239,8 +250,15 @@ export function mountLecture(root, route, ctx) {
   const USER_WAIT_PREFIXES = ['device_paused:', 'component_missing:', 'model_missing:'];
   const waitsForUser = (w) => typeof w === 'string' && (USER_WAITS.has(w) || USER_WAIT_PREFIXES.some((p) => w.startsWith(p)));
   // whether the lecture is processed on its own now: a stage runs, or is
-  // queued for a reason that passes by itself
-  const goesOn = (lec) => (lec.stages || []).some((s) => s.status === 'running') || ((lec.stages || []).some((s) => s.status === 'queued') && !(lec.stages || []).some((s) => s.status === 'queued' && waitsForUser(s.waiting_for)));
+  // queued for a reason that passes by itself (C214: an asr stage on Colab
+  // waiting for the user to answer Colab's reCAPTCHA does not go on, as a
+  // remote wait of USER_WAITS does not)
+  // C214: whether an asr stage on Colab waits for the user to answer
+  // Colab's reCAPTCHA (the status beside the bar says so, in another colour,
+  // and the lecture does not go on): the header is drawn anew when this
+  // changes within the same status (onJob, onResources)
+  const captchaOf = (lec) => (lec.stages || []).some((s) => U.colabCaptchaWait(s, ctx.resources()));
+  const goesOn = (lec) => (lec.stages || []).some((s) => s.status === 'running' && !U.colabCaptchaWait(s, ctx.resources())) || ((lec.stages || []).some((s) => s.status === 'queued') && !(lec.stages || []).some((s) => s.status === 'queued' && waitsForUser(s.waiting_for)));
 
   function headActions(lec) {
     const acts = lec.lecture_actions || [];
@@ -285,6 +303,8 @@ export function mountLecture(root, route, ctx) {
       case 'retry:title':
         return [k('menu')];
     }
+    // a provider wait's "现在重试" (oai-step5), gone with the wait
+    if (action.startsWith('pw:')) return [k('cancel'), k('menu')];
     // a stage's "换模型重试…" (T24 B1): its retry, else the stage's segment
     if (action.startsWith('retry_model:')) {
       const stage = action.slice('retry_model:'.length);
@@ -294,25 +314,15 @@ export function mountLecture(root, route, ctx) {
     return [k(`seg:${action.slice('retry:'.length)}`), k('menu')];
   }
 
-  // An amount of the lecture's estimated cost, with its currency only when
-  // every priced stage used providers of one currency (a sum across
-  // currencies would be meaningless); null without an amount.
-  function moneyText(lec, amount) {
-    if (amount == null) return null;
-    const prov = (ctx.resources() && ctx.resources().providers) || [];
-    const curs = new Set();
-    for (const st of lec.stages) {
-      if (!st.stats || st.stats.estimated_cost == null) continue;
-      const p = st.model && prov.find((x) => x.id === st.model.provider_id);
-      curs.add(p ? p.currency || '' : '?');
-    }
-    if (curs.size > 1 || curs.has('?')) return U.fmtCost(amount);
-    return U.fmtMoney(amount, [...curs][0] || null);
+  // An amount of the lecture's estimated cost, separated by currency.
+  // Old responses without a currency map show no mixed-currency total.
+  function moneyText(usage) {
+    return U.fmtUsageCost(usage) || null;
   }
 
   // The lecture's estimated cost: the latest run of each stage (usage).
   function costText(lec) {
-    return lec.usage ? moneyText(lec, lec.usage.estimated_cost) : null;
+    return lec.usage ? moneyText(lec.usage) : null;
   }
 
   // T25 S1: what the lecture used over every task and attempt: its own
@@ -327,7 +337,7 @@ export function mountLecture(root, route, ctx) {
   // header is redrawn when they do.
   function costKey(lec) {
     const total = usageTotal(lec);
-    return `${costText(lec)}|${total ? moneyText(lec, total.estimated_cost) : ''}`;
+    return `${costText(lec)}|${total ? moneyText(total) : ''}`;
   }
 
   // A stat: label, value, the line under it (sub), and opts {icon, href,
@@ -370,6 +380,7 @@ export function mountLecture(root, route, ctx) {
     if (!total || !u) return false;
     const n = (x) => Number(x) || 0;
     if (n(total.prompt_tokens) < n(u.prompt_tokens) || n(total.completion_tokens) < n(u.completion_tokens)) return true;
+    if (total.cost_by_currency && u.cost_by_currency) return Object.entries(u.cost_by_currency).some(([currency, amount]) => n(total.cost_by_currency[currency]) < n(amount) - 1e-9);
     return total.estimated_cost != null && u.estimated_cost != null && n(total.estimated_cost) < n(u.estimated_cost) - 1e-9;
   }
 
@@ -386,7 +397,7 @@ export function mountLecture(root, route, ctx) {
     // field, as before.
     const total = usageTotal(lec);
     const totalUsed = !!total && U.hasUsage(total) && !totalBelow(total, u);
-    const totalCost = totalUsed ? moneyText(lec, total.estimated_cost) : null;
+    const totalCost = totalUsed ? moneyText(total) : null;
     const tip = totalUsed ? t('lecture.stat.usage_tip') : null;
     const tokensSub = totalUsed ? t('lecture.stat.tokens_total_sub', { input: U.fmtTokens(total.prompt_tokens), output: U.fmtTokens(total.completion_tokens) }) : used ? t('lecture.stat.tokens_sub') : t('lecture.stat.tokens_none');
     const costSub = totalCost ? t('lecture.stat.cost_total_sub', { total: totalCost }) : cost ? t('lecture.stat.cost_sub') : used || totalUsed ? t('lecture.stat.cost_none') : null;
@@ -517,7 +528,41 @@ export function mountLecture(root, route, ctx) {
     const power = stages.find((s) => U.powerSuspended(s.waiting_for));
     if (power) out.push(powerNotice(power.waiting_for));
     if (stages.some((s) => s.waiting_for === 'budget')) {
-      out.push({ key: 'budget', text: t('lecture.notice.budget_wait'), icon: 'coins', href: '#/settings/general', label: t('lecture.notice.budget_settings'), fkey: 'budget' });
+      const currencies = [...new Set(stages.filter((s) => s.waiting_for === 'budget').map((s) => s.budget_currency).filter(Boolean))];
+      out.push({ key: 'budget', text: currencies.length ? t('lecture.notice.budget_wait_currency', { currency: currencies.join(', ') }) : t('lecture.notice.budget_wait'), icon: 'coins', href: '#/settings/general', label: t('lecture.notice.budget_settings'), fkey: 'budget' });
+    }
+    out.push(...providerNotices(lec));
+    return out;
+  }
+
+  // oai-step5: one notice per provider the lecture's stages wait for (its
+  // usage limit, a sign-in): the provider's words for why (the stage's
+  // waiting error), else the waiting reason; its actions are drawn with it
+  // (actions). key: what it says and what its actions are for (redrawn when
+  // that changes, e.g. the provider's view came with its usage page).
+  function providerNotices(lec) {
+    const out = [];
+    const seen = new Set();
+    for (const st of lec.stages || []) {
+      if (st.status !== 'queued' || !U.isProviderWait(st.waiting_for)) continue;
+      const p = stageProvider(st);
+      if (!p || seen.has(p.id)) continue;
+      seen.add(p.id);
+      const kind = PU.waitKindFor(st.waiting_for, p);
+      // (no reset time for a provider whose service never gives one, R113 8)
+      const wait = PU.providerWaitText(st, p);
+      const why = providerWaitWhy(st);
+      // The stored rejection may still say to sign in. If the notice is
+      // now unconfirmed, signing in isn't the remedy. For a timed wait,
+      // keep the service's reset time alongside its reason.
+      const text = kind === 'provider_auth' && PU.needsRiskAck(p) ? wait : why && kind === 'plan_limit_until' ? U.joinSentences([why, wait]) : why || t('lecture.notice.provider_wait', { stage: U.stageName(st.stage), wait });
+      const fkey = `pw:${p.id}`;
+      out.push({
+        key: `provider:${JSON.stringify([p.id, st.waiting_for, text, p.manage_usage_url || '', PU.needsRiskAck(p), p.capabilities ? p.capabilities.auth : ''])}`,
+        text,
+        icon: kind === 'provider_auth' ? 'key-round' : 'circle-pause',
+        actions: () => PU.providerWaitActions({ waiting_for: st.waiting_for }, { provider: p, fkey: `lecd:${lec.id}:${fkey}`, fnext: focusNext(lec, fkey) }),
+      });
     }
     return out;
   }
@@ -566,7 +611,8 @@ export function mountLecture(root, route, ctx) {
           { class: 'lec-notice is-draft is-wait', role: 'status' },
           icon(w.icon, { size: 16 }),
           h('span', { class: 'lec-notice-text' }, w.text),
-          h('a', { class: 'btn btn-sm', href: w.href, dataset: { fkey: `lecd:${lec.id}:${w.fkey}` } }, icon('settings', { size: 14 }), h('span', { class: 'btn-label' }, w.label)),
+          // a subscription provider's wait: its own actions (oai-step5)
+          w.actions ? w.actions() : h('a', { class: 'btn btn-sm', href: w.href, dataset: { fkey: `lecd:${lec.id}:${w.fkey}` } }, icon('settings', { size: 14 }), h('span', { class: 'btn-label' }, w.label)),
         ),
       );
     }
@@ -782,6 +828,7 @@ export function mountLecture(root, route, ctx) {
         onAction: (stage, action) => A.stageAction(lec, stage, action, true).then((r) => r && handlers.onLectures([r])),
       });
       const sum = headSummary(lec);
+      shownCaptcha = captchaOf(lec);
       // a retry's countdown goes on by the second (3.2.0 L12)
       const sumText = document.createTextNode(sum.text);
       if (U.backoffCounting(lec.stages))
@@ -921,6 +968,11 @@ export function mountLecture(root, route, ctx) {
   load();
   const onKinds = () => alive && lecture && renderHead(); // kind names (lecture kinds)
   window.addEventListener('kindschange', onKinds);
+  // oai-step5: a provider's view came or changed (its usage page, its wait):
+  // a wait notice that says something else now is drawn anew
+  const offViews = PU.onProviderViews(() => {
+    if (alive && lecture && !gone && waitNotices(lecture).map((w) => w.key).join('') !== shownWait) renderHead();
+  });
 
   return {
     update(r) {
@@ -939,6 +991,7 @@ export function mountLecture(root, route, ctx) {
       // without the tab also failing on its sentences/patches); a job may
       // have ended meanwhile (the total, T25 S1)
       wantTotal = true;
+      refreshImportPause();
       load().then(() => {
         if (alive && sub && !gone) sub.refresh();
       });
@@ -959,7 +1012,11 @@ export function mountLecture(root, route, ctx) {
       }
       if (st && st.status === ev.status && bar) {
         bar.setProgress(ev.stage, ev.progress);
-        if (headSum) headSum.data = headSummary(lecture).text; // the time left (T25 S2)
+        // C214: began or stopped waiting for Colab's reCAPTCHA (the event's
+        // statistics, merged before): the status's colour and the notices
+        // follow with the header drawn anew
+        if (captchaOf(lecture) !== shownCaptcha) renderHead();
+        else if (headSum) headSum.data = headSummary(lecture).text; // the time left (T25 S2)
         // T25 G3: the transcript's empty state says how far the
         // transcription is; it follows (cheap while there are no sentences)
         if (ev.stage === 'asr' && sub && !(lecture.counts && lecture.counts.sentences > 0)) sub.setLecture(lecture);
@@ -991,10 +1048,13 @@ export function mountLecture(root, route, ctx) {
       // The cost's currency comes from the providers (resources), and a
       // power wait's notice names a device that can take over; redraw the
       // header only when either text changes (they arrive every 2 s).
-      if (lecture && (costKey(lecture) !== shownCost || waitNotices(lecture).map((w) => w.key).join('') !== shownWait)) renderHead();
+      // (C214: also when the snapshot ends or brings back the wait for
+      // Colab's reCAPTCHA: a runtime came, captchaOf)
+      if (lecture && (costKey(lecture) !== shownCost || waitNotices(lecture).map((w) => w.key).join('') !== shownWait || captchaOf(lecture) !== shownCaptcha)) renderHead();
     },
     destroy() {
       alive = false;
+      offViews();
       window.removeEventListener('kindschange', onKinds);
       clearTimeout(timer);
       clearTimeout(settingsTimer);

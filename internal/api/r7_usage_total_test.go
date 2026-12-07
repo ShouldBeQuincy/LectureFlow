@@ -27,6 +27,9 @@ func TestLectureUsageTotal(t *testing.T) {
 	e.allDone(l.ID)
 	setStats := func(stage string, st model.JobStats) {
 		t.Helper()
+		if st.EstimatedCost > 0 && st.CostCurrency == "" {
+			st.CostCurrency = "CNY"
+		}
 		j, err := e.st.GetCurrentJob(ctx, model.ScopeLecture, l.ID, stage)
 		if err != nil {
 			t.Fatal(err)

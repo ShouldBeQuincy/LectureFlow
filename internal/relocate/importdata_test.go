@@ -38,6 +38,121 @@ func editSource(t *testing.T, e *importEnv, stmts ...string) {
 	}
 }
 
+func TestImportDestinationsMatchSource(t *testing.T) {
+	e := newImportEnv(t)
+	editSource(t, e, `INSERT INTO provider(id,name,type,base_url,api_key,created_at) VALUES('P1','Test provider','openai','https://example.invalid/v1','','2026-01-01T00:00:00Z')`,
+		`INSERT INTO remote_server(id,name,host,username,key_ref,public_key,created_at,updated_at) VALUES('server','Test','host.example.invalid','user','remote.ssh.key.server','','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
+		`INSERT INTO kv(key,value) VALUES('colab.credential','test-only')`)
+	info, err := CheckImportSource(context.Background(), e.src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(info.Destinations.Providers) != 1 || info.Destinations.Providers[0].Name != "Test provider" || info.Destinations.Providers[0].Type != "openai" || info.Destinations.Providers[0].URL != "https://example.invalid/v1" || info.Destinations.Providers[0].Host != "example.invalid" || len(info.Destinations.RemoteHosts) != 1 || info.Destinations.RemoteHosts[0] != "host.example.invalid:22" || info.Destinations.Colab != "configured" {
+		t.Fatalf("destinations: %+v", info.Destinations)
+	}
+}
+
+func TestImportReviewRejectsChangedDestinations(t *testing.T) {
+	e := newImportEnv(t)
+	info, err := CheckImportSource(context.Background(), e.src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	editSource(t, e, `INSERT INTO provider(id,name,type,base_url,api_key,created_at) VALUES('new','New','openai','https://new.example.invalid','','2026-01-01T00:00:00Z')`)
+	err = StageImport(context.Background(), ImportOptions{Src: e.src, DataDir: e.cur, Reviewed: &info.Destinations})
+	var coded *model.CodedError
+	if !errors.As(err, &coded) || coded.Info.Code != "data_import.review_required" {
+		t.Fatalf("changed source: %v", err)
+	}
+}
+
+func TestImportReviewAcceptsUnchangedPreview(t *testing.T) {
+	e := newImportEnv(t)
+	info, err := CheckImportSource(context.Background(), e.src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := StageImport(context.Background(), ImportOptions{Src: e.src, DataDir: e.cur, Reviewed: &info.Destinations}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestImportReviewMarksIDNHost(t *testing.T) {
+	e := newImportEnv(t)
+	editSource(t, e, `INSERT INTO provider(id,name,type,base_url,api_key,created_at) VALUES('idn','IDN','openai','https://`+"а"+`pi.example.invalid/v1','','2026-01-01T00:00:00Z')`)
+	info, err := CheckImportSource(context.Background(), e.src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(info.Destinations.Providers) != 1 || !strings.Contains(info.Destinations.Providers[0].Host, "(IDN)") {
+		t.Fatalf("host is not marked as IDN: %+v", info.Destinations.Providers)
+	}
+}
+
+func TestImportReviewRejectsDamagedJumpJSON(t *testing.T) {
+	e := newImportEnv(t)
+	editSource(t, e, `INSERT INTO remote_server(id,name,host,username,jump_json,key_ref,public_key,created_at,updated_at) VALUES('s','S','host.example.invalid','u','[{','', '', '2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`)
+	if _, err := CheckImportSource(context.Background(), e.src); err == nil {
+		t.Fatal("damaged jump chain accepted in confirmation")
+	}
+}
+
+func TestImportReviewRejectsOversizedValues(t *testing.T) {
+	for _, tc := range []struct{ name, insert string }{
+		{"provider name", `INSERT INTO provider(id,name,type,base_url,api_key,created_at) VALUES('p','` + strings.Repeat("a", 65) + `','openai','https://example.invalid','','2026-01-01T00:00:00Z')`},
+		{"remote host", `INSERT INTO remote_server(id,name,host,username,key_ref,public_key,created_at,updated_at) VALUES('s','S','` + strings.Repeat("a", 254) + `','u','','','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`},
+		{"jump host", `INSERT INTO remote_server(id,name,host,username,jump_json,key_ref,public_key,created_at,updated_at) VALUES('s','S','host.example.invalid','u','[{"host":"` + strings.Repeat("a", 254) + `","port":22}]','','','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newImportEnv(t)
+			editSource(t, e, tc.insert)
+			wantImportRefused(t, e, CodeModified)
+		})
+	}
+}
+
+func TestImportedSubscriptionRequiresManualSetup(t *testing.T) {
+	e := newImportEnv(t)
+	current, err := db.OpenDB(filepath.Join(e.cur, DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := current.Exec(`INSERT INTO kv(key,value) VALUES('experimental.codex_compat.ack','local-test-only')`); err != nil {
+		t.Fatal(err)
+	}
+	current.Close()
+	editSource(t, e,
+		`INSERT INTO provider(id,name,type,base_url,api_key,created_at) VALUES('plan','Plan','chatgpt_plan','https://api.openai.com','','2026-01-01T00:00:00Z')`,
+		`INSERT INTO provider(id,name,type,base_url,api_key,created_at) VALUES('compat','Compat','codex_compat','https://chatgpt.com','','2026-01-01T00:00:00Z')`,
+		`INSERT INTO provider(id,name,type,base_url,api_key,created_at) VALUES('cli','CLI','claude_cli','','','2026-01-01T00:00:00Z')`,
+		`INSERT INTO role_setting(role,provider_id,model) VALUES('repair','plan','test')`,
+		`INSERT INTO role_setting(role,provider_id,model) VALUES('translate','compat','test')`,
+		`INSERT INTO role_setting(role,provider_id,model) VALUES('summary','cli','test')`,
+		`INSERT INTO oauth_credential(provider_id,track,sealed,updated_at) VALUES('plan','siwc','plain-test-only','2026-01-01T00:00:00Z')`,
+		`INSERT INTO kv(key,value) VALUES('experimental.codex_compat.ack','test-only')`)
+	if err := StageImport(context.Background(), ImportOptions{Src: e.src, DataDir: e.cur}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.OpenDB(filepath.Join(e.cur, StagingDir, DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	var n int
+	if err := d.QueryRow(`SELECT count(*) FROM role_setting WHERE provider_id IN ('plan','compat','cli')`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("subscription roles: %d %v", n, err)
+	}
+	if err := d.QueryRow(`SELECT count(*) FROM provider WHERE id IN ('plan','compat','cli')`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("imported subscription providers can be used by old snapshots: %d %v", n, err)
+	}
+	if err := d.QueryRow(`SELECT count(*) FROM oauth_credential`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("oauth credentials: %d %v", n, err)
+	}
+	if err := d.QueryRow(`SELECT count(*) FROM kv WHERE key='experimental.codex_compat.ack'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("codex acknowledgement: %d %v", n, err)
+	}
+}
+
 // sqlQuote is s as an SQL string literal.
 func sqlQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
@@ -821,6 +936,8 @@ func TestImportKeepsOnlyListedKV(t *testing.T) {
 	e := newImportEnv(t)
 	victim := filepath.Join(filepath.Dir(filepath.Dir(e.cur)), "elsewhere", "data")
 	kept := map[string]string{
+		model.KVPendingGlossaryPrefix + "C1":              "4",
+		model.KVPendingJanitorPrefix + "C1":               "5",
 		model.KVSettingsGeneral:                           `{"daily_budget":3}`,
 		model.KVUILocale:                                  "en",
 		model.KVChaptersPrefix + "L1":                     `{"chapters":[]}`,
@@ -910,6 +1027,38 @@ func TestImportKeepsOnlyListedKV(t *testing.T) {
 				t.Errorf("row %s = %q imported", k, v)
 			}
 		}
+	}
+}
+
+// A provider deleted before export has no provider row to infer its old
+// currency from. Its durable tombstone must cross an installation import.
+func TestImportKeepsDeletedProviderCurrency(t *testing.T) {
+	ctx := context.Background()
+	e := newImportEnv(t)
+	const frozen = `{"by_currency":{"CNY":7},"priced_through":1}`
+	editSource(t, e, "INSERT INTO kv (key, value) VALUES ('provider_currency:deleted-usd', 'USD')",
+		"INSERT INTO kv (key, value) VALUES ('usage_frozen_cost:2026-10-23:deleted-usd', "+sqlQuote(frozen)+")")
+	if err := StageImport(ctx, ImportOptions{Src: e.src, DataDir: e.cur}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyStaged(ctx, e.cur); err != nil {
+		t.Fatal(err)
+	}
+	d, err := openDB(filepath.Join(e.cur, DBName), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	var currency string
+	if err := d.QueryRow("SELECT value FROM kv WHERE key = ?", "provider_currency:deleted-usd").Scan(&currency); err != nil {
+		t.Fatal(err)
+	}
+	if currency != "USD" {
+		t.Fatalf("deleted provider currency = %q, want USD", currency)
+	}
+	var history string
+	if err := d.QueryRow("SELECT value FROM kv WHERE key = ?", "usage_frozen_cost:2026-10-23:deleted-usd").Scan(&history); err != nil || history != frozen {
+		t.Fatalf("imported frozen estimate = %q, want %q, err %v", history, frozen, err)
 	}
 }
 

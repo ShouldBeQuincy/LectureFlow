@@ -54,6 +54,7 @@ import { api } from './api.js';
 import { h, clear, btn, skeleton, errorBlock, preserveFocus, copyText, toast } from './dom.js';
 import { icon } from './icons.js';
 import * as U from './util.js';
+import { fmtSystemTodayCost } from './provider_usage.js';
 import { t } from './i18n.js';
 import { obApi } from './onboarding_api.js';
 import { LOCAL_ENTRY } from './asr_ready.js';
@@ -111,7 +112,8 @@ const GROUPS = [
   ['cpu', 'cpu', (n) => n === 'cpu_selftest'],
   ['cloud', 'cloud', (n) => n === 'gcloud' || n === 'colab_auth' || n === 'colab_reach'],
   ['ext', 'plug', (n) => n === 'browser_ext'],
-  ['api', 'server', (n) => n.startsWith('api_key:') || n.startsWith('api:') || n.startsWith('role_model:')],
+  // oai-step5: a provider that signs in has an "auth:{name}" row in place of its key row
+  ['api', 'server', (n) => U.providerCheck(n)],
   ['disk', 'hard-drive', (n) => n === 'disk'],
 ];
 const STATUS_ICON = { ok: 'circle-check', warn: 'triangle-alert', error: 'circle-alert', pending: 'loader-circle' };
@@ -238,7 +240,7 @@ const CONFIG_SETTING_LABELS = {
 // retired by power management (still sent by the back end, ignored by the
 // policy; "复制" keeps the whole configuration).
 const CONFIG_HIDDEN = new Set(['asr.battery_aware']);
-const configLabel = (key) => (CONFIG_KEYS.has(key) ? t(`system.config.label.${key}`) : CONFIG_SETTING_LABELS[key] ? t(CONFIG_SETTING_LABELS[key]) : '');
+const configLabel = (key) => (CONFIG_KEYS.has(key) ? t(`system.config.label.${key}`) : CONFIG_SETTING_LABELS[key] ? t(CONFIG_SETTING_LABELS[key]) : key.startsWith('general.daily_budgets.') ? t('settings.general.budget') : '');
 // 3.1.0: the sections of the configuration in the order they are shown
 // (the server's JSON is sorted by key); others follow.
 const CONFIG_ORDER = ['python', 'asr', 'asr_devices', 'general'];
@@ -266,8 +268,8 @@ function checkState(c) {
 // The browser extension's rows name browsers as one string the server
 // joined with ", " ("Chrome, Edge"; internal/api system_ext.go
 // browserNames): listed in the language's own way here (T26 J9: "Chrome、Edge").
-function checkText(info, text) {
-  if (info && info.params && typeof info.params.free_mb === 'number') info = { ...info, params: { ...info.params, free_mb: U.fmtMB(info.params.free_mb) } };
+export function checkText(info, text) {
+  if (info && info.params && typeof info.params.free_mb === 'number' && info.params.free_mb >= 0) info = { ...info, params: { ...info.params, free_mb: U.fmtMB(info.params.free_mb) } };
   if (info && info.params && typeof info.params.browsers === 'string' && info.params.browsers.includes(', ')) info = { ...info, params: { ...info.params, browsers: U.listJoin(info.params.browsers.split(', ')) } };
   return U.errorInfoText(info, text);
 }
@@ -494,7 +496,9 @@ export function mountSystem(root, ctx) {
 
   function checkRow(c) {
     const st = checkState(c);
-    const provider = c.name.startsWith('api_key:') || c.name.startsWith('api:') || c.name.startsWith('role_model:');
+    const provider = U.providerCheck(c.name);
+    // a sign-in row's way out is in the providers (its hint says so; oai-step5)
+    const providerHref = c.name.startsWith(U.CHECK_AUTH) ? '#/settings/providers' : '#/settings';
     const toComponents = desktopMode && st !== 'ok' && st !== 'pending' && !!c.hint_info && COMPONENT_HINTS.has(c.hint_info.code);
     const installLink = st !== 'ok' && st !== 'pending' && !!c.hint_info && INSTALL_HINTS.has(c.hint_info.code);
     const ownLink = st !== 'ok' && st !== 'pending' && !!c.hint_info && HINT_LINKS[c.hint_info.code];
@@ -515,7 +519,7 @@ export function mountSystem(root, ctx) {
               { class: `sys-hint is-${st}` },
               icon('info', { size: 13 }),
               h('span', null, checkText(c.hint_info, c.hint)),
-              provider && st !== 'ok' ? h('a', { class: 'sys-hint-link', href: '#/settings', dataset: { fkey: `sys:goset:${c.name}` } }, t('system.open_settings'), icon('chevron-right', { size: 13 })) : null,
+              provider && st !== 'ok' ? h('a', { class: 'sys-hint-link', href: providerHref, dataset: { fkey: `sys:goset:${c.name}` } }, t('system.open_settings'), icon('chevron-right', { size: 13 })) : null,
               installLink ? h('a', { class: 'sys-hint-link', href: '#/settings/components', dataset: { fkey: `sys:gocomp:${c.name}` } }, t('system.open_components'), icon('chevron-right', { size: 13 })) : null,
               ownLink ? h('a', { class: 'sys-hint-link', href: ownLink[0], dataset: { fkey: `sys:golink:${c.name}` } }, t(ownLink[1]), icon('chevron-right', { size: 13 })) : null,
               st !== 'pending' && restrictable(c) ? dataDir.button(c) : null,
@@ -797,22 +801,37 @@ export function mountSystem(root, ctx) {
   function usageCard(sys) {
     const u = sys.usage_today;
     const rate = U.cacheHitRate(u);
-    const budget = Number(sys.config && sys.config.general && sys.config.general.daily_budget) || 0;
+    const general = sys.config && sys.config.general;
+    const budgets = U.currencyBudgets(general);
+    const unpriced = u.cost_unpriced_requests || 0;
+    const { totals, unknownCosts } = U.sumLocalCosts([u], 'estimated_cost');
+    const requests = u.budget_requests ?? (u.prompt_tokens || u.completion_tokens ? 1 : 0);
+    const counts = U.unpricedCurrencies([u]);
+    const coverage = U.budgetCoverage(requests, unpriced, totals, unknownCosts);
+    // Older servers omitted both the count and the availability field on read failure.
+    const readable = sys.usage_today_available ?? (u.budget_requests != null || requests > 0 || u.estimated_cost != null || totals.size > 0 || unknownCosts.length > 0);
+    const unavailable = !readable || coverage === 'unavailable';
+    const costText = readable && fmtSystemTodayCost(u, ctx.resources());
+    const missing = t('provider.sub.usage.unavailable');
+    const hitCurrencies = Object.entries(budgets).filter(([currency, budget]) => budget > 0 && (totals.get(currency) || 0) >= budget).map(([currency]) => currency).join(', ');
     return panel('coins', t('system.usage.title'), [
-      h('div', { class: 'sys-usage-big' }, u.estimated_cost != null ? h('span', { class: 'sys-usage-money' }, U.fmtCost(u.estimated_cost)) : h('span', { class: 'sys-usage-money is-quiet' }, t('system.usage.no_price')), h('span', { class: 'sys-usage-k' }, t('system.usage.cost'))),
-      budget > 0 && u.estimated_cost != null
-        ? h(
+      h('div', { class: 'sys-usage-big' }, costText ? h('span', { class: 'sys-usage-money' }, costText) : h('span', { class: 'sys-usage-money is-quiet' }, t('system.usage.no_price')), h('span', { class: 'sys-usage-k' }, t('system.usage.cost'))),
+      ...Object.entries(budgets).filter(([, budget]) => budget > 0).map(([currency, budget]) => {
+          const coverage = U.currencyBudgetCoverage(currency, totals, unknownCosts, counts, requests);
+          const unavailable = !readable || coverage === 'unavailable';
+          const spent = totals.get(currency) || 0;
+          return h(
             'div',
             { class: 'sys-metric' },
-            h('div', { class: 'sys-metric-top' }, h('span', { class: 'sys-metric-k' }, t('system.usage.budget', { budget: U.fmtDecimal(budget, 2) })), h('span', { class: 'sys-metric-v' }, t('system.usage.used', { pct: U.fmtPercent(u.estimated_cost / budget, 0) }))),
-            meter(u.estimated_cost / budget, u.estimated_cost >= budget ? 'warn' : 'ok'),
-          )
-        : null,
+            h('div', { class: 'sys-metric-top' }, h('span', { class: 'sys-metric-k' }, t('system.usage.budget', { budget: U.fmtMoney(budget, currency) })), h('span', { class: 'sys-metric-v' }, unavailable ? t('system.usage.no_price') : [t('system.usage.used', { pct: U.fmtPercent(spent / budget, 0) }), coverage === 'partial' ? t('common.budget_partial') : ''].filter(Boolean).join(' · '))),
+            unavailable ? null : meter(spent / budget, spent >= budget ? 'warn' : 'ok'),
+          );
+        }),
       kvList([
-        [t('system.usage.input'), U.fmtTokens(u.prompt_tokens), 'is-num'],
-        [t('system.usage.cache_hit'), rate != null ? t('system.usage.cache_hit_value', { tokens: U.fmtTokens(u.cache_hit_tokens), pct: U.fmtPercent(rate) }) : U.fmtTokens(u.cache_hit_tokens), 'is-num'],
-        [t('system.usage.output'), U.fmtTokens(u.completion_tokens), 'is-num'],
-        [t('system.usage.budget_today'), sys.budget_hit ? h('span', { class: 'tone-warn' }, t('system.usage.budget_hit')) : budget > 0 ? t('system.usage.budget_ok') : t('system.usage.unlimited')],
+        [t('system.usage.input'), readable ? U.fmtTokens(u.prompt_tokens) : missing, 'is-num'],
+        [t('system.usage.cache_hit'), !readable ? missing : rate != null ? t('system.usage.cache_hit_value', { tokens: U.fmtTokens(u.cache_hit_tokens), pct: U.fmtPercent(rate) }) : U.fmtTokens(u.cache_hit_tokens), 'is-num'],
+        [t('system.usage.output'), readable ? U.fmtTokens(u.completion_tokens) : missing, 'is-num'],
+        [t('system.usage.budget_today'), !readable ? t('system.usage.no_price') : sys.budget_hit ? h('span', { class: 'tone-warn' }, hitCurrencies ? t('system.usage.budget_hit_currency', { currency: hitCurrencies }) : t('system.usage.budget_hit')) : Object.values(budgets).some((v) => v > 0) ? (unavailable ? t('system.usage.no_price') : t('system.usage.budget_ok')) : t('system.usage.unlimited')],
       ]),
     ]);
   }

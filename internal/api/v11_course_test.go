@@ -23,7 +23,7 @@ import (
 func TestCourseCodeAndPatch(t *testing.T) {
 	e := newEnv(t)
 	var c Course
-	e.callErr("POST", "/api/courses", CourseCreate{Name: "Crypto", Code: ptr("CSC 3631")}, http.StatusBadRequest)
+	e.callErr("POST", "/api/courses", CourseCreate{Name: "Crypto", Code: ptr("CSC 1003")}, http.StatusBadRequest)
 	e.call("POST", "/api/courses", CourseCreate{Name: " Cryptography ", Code: ptr(" CSC1003 ")}, http.StatusCreated, &c)
 	if c.Name != "Cryptography" || c.Code == nil || *c.Code != "CSC1003" || c.LastActivityAt == "" || c.CourseActions == nil {
 		t.Fatalf("created %+v", c)

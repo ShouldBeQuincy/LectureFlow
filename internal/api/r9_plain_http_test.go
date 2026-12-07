@@ -166,7 +166,7 @@ func TestAPIKeyRowPlainHTTPHint(t *testing.T) {
 	// the api: rows' connection test never leaves this computer here
 	var tested atomic.Int32
 	e := newEnv(t, func(s *Server) {
-		s.testConn = func(context.Context, model.Provider, string) llm.TestResult {
+		s.testConn = func(context.Context, model.Provider, string, llm.ProbeBudget) llm.TestResult {
 			tested.Add(1)
 			return llm.TestResult{OK: true, Latency: time.Millisecond}
 		}

@@ -59,16 +59,20 @@ func EstimateCost(cfg *config.Config, stage string, st model.JobStats) (cost flo
 	return (float64(miss)*p.Input + float64(st.CacheHitTokens)*p.CacheHit + float64(st.CompletionTokens)*p.Output) / 1e6, true
 }
 
-// Usage is the token usage (and estimated cost) of today. EstimatedCost is
-// nil without any price, and when every request of the day was unpriced
-// (D3: only tokens are shown).
+// Usage is today's tokens and estimated cost by currency. The legacy
+// EstimatedCost scalar is nil when currencies mix or no price is known.
 type Usage struct {
-	PromptTokens     int64
-	CacheHitTokens   int64
-	CompletionTokens int64
-	EstimatedCost    *float64
-	Requests         int64 // responses recorded today
-	Unpriced         int64 // of them without any price (settings.UnpricedRequests)
+	day                string
+	BudgetRequests     int64
+	unpricedByCurrency map[string]int64
+	PromptTokens       int64
+	CacheHitTokens     int64
+	CompletionTokens   int64
+	EstimatedCost      *float64
+	CostByCurrency     map[string]float64
+	UnknownCosts       []float64
+	Requests           int64 // responses recorded today
+	Unpriced           int64 // of them without any price (settings.UnpricedRequests)
 }
 
 // APIStat is one provider's row in GET /api/system (SPEC §17.1) and the
@@ -157,7 +161,7 @@ func (a prio) less(b prio) bool {
 // token together; waiting requests are served in priority order (prio), so
 // the oldest lecture's requests go first, and a lecture's summary / repair /
 // title go before other lectures' translation (perf-llm). The daily budget
-// (SPEC §17.7) is checked before queueing. Acquire never touches the
+// (SPEC §17.7) is checked before queueing and again at grant time. Acquire never touches the
 // database except for the budget check, which is cached.
 //
 // Adaptive concurrency (perf-llm): the llm client reports throttling (HTTP
@@ -189,18 +193,29 @@ type Pool struct {
 	pmu       sync.RWMutex
 	providers map[string]*providerPool
 
-	mu       sync.Mutex
-	prios    map[string]prio // job id → priority, registered by the scheduler at job start
-	spent    float64
-	unpriced int64 // today's unpriced requests, cached with spent
-	spentDay string
-	spentAt  time.Time
-	spentOK  bool
-	blocked  map[string]int // job id → Acquire calls waiting on the budget
-	offpeak  map[string]*offpeakHold
+	mu           sync.Mutex
+	prios        map[string]prio // job id → priority, registered by the scheduler at job start
+	spentUsage   Usage
+	spentVersion uint64 // writes and settings edits invalidate reads already in flight
+	spentDay     string
+	spentAt      time.Time
+	spentOK      bool
+	blocked      map[string]int // job id → Acquire calls waiting on the budget
+	offpeak      map[string]*offpeakHold
 	// changed is closed (and replaced) on every settings change, waking the
 	// requests held for the off-peak period to check again.
 	changed chan struct{}
+	// provBlocked: job id → Acquire calls waiting for a provider's trial
+	// (provider_hold.go), guarded by mu.
+	provBlocked map[string]*provBlock
+
+	// oai-step4 (provider_hold.go): the providers that wait (plan_limit,
+	// provider_auth) or are not verified yet, by id; onWait is told when a
+	// hold begins or ends (the scheduler: a scan and an event). Guarded by
+	// hmu, which is taken before mu, never after.
+	hmu    sync.Mutex
+	waits  map[string]*provWait
+	onWait func()
 }
 
 // offpeakHold: Acquire calls of one job waiting for the off-peak period.
@@ -214,6 +229,8 @@ type waiter struct {
 	ch      chan struct{}
 	granted bool
 	err     error // set (with ch closed) when the provider was deleted while waiting
+
+	rateBucket uint64 // nonzero for a provisional rate token
 }
 
 type providerPool struct {
@@ -230,6 +247,10 @@ type providerPool struct {
 	last     time.Time
 	timer    *time.Timer // re-dispatch when the next token is due
 	removed  bool        // the provider was deleted (settings mode)
+
+	// Provisional grants hold capacity until their final admission check.
+	rateBucket uint64
+	reserved   int
 
 	// adaptive concurrency (perf-llm): limit is the effective number of
 	// slots, 1..max; cutAt the last time it was lowered; okRun the answers
@@ -265,16 +286,17 @@ func (pp *providerPool) setLimitsLocked(max, rpm int) {
 	}
 	now := time.Now()
 	if pp.rate > 0 { // settle the tokens earned at the old rate
-		pp.tokens = min(pp.tokens+now.Sub(pp.last).Seconds()*pp.rate, pp.burst)
+		pp.refillLocked(now)
 	}
 	pp.rpm = rpm
 	if rpm <= 0 {
-		pp.rate, pp.burst, pp.tokens = 0, 0, 0
+		pp.rate, pp.burst, pp.tokens, pp.reserved = 0, 0, 0, 0
 	} else {
 		first := pp.rate == 0
 		pp.rate = float64(rpm) / 60
 		pp.burst = max1(pp.rate)
 		if first {
+			pp.rateBucket++
 			pp.tokens = pp.burst
 		}
 		pp.tokens = min(pp.tokens, pp.burst)
@@ -307,7 +329,8 @@ func newPool(st db.Store, o PoolOptions) *Pool {
 		o.OffpeakPoll = time.Minute
 	}
 	return &Pool{st: st, o: o, providers: map[string]*providerPool{}, prios: map[string]prio{}, blocked: map[string]int{},
-		offpeak: map[string]*offpeakHold{}, changed: make(chan struct{})}
+		offpeak: map[string]*offpeakHold{}, changed: make(chan struct{}),
+		provBlocked: map[string]*provBlock{}, waits: map[string]*provWait{}}
 }
 
 // NewPool builds a legacy pool from cfg.LLM.Providers (provider id = the
@@ -340,6 +363,7 @@ func NewPoolWithSettings(st db.Store, set *settings.Service, o PoolOptions) *Poo
 // or the holidays may have changed).
 func (p *Pool) syncProviders() {
 	defer p.notifyChanged()
+	defer p.invalidateUsage()
 	provs := p.set.Providers()
 	keep := make(map[string]bool, len(provs))
 	p.pmu.Lock()
@@ -361,6 +385,7 @@ func (p *Pool) syncProviders() {
 			continue
 		}
 		delete(p.providers, id)
+		p.dropWait(id)
 		pp.mu.Lock()
 		pp.removed = true
 		for _, w := range pp.waiters {
@@ -411,44 +436,96 @@ func (p *Pool) priorityOf(ctx context.Context) prio {
 	return prio{class: classOf(j.Stage), scopeCreated: j.CreatedAt, scopeID: j.ScopeID, jobCreated: j.CreatedAt, jobID: j.ID}
 }
 
-// Acquire implements APIPool: it waits for the daily budget and, for a
-// job's request to an offpeak_only provider, for the off-peak period (v2
-// P12.6), then for a concurrency slot plus a rate token (in priority order)
-// of the provider (by id). release frees the slot (idempotent). An unknown
-// or deleted provider is a permanent error.
+// Acquire implements APIPool: it waits for the daily budget (not for a
+// provider outside it: caps.DailyBudget false) and, for a job's request to
+// an offpeak_only provider, for the off-peak period (v2 P12.6); a job's
+// request to a provider that waits (provider_hold.go) gets the hold back as
+// its error, or waits for the provider's trial request; then it waits for a
+// concurrency slot plus a rate token (in priority order) of the provider
+// (by id). release frees the slot (idempotent). An unknown or deleted
+// provider is a permanent error.
 func (p *Pool) Acquire(ctx context.Context, provider string) (func(), error) {
+	return p.AcquireModel(ctx, provider, "")
+}
+
+func (p *Pool) AcquireModel(ctx context.Context, provider, modelName string) (func(), error) {
 	pp := p.provider(provider)
 	if pp == nil {
 		return nil, Permanent(model.Errorf(CodeProviderDeleted, map[string]any{"provider": provider}, fmt.Errorf("LLM 提供商 %q 不存在或已删除", provider)))
 	}
+	var trial *trialGrant
 	for {
-		if err := p.waitBudget(ctx); err != nil {
+		caps, known := p.capsOf(provider)
+		budget := budgetCaps(caps, known)
+		if budget {
+			if err := p.waitBudget(ctx, provider, modelName); err != nil {
+				return nil, err
+			}
+		} else if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		waited, err := p.waitOffpeak(ctx, provider)
 		if err != nil {
 			return nil, err
 		}
-		if !waited {
+		if waited {
+			continue
+		}
+		if trial, err = p.admitProvider(ctx, provider, waitCapableCaps(caps, known)); err != nil {
+			return nil, err
+		}
+		w := &waiter{p: p.priorityOf(ctx), ch: make(chan struct{})}
+		if err := pp.acquire(ctx, w); err != nil {
+			if trial != nil {
+				trial.done()
+			}
+			return nil, err
+		}
+		// The grant and the cancellation can be ready at the same moment
+		// (select picks either): a cancelled request never leaves with a slot.
+		err = ctx.Err()
+		again := false
+		if err == nil {
+			// The provider may have begun to wait while the request waited
+			// for its slot (provider_hold.go): it is not sent then.
+			again, err = p.stillAdmitted(ctx, provider, trial)
+		}
+		if err == nil && !again {
+			// A committed charge or a tariff edit can change this model's
+			// budget while it waits for a trial, rate token or slot.
+			again = p.BudgetExceededForModel(ctx, provider, modelName)
+			err = ctx.Err()
+		}
+		send := !again && err == nil
+		if !send || w.rateBucket != 0 {
+			pp.mu.Lock()
+			pp.resolveGrantLocked(w, send)
+			pp.mu.Unlock()
+		}
+		if send {
 			break
 		}
-		// Hours may have passed: check the budget again.
-	}
-	if err := pp.acquire(ctx, p.priorityOf(ctx)); err != nil {
-		return nil, err
-	}
-	// The grant and the cancellation can be ready at the same moment (select
-	// picks either): a cancelled request never leaves with a slot.
-	if err := ctx.Err(); err != nil {
-		pp.release()
-		return nil, err
+		if trial != nil {
+			trial.done()
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	var once sync.Once
-	return func() { once.Do(pp.release) }, nil
+	if trial == nil {
+		return func() { once.Do(pp.release) }, nil
+	}
+	trial.sent()
+	return func() {
+		once.Do(func() {
+			pp.release()
+			trial.done()
+		})
+	}, nil
 }
 
-func (pp *providerPool) acquire(ctx context.Context, pr prio) error {
-	w := &waiter{p: pr, ch: make(chan struct{})}
+func (pp *providerPool) acquire(ctx context.Context, w *waiter) error {
 	pp.mu.Lock()
 	if pp.removed {
 		pp.mu.Unlock()
@@ -466,13 +543,33 @@ func (pp *providerPool) acquire(ctx context.Context, pr prio) error {
 		pp.mu.Lock()
 		defer pp.mu.Unlock()
 		if w.granted {
-			pp.inflight--
-			pp.dispatchLocked()
+			pp.resolveGrantLocked(w, false)
 		} else {
 			pp.removeLocked(w)
 		}
 		return ctx.Err()
 	}
+}
+
+func (pp *providerPool) refillLocked(now time.Time) {
+	pp.tokens = min(pp.burst, pp.tokens+now.Sub(pp.last).Seconds()*pp.rate)
+	pp.last = now
+}
+
+// Charge a token only when handing the slot to a caller. Reservations from
+// before a rate limit was disabled do not belong to the new bucket.
+func (pp *providerPool) resolveGrantLocked(w *waiter, send bool) {
+	if w.rateBucket != 0 && w.rateBucket == pp.rateBucket && pp.rate > 0 {
+		pp.refillLocked(time.Now())
+		pp.reserved--
+		if send {
+			pp.tokens--
+		}
+	}
+	if !send {
+		pp.inflight--
+	}
+	pp.dispatchLocked()
 }
 
 func (pp *providerPool) release() {
@@ -497,15 +594,14 @@ func (pp *providerPool) removeLocked(w *waiter) {
 func (pp *providerPool) dispatchLocked() {
 	for len(pp.waiters) > 0 && pp.inflight < pp.limit {
 		if pp.rate > 0 {
-			now := time.Now()
-			pp.tokens += now.Sub(pp.last).Seconds() * pp.rate
-			if pp.tokens > pp.burst {
-				pp.tokens = pp.burst
+			needed := float64(pp.reserved + 1)
+			if needed > pp.burst {
+				return // a provisional grant must finish before another can fit
 			}
-			pp.last = now
-			if pp.tokens < 1 {
+			pp.refillLocked(time.Now())
+			if pp.tokens < needed {
 				if pp.timer == nil {
-					wait := time.Duration((1 - pp.tokens) / pp.rate * float64(time.Second))
+					wait := time.Duration((needed - pp.tokens) / pp.rate * float64(time.Second))
 					pp.timer = time.AfterFunc(wait, func() {
 						pp.mu.Lock()
 						pp.timer = nil
@@ -515,11 +611,14 @@ func (pp *providerPool) dispatchLocked() {
 				}
 				return
 			}
-			pp.tokens--
 		}
 		best := pp.pickLocked()
 		w := pp.waiters[best]
 		pp.waiters = append(pp.waiters[:best], pp.waiters[best+1:]...)
+		if pp.rate > 0 {
+			w.rateBucket = pp.rateBucket
+			pp.reserved++
+		}
 		w.granted = true
 		pp.inflight++
 		close(w.ch)
@@ -697,25 +796,55 @@ func nextMidnight(now time.Time) time.Time {
 // itself succeeded). It returns the cost (priced false: no price applies,
 // only tokens are counted).
 func (p *Pool) RecordRequest(ctx context.Context, providerID, modelName string, start time.Time, promptTokens, cacheHitTokens, completionTokens int64) (cost float64, priced bool) {
-	cost, priced = p.requestCost(providerID, modelName, start, promptTokens, cacheHitTokens, completionTokens)
+	e := p.RecordRequestCost(ctx, providerID, modelName, start, promptTokens, cacheHitTokens, completionTokens)
+	return e.Amount, e.Priced
+}
+
+// RecordRequestCost returns the estimate used by the write for this response.
+func (p *Pool) RecordRequestCost(ctx context.Context, providerID, modelName string, start time.Time, promptTokens, cacheHitTokens, completionTokens int64) (estimate model.RequestEstimate) {
+	return p.RecordMeteredRequest(ctx, providerID, modelName, start, promptTokens, cacheHitTokens, completionTokens, true)
+}
+
+// RecordMeteredRequest counts the response even when its usage is insufficient for pricing.
+func (p *Pool) RecordMeteredRequest(ctx context.Context, providerID, modelName string, start time.Time, promptTokens, cacheHitTokens, completionTokens int64, usageComplete bool) (estimate model.RequestEstimate) {
 	if p.st == nil {
-		return cost, priced
+		if !usageComplete {
+			return estimate
+		}
+		return p.estimate(providerID, modelName, start, promptTokens, cacheHitTokens, completionTokens)
 	}
-	day := dayKey(p.o.Now())
-	u := model.UsageDaily{ProviderID: providerID, Day: day, Requests: 1,
-		PromptTokens: promptTokens, CacheHitTokens: cacheHitTokens, CompletionTokens: completionTokens, EstimatedCost: cost}
-	if err := p.st.AddUsageDaily(ctx, u); err != nil {
+	u := model.UsageDaily{ProviderID: providerID, Requests: 1,
+		PromptTokens: promptTokens, CacheHitTokens: cacheHitTokens, CompletionTokens: completionTokens}
+	var err error
+	if p.set != nil {
+		estimate, err = p.set.RecordRequest(ctx, p.st, u, modelName, start, p.o.Now, usageComplete)
+	} else {
+		if usageComplete {
+			estimate = p.estimate(providerID, modelName, start, promptTokens, cacheHitTokens, completionTokens)
+		}
+		err = p.st.Tx(ctx, func(tx db.Store) error {
+			u.Day, u.EstimatedCost = dayKey(p.o.Now()), estimate.Amount
+			if err := tx.AddUsageDaily(ctx, u); err != nil {
+				return err
+			}
+			if !estimate.Priced {
+				return settings.AddUnpricedRequest(ctx, tx, providerID, u.Day)
+			}
+			return nil
+		})
+	}
+	if err != nil {
 		slog.Warn("usage_daily", "provider", providerID, "err", err)
 	}
-	if !priced {
-		if err := settings.AddUnpricedRequest(ctx, p.st, providerID, day); err != nil {
-			slog.Warn("usage_unpriced", "provider", providerID, "err", err)
-		}
-	}
+	p.invalidateUsage()
+	return estimate
+}
+
+func (p *Pool) invalidateUsage() {
 	p.mu.Lock()
 	p.spentOK = false
+	p.spentVersion++
 	p.mu.Unlock()
-	return cost, priced
 }
 
 // RecordUsage implements llm.UsageRecorder: RecordRequest without a model
@@ -724,17 +853,18 @@ func (p *Pool) RecordUsage(ctx context.Context, providerID string, promptTokens,
 	p.RecordRequest(ctx, providerID, "", p.o.Now(), promptTokens, cacheHitTokens, completionTokens)
 }
 
-// requestCost prices one request (see RecordRequest).
-func (p *Pool) requestCost(providerID, modelName string, start time.Time, promptTokens, cacheHitTokens, completionTokens int64) (float64, bool) {
+// estimate prices one request (see RecordRequest).
+func (p *Pool) estimate(providerID, modelName string, start time.Time, promptTokens, cacheHitTokens, completionTokens int64) (e model.RequestEstimate) {
 	if p.set != nil {
-		cost, _, ok := p.set.RequestCost(providerID, modelName, start, promptTokens, cacheHitTokens, completionTokens)
-		return cost, ok
+		e.Amount, e.Currency, e.Priced = p.set.RequestCost(providerID, modelName, start, promptTokens, cacheHitTokens, completionTokens)
+		return e
 	}
 	pr, ok := p.providerPrice(providerID)
-	if !ok {
-		return 0, false
+	if ok {
+		e.Amount, e.Priced = pr.EstimateCost(promptTokens, cacheHitTokens, completionTokens)
+		e.Currency = "CNY"
 	}
-	return pr.EstimateCost(promptTokens, cacheHitTokens, completionTokens)
+	return e
 }
 
 // providerPrice returns the price of a provider: its own prices (settings
@@ -761,7 +891,8 @@ func (p *Pool) providerPrice(providerID string) (model.Provider, bool) {
 // when the provider has no prices. The llm client prices its requests with
 // RecordRequest instead; this is the scheduler's fallback.
 func (p *Pool) ProviderCost(providerID string, promptTokens, cacheHitTokens, completionTokens int64) (float64, bool) {
-	return p.requestCost(providerID, "", p.o.Now(), promptTokens, cacheHitTokens, completionTokens)
+	e := p.estimate(providerID, "", p.o.Now(), promptTokens, cacheHitTokens, completionTokens)
+	return e.Amount, e.Priced
 }
 
 // anyPrices reports whether some price is configured at all (otherwise
@@ -789,23 +920,63 @@ func (p *Pool) dailyBudget() float64 {
 	return 0
 }
 
+func (p *Pool) currencyOf(provider string) string {
+	if p.set != nil {
+		if pr, ok := p.set.Provider(provider); ok {
+			if c := settings.ProviderCurrency(pr); c != nil {
+				return *c
+			}
+			if settings.HasAnyPrice(pr) {
+				return "CNY"
+			} // old provider prices
+			if p.st != nil {
+				if c, ok, err := p.st.GetKV(context.Background(), "provider_currency:"+provider); err == nil && ok {
+					return settings.NormalizeCurrency(c)
+				}
+			}
+			return ""
+		}
+		if p.st != nil {
+			if c, ok, err := p.st.GetKV(context.Background(), "provider_currency:"+provider); err == nil && ok {
+				return settings.NormalizeCurrency(c)
+			}
+		}
+		return ""
+	}
+	return "CNY" // legacy config prices had no currency field
+}
+
+func (p *Pool) budgets() map[string]float64 {
+	if p.set != nil {
+		g := p.set.General()
+		if g.DailyBudgets != nil {
+			return g.DailyBudgets
+		}
+		return map[string]float64{"CNY": g.DailyBudget}
+	}
+	return map[string]float64{"CNY": p.dailyBudget()}
+}
+
 // UsageToday returns today's usage_daily summed over providers (local
-// date). EstimatedCost is the sum of the per-request estimates recorded
-// with the usage (v2 P12.5), nil when no price is configured at all or when
-// every request of the day was unpriced (D3: tokens only). Unpriced counts
-// the requests without a price (settings.UnpricedRequests).
+// date). CostByCurrency keeps per-request estimates by currency; the old
+// scalar EstimatedCost is nil when currencies mix, no price is configured,
+// or every request of the day was unpriced (D3: tokens only). Unpriced counts
+// the requests without a price (settings.UnpricedRequests). The requests
+// of a provider outside the daily budget (caps.DailyBudget false: a
+// subscription) are in Requests and the tokens, never in Unpriced, and do
+// not decide whether EstimatedCost is known (oai-step4).
 func (p *Pool) UsageToday(ctx context.Context) (Usage, error) {
 	var u Usage
 	if p.st == nil {
 		return u, nil
 	}
-	day := dayKey(p.o.Now())
-	rows, err := p.st.ListUsageDaily(ctx, day)
+	day, rows, costs, err := p.dailyUsage(ctx)
+	u.day = day
+	u.unpricedByCurrency = map[string]int64{}
 	if err != nil {
 		return u, err
 	}
-	cost := 0.0
-	seen := map[string]bool{}
+	u.CostByCurrency = map[string]float64{}
 	for _, r := range rows {
 		if r.Day != day {
 			continue
@@ -814,53 +985,158 @@ func (p *Pool) UsageToday(ctx context.Context) (Usage, error) {
 		u.PromptTokens += r.PromptTokens
 		u.CacheHitTokens += r.CacheHitTokens
 		u.CompletionTokens += r.CompletionTokens
-		cost += r.EstimatedCost
-		if !seen[r.ProviderID] {
-			seen[r.ProviderID] = true
-			n, err := settings.UnpricedRequests(ctx, p.st, r.ProviderID, day)
-			if err != nil {
-				return u, err
-			}
-			u.Unpriced += n
+		d, eligible := costs[r.ProviderID]
+		// A settings-backed recorder can expose a subscription wire for a stored provider.
+		if !eligible || d.Subscription || !p.countsTowardBudget(r.ProviderID) {
+			continue
+		}
+		u.BudgetRequests += r.Requests
+		for currency, count := range d.UnpricedByCurrency {
+			u.unpricedByCurrency[currency] += count
+		}
+		u.Unpriced += d.Unpriced
+		u.UnknownCosts = append(u.UnknownCosts, d.Unknown...)
+		for c, amount := range d.ByCurrency {
+			u.CostByCurrency[c] += amount
 		}
 	}
-	u.Unpriced = min(u.Unpriced, u.Requests)
-	if p.anyPrices() && (u.Requests == 0 || u.Unpriced < u.Requests) {
+	u.Unpriced = min(u.Unpriced, u.BudgetRequests)
+	hasPrices := p.anyPrices()
+	// The old undenominated budget disabled partial estimates when its last price was removed.
+	legacyDisabled := !hasPrices && u.Unpriced > 0 && p.set != nil && !p.set.General().DailyBudgetsConfirmed && p.dailyBudget() > 0
+	if !legacyDisabled && len(u.UnknownCosts) == 0 && ((u.BudgetRequests == 0 && hasPrices) || len(u.CostByCurrency) == 1) {
+		cost := 0.0
+		for _, amount := range u.CostByCurrency {
+			cost = amount
+		}
 		u.EstimatedCost = &cost
 	}
 	return u, nil
 }
 
+func (p *Pool) dailyUsage(ctx context.Context) (day string, rows []model.UsageDaily, costs map[string]settings.DayCost, err error) {
+	if p.set != nil {
+		return settings.ReadDailyUsage(ctx, p.st, p.o.Now, false, nil)
+	}
+	err = p.st.Tx(ctx, func(tx db.Store) error {
+		day = dayKey(p.o.Now())
+		rows, err = tx.ListUsageDaily(ctx, day)
+		if err != nil {
+			return err
+		}
+		costs = make(map[string]settings.DayCost)
+		for _, r := range rows {
+			if r.Day != day {
+				continue
+			}
+			n, err := settings.UnpricedRequests(ctx, tx, r.ProviderID, day)
+			if err != nil {
+				return err
+			}
+			d := settings.DayCost{Unpriced: n}
+			_, priced := p.providerPrice(r.ProviderID)
+			if r.EstimatedCost > 0 || (r.Requests > n && priced) {
+				d.ByCurrency = map[string]float64{"CNY": r.EstimatedCost}
+			} else if !priced {
+				d.Unpriced = r.Requests
+			}
+			if d.Unpriced > 0 {
+				d.UnpricedByCurrency = map[string]int64{"CNY": d.Unpriced}
+			}
+			costs[r.ProviderID] = d
+		}
+		return nil
+	})
+	return
+}
+
 // budgetEnabled: SPEC §17.7 only applies with a price configuration and a
 // positive daily budget.
 func (p *Pool) budgetEnabled() bool {
-	return p.st != nil && p.dailyBudget() > 0 && p.anyPrices()
+	if p.st == nil || ((p.set == nil || !p.set.General().DailyBudgetsConfirmed) && !p.anyPrices()) {
+		return false
+	}
+	for _, v := range p.budgets() {
+		if v > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// BudgetExceededFor compares a provider only with its own currency limit.
+func (p *Pool) BudgetExceededFor(ctx context.Context, provider string) bool {
+	return p.BudgetExceededForModel(ctx, provider, "")
+}
+
+func (p *Pool) BudgetCurrencyFor(provider, modelName string) string {
+	if p.set != nil {
+		if _, c, ok := p.set.RequestCost(provider, modelName, p.o.Now(), 0, 0, 0); ok {
+			return c
+		}
+	}
+	currency := p.currencyOf(provider)
+	if currency == "" && p.set != nil {
+		g := p.set.General()
+		if !g.DailyBudgetsConfirmed && len(g.DailyBudgets) == 1 {
+			for c := range g.DailyBudgets {
+				currency = c
+			}
+		}
+	}
+	return currency
+}
+
+func (p *Pool) BudgetExceededForModel(ctx context.Context, provider, modelName string) bool {
+	if !p.countsTowardBudget(provider) || !p.budgetEnabled() {
+		return false
+	}
+	currency := p.BudgetCurrencyFor(provider, modelName)
+	amount := p.budgets()[currency]
+	if amount <= 0 {
+		return false
+	}
+	u, err := p.cachedUsage(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("budget check failed", "err", err)
+		}
+		return false
+	}
+	return u.CostByCurrency[currency] >= amount
 }
 
 // spentToday returns today's estimated cost and number of unpriced
 // requests, cached for BudgetCacheTTL.
 func (p *Pool) spentToday(ctx context.Context) (float64, int64, error) {
+	u, err := p.cachedUsage(ctx)
+	if u.EstimatedCost != nil {
+		return *u.EstimatedCost, u.Unpriced, err
+	}
+	return 0, u.Unpriced, err
+}
+
+func (p *Pool) cachedUsage(ctx context.Context) (Usage, error) {
 	now := p.o.Now()
 	day := dayKey(now)
 	p.mu.Lock()
 	if p.spentOK && p.spentDay == day && p.o.BudgetCacheTTL > 0 && now.Sub(p.spentAt) < p.o.BudgetCacheTTL {
-		v, n := p.spent, p.unpriced
+		u := p.spentUsage
 		p.mu.Unlock()
-		return v, n, nil
+		return u, nil
 	}
+	version := p.spentVersion
 	p.mu.Unlock()
 	u, err := p.UsageToday(ctx)
 	if err != nil {
-		return 0, 0, err
-	}
-	v := 0.0
-	if u.EstimatedCost != nil {
-		v = *u.EstimatedCost
+		return Usage{}, err
 	}
 	p.mu.Lock()
-	p.spent, p.unpriced, p.spentDay, p.spentAt, p.spentOK = v, u.Unpriced, day, now, true
+	if version == p.spentVersion {
+		p.spentUsage, p.spentDay, p.spentAt, p.spentOK = u, u.day, now, true
+	}
 	p.mu.Unlock()
-	return v, u.Unpriced, nil
+	return u, nil
 }
 
 // BudgetUnpriced returns today's number of unpriced requests while the
@@ -872,10 +1148,17 @@ func (p *Pool) BudgetUnpriced(ctx context.Context) int64 {
 	if !p.budgetEnabled() {
 		return 0
 	}
-	_, n, err := p.spentToday(ctx)
+	u, err := p.cachedUsage(ctx)
 	if err != nil {
 		slog.Warn("budget check failed", "err", err)
 		return 0
+	}
+	var n int64
+	budgets := p.budgets()
+	for currency, unpriced := range u.unpricedByCurrency {
+		if currency == "" || budgets[currency] > 0 {
+			n += unpriced
+		}
 	}
 	return n
 }
@@ -884,8 +1167,35 @@ func (p *Pool) BudgetUnpriced(ctx context.Context) int64 {
 // budget. A database error is logged and treated as not exceeded (an error
 // caused by a cancelled ctx is not logged: nobody waits for the answer).
 func (p *Pool) BudgetExceeded(ctx context.Context) bool {
+	if p.set != nil {
+		u, err := p.cachedUsage(ctx)
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Warn("budget check failed", "err", err)
+			}
+			return false
+		}
+		return p.UsageBudgetHit(u)
+	}
 	exceeded, _ := p.budgetState(ctx)
 	return exceeded
+}
+
+// UsageBudgetHit evaluates a successfully read ledger. An unconfirmed legacy
+// limit still disables partial-day estimates when its last price is removed.
+func (p *Pool) UsageBudgetHit(u Usage) bool {
+	if p.set == nil && !p.budgetEnabled() {
+		return false
+	}
+	if p.set != nil && u.Unpriced > 0 && !p.set.General().DailyBudgetsConfirmed && !p.anyPrices() {
+		return false
+	}
+	for c, limit := range p.budgets() {
+		if limit > 0 && u.CostByCurrency[c] >= limit {
+			return true
+		}
+	}
+	return false
 }
 
 // budgetState is BudgetExceeded for waitBudget: it returns ctx's error when
@@ -921,7 +1231,54 @@ func (p *Pool) BudgetBlocked(jobID string) bool {
 // waitBudget blocks while the daily budget is exhausted, until the next
 // local midnight (re-checked every BudgetPoll) or ctx is cancelled.
 // Requests already in flight are never interrupted.
-func (p *Pool) waitBudget(ctx context.Context) error {
+func (p *Pool) waitBudget(ctx context.Context, provider, modelName string) error {
+	if p.set != nil {
+		if !p.BudgetExceededForModel(ctx, provider, modelName) {
+			return ctx.Err()
+		}
+		j, ok := JobFrom(ctx)
+		if ok {
+			p.mu.Lock()
+			p.blocked[j.ID]++
+			p.mu.Unlock()
+			defer func() {
+				p.mu.Lock()
+				if p.blocked[j.ID]--; p.blocked[j.ID] <= 0 {
+					delete(p.blocked, j.ID)
+				}
+				p.mu.Unlock()
+			}()
+		}
+		currency := p.BudgetCurrencyFor(provider, modelName)
+		slog.Info("daily LLM budget reached; holding API requests until tomorrow", "currency", currency, "budget", p.budgets()[currency])
+		for {
+			p.mu.Lock()
+			changed := p.changed
+			p.mu.Unlock()
+			if p.provider(provider) == nil {
+				return Permanent(model.Errorf(CodeProviderDeleted, map[string]any{"provider": provider}, fmt.Errorf("LLM 提供商 %q 不存在或已删除", provider)))
+			}
+			if !p.BudgetExceededForModel(ctx, provider, modelName) {
+				return ctx.Err()
+			}
+			wait := nextMidnight(p.o.Now()).Sub(p.o.Now())
+			if wait <= 0 || (p.o.BudgetPoll > 0 && wait > p.o.BudgetPoll) {
+				wait = p.o.BudgetPoll
+			}
+			if wait <= 0 {
+				wait = 30 * time.Second
+			}
+			t := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return ctx.Err()
+			case <-changed:
+				t.Stop()
+			case <-t.C:
+			}
+		}
+	}
 	if !p.budgetEnabled() {
 		return ctx.Err()
 	}

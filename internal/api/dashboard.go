@@ -4,7 +4,6 @@
 package api
 
 import (
-	"log/slog"
 	"net/http"
 	"sort"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"lectureflow/internal/calendar"
 	"lectureflow/internal/db"
 	"lectureflow/internal/model"
+	"lectureflow/internal/resources"
 	"lectureflow/internal/settings"
 	"lectureflow/internal/state"
 )
@@ -232,7 +232,7 @@ func (s *Server) getDashboard(w http.ResponseWriter, r *http.Request) {
 	sort.SliceStable(d.Failures, func(i, j int) bool {
 		return *d.Failures[i].FinishedAt > *d.Failures[j].FinishedAt
 	})
-	usage, err := s.usageToday(r, now)
+	usage, err := s.usageToday(r)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -250,27 +250,30 @@ func (s *Server) getDashboard(w http.ResponseWriter, r *http.Request) {
 // unpriced ones. Every configured provider is listed (zero when unused);
 // rows of a deleted provider are kept — that money was spent — with its id
 // as the name and no cost.
-func (s *Server) usageToday(r *http.Request, now time.Time) ([]ProviderUsage, error) {
+func (s *Server) usageToday(r *http.Request) ([]ProviderUsage, error) {
 	out := []ProviderUsage{}
 	if s.set == nil {
 		return out, nil
 	}
-	day := now.In(time.Local).Format("2006-01-02")
-	rows, err := s.st.ListUsageDaily(r.Context(), day)
+	day, rows, costs, err := settings.ReadDailyUsage(r.Context(), s.st, s.now, false, nil)
 	if err != nil {
 		return nil, err
 	}
 	byProv := map[string]model.UsageDaily{}
+	equiv := map[string]*resources.EquivTotal{} // oai-step5: the subscription columns
 	for _, u := range rows {
 		if u.Day != day {
 			continue
 		}
+		if equiv[u.ProviderID] == nil {
+			equiv[u.ProviderID] = &resources.EquivTotal{}
+		}
+		equiv[u.ProviderID].Add(u)
 		t := byProv[u.ProviderID]
 		t.Requests += u.Requests
 		t.PromptTokens += u.PromptTokens
 		t.CacheHitTokens += u.CacheHitTokens
 		t.CompletionTokens += u.CompletionTokens
-		t.EstimatedCost += u.EstimatedCost
 		byProv[u.ProviderID] = t
 	}
 	row := func(id, name string, u model.UsageDaily, p *model.Provider) ProviderUsage {
@@ -280,17 +283,20 @@ func (s *Server) usageToday(r *http.Request, now time.Time) ([]ProviderUsage, er
 			rate := float64(u.CacheHitTokens) / float64(u.PromptTokens)
 			pu.CacheHitRate = &rate
 		}
-		unpriced := int64(0)
-		if u.Requests > 0 {
-			n, err := settings.UnpricedRequests(r.Context(), s.st, id, day)
-			if err != nil {
-				slog.Warn("usage today: unpriced requests", "provider", id, "err", err)
+		d := costs[id]
+		pu.Cost, pu.Currency = d.Scalar()
+		pu.CostByCurrency, pu.UnknownCosts = d.ByCurrency, d.Unknown
+		pu.CostUnpricedRequests, pu.CurrencyAssumed = d.Unpriced, d.CurrencyAssumed
+		pu.UnpricedByCurrency = d.UnpricedByCurrency
+		if d.Subscription || (p != nil && p.Caps().EquivCost) {
+			var eq resources.EquivTotal
+			if e := equiv[id]; e != nil {
+				eq = *e
 			}
-			unpriced = n
-		}
-		pu.Cost, pu.CostUnpricedRequests = settings.DisplayCost(p, u.Requests, unpriced, u.EstimatedCost)
-		if pu.Cost != nil {
-			pu.Currency = settings.ProviderCurrency(*p)
+			pu.EquivCostToday, pu.EquivCurrency, pu.EquivPartial, pu.UsageMissingRequests = eq.Fields()
+			if p != nil {
+				pu.PlanUsage = resources.PlanUsageFrom(*p, s.usageGet())
+			}
 		}
 		return pu
 	}

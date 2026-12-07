@@ -96,7 +96,7 @@ func setBehaviour(t *testing.T, f *fakeRemote, v map[string]any) {
 
 func mlxParams() map[string]any {
 	return map[string]any{"model": "large-v3-turbo", "precision": "fp16", "device": "mlx:gpu", "language": "en",
-		"initial_prompt": "LectureFlow, CSC3631", "word_timestamps": true,
+		"initial_prompt": "LectureFlow, CSC1003", "word_timestamps": true,
 		"checkpoint": map[string]any{"job_id": "01JOBTEST0000000000000000A", "input_hash": strings.Repeat("ab", 32),
 			"device_id": "ssh:test-mac", "model": "large-v3-turbo", "precision": "fp16", "chunk_s": 600}}
 }

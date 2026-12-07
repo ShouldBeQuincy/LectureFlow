@@ -6,13 +6,13 @@
     {"stage": "asr", "status": "done", "progress": 1, "attempt": 0, "error": null, "allowed_actions": ["rerun"], "started_at": "2026-10-16T20:00:31Z", "finished_at": "2026-10-16T20:06:10Z", "duration_ms": 339000, "stats": {"prompt_tokens": 0, "cache_hit_tokens": 0, "completion_tokens": 0, "estimated_cost": null}},
     {"stage": "summary", "status": "done", "progress": 1, "attempt": 0, "error": null, "allowed_actions": ["rerun"], "started_at": "2026-10-16T20:06:11Z", "finished_at": "2026-10-16T20:06:40Z", "duration_ms": 29000, "stats": {"prompt_tokens": 21000, "cache_hit_tokens": 0, "completion_tokens": 900, "estimated_cost": null}},
     {"stage": "repair", "status": "stale", "progress": 1, "attempt": 0, "error": null, "allowed_actions": ["rerun"], "started_at": "2026-10-16T20:06:41Z", "finished_at": "2026-10-16T20:08:00Z", "duration_ms": 79000, "stats": {"prompt_tokens": 380000, "cache_hit_tokens": 350000, "completion_tokens": 12000, "estimated_cost": null}},
-    {"stage": "translate", "status": "failed", "progress": 0.63, "attempt": 2, "error": "网络不可用：dial tcp: lookup api.deepseek.com: no such host", "allowed_actions": ["retry"], "started_at": "2026-10-16T20:08:01Z", "finished_at": "2026-10-16T20:12:00Z", "duration_ms": 239000, "stats": {"prompt_tokens": 500000, "cache_hit_tokens": 480000, "completion_tokens": 30000, "estimated_cost": 0.12}},
+    {"stage": "translate", "status": "failed", "progress": 0.63, "attempt": 2, "error": "网络不可用：dial tcp: lookup api.deepseek.com: no such host", "allowed_actions": ["retry"], "started_at": "2026-10-16T20:08:01Z", "finished_at": "2026-10-16T20:12:00Z", "duration_ms": 239000, "stats": {"prompt_tokens": 500000, "cache_hit_tokens": 480000, "completion_tokens": 30000, "estimated_cost": 0.12, "currency": "CNY", "cost_by_currency": {"CNY": 0.12}}},
     {"stage": "export", "status": "pending", "progress": 0, "attempt": 0, "error": null, "allowed_actions": [], "waiting_for": "upstream:translate", "started_at": null, "finished_at": null, "duration_ms": null, "stats": {"prompt_tokens": 0, "cache_hit_tokens": 0, "completion_tokens": 0, "estimated_cost": null}}
   ],
   "counts": {"sentences": 812, "patches_pending": 14, "zh_ok": 510, "zh_qa_failed": 3, "zh_stale": 0},
   "can_delete": true,
   "reviewable": true,
   "exports": [{"name": "Week 2 - Pipelining.bilingual.md", "url": "/api/lectures/01JLEC0000000000000000000B/export/Week%202%20-%20Pipelining.bilingual.md", "size": 182000}],
-  "usage": {"prompt_tokens": 901000, "cache_hit_tokens": 830000, "completion_tokens": 42900, "estimated_cost": 0.12},
-  "usage_total": {"prompt_tokens": 1402000, "cache_hit_tokens": 1291000, "completion_tokens": 72900, "estimated_cost": 0.19}
+  "usage": {"prompt_tokens": 901000, "cache_hit_tokens": 830000, "completion_tokens": 42900, "estimated_cost": 0.12, "cost_by_currency": {"CNY": 0.12}},
+  "usage_total": {"prompt_tokens": 1402000, "cache_hit_tokens": 1291000, "completion_tokens": 72900, "estimated_cost": 0.19, "cost_by_currency": {"CNY": 0.19}}
 }

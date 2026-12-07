@@ -568,7 +568,11 @@
       "prompt_tokens": 18220,
       "cache_hit_tokens": 0,
       "completion_tokens": 1262,
-      "estimated_cost": 0.0736
+      "estimated_cost": 0.0736,
+      "cost_by_currency": {
+       "USD": 0.0736
+      },
+      "currency": "USD"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -600,7 +604,11 @@
       "prompt_tokens": 132300,
       "cache_hit_tokens": 100548,
       "completion_tokens": 18270,
-      "estimated_cost": 0.2599
+      "estimated_cost": 0.2599,
+      "cost_by_currency": {
+       "CNY": 0.2599
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -630,7 +638,11 @@
       "prompt_tokens": 325458,
       "cache_hit_tokens": 283148,
       "completion_tokens": 20241,
-      "estimated_cost": 0.5155
+      "estimated_cost": 0.5155,
+      "cost_by_currency": {
+       "USD": 0.5155
+      },
+      "currency": "USD"
      },
      "display_status": "running",
      "stale_reason": null,
@@ -713,7 +725,11 @@
     "prompt_tokens": 475978,
     "cache_hit_tokens": 383696,
     "completion_tokens": 39773,
-    "estimated_cost": 0.849
+    "estimated_cost": null,
+    "cost_by_currency": {
+     "CNY": 0.2599,
+     "USD": 0.5891
+    }
    },
    "seq": 9,
    "label": "W03S1",
@@ -841,7 +857,11 @@
       "prompt_tokens": 15340,
       "cache_hit_tokens": 0,
       "completion_tokens": 1094,
-      "estimated_cost": 0.0394
+      "estimated_cost": 0.0394,
+      "cost_by_currency": {
+       "CNY": 0.0394
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -871,7 +891,11 @@
       "prompt_tokens": 107100,
       "cache_hit_tokens": 81396,
       "completion_tokens": 14790,
-      "estimated_cost": 0.2104
+      "estimated_cost": 0.2104,
+      "cost_by_currency": {
+       "CNY": 0.2104
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -901,7 +925,11 @@
       "prompt_tokens": 37638,
       "cache_hit_tokens": 32745,
       "completion_tokens": 2340,
-      "estimated_cost": 0.0596
+      "estimated_cost": 0.0596,
+      "cost_by_currency": {
+       "USD": 0.0596
+      },
+      "currency": "USD"
      },
      "display_status": "running",
      "stale_reason": null,
@@ -1015,7 +1043,11 @@
     "prompt_tokens": 160078,
     "cache_hit_tokens": 114141,
     "completion_tokens": 18224,
-    "estimated_cost": 0.3094
+    "estimated_cost": null,
+    "cost_by_currency": {
+     "CNY": 0.2498,
+     "USD": 0.0596
+    }
    },
    "seq": 4,
    "label": "W??",
@@ -1744,7 +1776,11 @@
       "prompt_tokens": 16060,
       "cache_hit_tokens": 0,
       "completion_tokens": 1136,
-      "estimated_cost": 0.0412
+      "estimated_cost": 0.0412,
+      "cost_by_currency": {
+       "CNY": 0.0412
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -1774,7 +1810,11 @@
       "prompt_tokens": 113400,
       "cache_hit_tokens": 86184,
       "completion_tokens": 15660,
-      "estimated_cost": 0.2228
+      "estimated_cost": 0.2228,
+      "cost_by_currency": {
+       "CNY": 0.2228
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -1804,7 +1844,11 @@
       "prompt_tokens": 442800,
       "cache_hit_tokens": 385236,
       "completion_tokens": 27540,
-      "estimated_cost": 0.7014
+      "estimated_cost": 0.7014,
+      "cost_by_currency": {
+       "USD": 0.7014
+      },
+      "currency": "USD"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -1882,7 +1926,11 @@
     "prompt_tokens": 572260,
     "cache_hit_tokens": 471420,
     "completion_tokens": 44336,
-    "estimated_cost": 0.9654
+    "estimated_cost": null,
+    "cost_by_currency": {
+     "CNY": 0.264,
+     "USD": 0.7014
+    }
    },
    "seq": 3,
    "label": "W??",
@@ -1994,7 +2042,11 @@
       "prompt_tokens": 16540,
       "cache_hit_tokens": 0,
       "completion_tokens": 1164,
-      "estimated_cost": 0.0424
+      "estimated_cost": 0.0424,
+      "cost_by_currency": {
+       "CNY": 0.0424
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -2024,7 +2076,11 @@
       "prompt_tokens": 117600,
       "cache_hit_tokens": 89376,
       "completion_tokens": 16240,
-      "estimated_cost": 0.2311
+      "estimated_cost": 0.2311,
+      "cost_by_currency": {
+       "CNY": 0.2311
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -2054,7 +2110,11 @@
       "prompt_tokens": 459200,
       "cache_hit_tokens": 399504,
       "completion_tokens": 28560,
-      "estimated_cost": 0.5476
+      "estimated_cost": 0.5476,
+      "cost_by_currency": {
+       "CNY": 0.5476
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -2132,7 +2192,10 @@
     "prompt_tokens": 593340,
     "cache_hit_tokens": 488880,
     "completion_tokens": 45964,
-    "estimated_cost": 0.8211
+    "estimated_cost": 0.8211,
+    "cost_by_currency": {
+     "CNY": 0.8210999999999999
+    }
    },
    "seq": 1,
    "label": "P1",
@@ -2257,7 +2320,11 @@
       "prompt_tokens": 7420,
       "cache_hit_tokens": 0,
       "completion_tokens": 632,
-      "estimated_cost": 0.0199
+      "estimated_cost": 0.0199,
+      "cost_by_currency": {
+       "CNY": 0.0199
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -2287,7 +2354,11 @@
       "prompt_tokens": 37800,
       "cache_hit_tokens": 28728,
       "completion_tokens": 5220,
-      "estimated_cost": 0.0743
+      "estimated_cost": 0.0743,
+      "cost_by_currency": {
+       "CNY": 0.0743
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -2317,7 +2388,11 @@
       "prompt_tokens": 147600,
       "cache_hit_tokens": 128412,
       "completion_tokens": 9180,
-      "estimated_cost": 0.176
+      "estimated_cost": 0.176,
+      "cost_by_currency": {
+       "CNY": 0.176
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -2395,7 +2470,10 @@
     "prompt_tokens": 192820,
     "cache_hit_tokens": 157140,
     "completion_tokens": 15032,
-    "estimated_cost": 0.2702
+    "estimated_cost": 0.2702,
+    "cost_by_currency": {
+     "CNY": 0.2702
+    }
    },
    "seq": 8,
    "label": "M1",
@@ -2522,7 +2600,11 @@
       "prompt_tokens": 17020,
       "cache_hit_tokens": 0,
       "completion_tokens": 1192,
-      "estimated_cost": 0.0436
+      "estimated_cost": 0.0436,
+      "cost_by_currency": {
+       "CNY": 0.0436
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -2552,7 +2634,11 @@
       "prompt_tokens": 121800,
       "cache_hit_tokens": 92568,
       "completion_tokens": 16820,
-      "estimated_cost": 0.2393
+      "estimated_cost": 0.2393,
+      "cost_by_currency": {
+       "CNY": 0.2393
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -2582,7 +2668,11 @@
       "prompt_tokens": 475600,
       "cache_hit_tokens": 413772,
       "completion_tokens": 29580,
-      "estimated_cost": 0.5672
+      "estimated_cost": 0.5672,
+      "cost_by_currency": {
+       "CNY": 0.5672
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -2660,7 +2750,10 @@
     "prompt_tokens": 614420,
     "cache_hit_tokens": 506340,
     "completion_tokens": 47592,
-    "estimated_cost": 0.8501
+    "estimated_cost": 0.8501,
+    "cost_by_currency": {
+     "CNY": 0.8501000000000001
+    }
    },
    "seq": 7,
    "label": "W03L1",
@@ -2790,7 +2883,11 @@
       "prompt_tokens": 14380,
       "cache_hit_tokens": 0,
       "completion_tokens": 1038,
-      "estimated_cost": 0.0371
+      "estimated_cost": 0.0371,
+      "cost_by_currency": {
+       "CNY": 0.0371
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -2820,7 +2917,11 @@
       "prompt_tokens": 98700,
       "cache_hit_tokens": 75012,
       "completion_tokens": 13630,
-      "estimated_cost": 0.1939
+      "estimated_cost": 0.1939,
+      "cost_by_currency": {
+       "CNY": 0.1939
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -2850,7 +2951,11 @@
       "prompt_tokens": 385400,
       "cache_hit_tokens": 335298,
       "completion_tokens": 23970,
-      "estimated_cost": 0.4596
+      "estimated_cost": 0.4596,
+      "cost_by_currency": {
+       "CNY": 0.4596
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -2928,7 +3033,10 @@
     "prompt_tokens": 498480,
     "cache_hit_tokens": 410310,
     "completion_tokens": 38638,
-    "estimated_cost": 0.6906
+    "estimated_cost": 0.6906,
+    "cost_by_currency": {
+     "CNY": 0.6906
+    }
    },
    "seq": 6,
    "label": "W02T1",
@@ -3048,7 +3156,11 @@
       "prompt_tokens": 17740,
       "cache_hit_tokens": 0,
       "completion_tokens": 1234,
-      "estimated_cost": 0.0454
+      "estimated_cost": 0.0454,
+      "cost_by_currency": {
+       "CNY": 0.0454
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -3078,7 +3190,11 @@
       "prompt_tokens": 128100,
       "cache_hit_tokens": 97356,
       "completion_tokens": 17690,
-      "estimated_cost": 0.2517
+      "estimated_cost": 0.2517,
+      "cost_by_currency": {
+       "CNY": 0.2517
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -3108,7 +3224,11 @@
       "prompt_tokens": 500200,
       "cache_hit_tokens": 435174,
       "completion_tokens": 31110,
-      "estimated_cost": 0.5965
+      "estimated_cost": 0.5965,
+      "cost_by_currency": {
+       "CNY": 0.5965
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -3186,7 +3306,10 @@
     "prompt_tokens": 646040,
     "cache_hit_tokens": 532530,
     "completion_tokens": 50034,
-    "estimated_cost": 0.8936
+    "estimated_cost": 0.8936,
+    "cost_by_currency": {
+     "CNY": 0.8936
+    }
    },
    "seq": 4,
    "label": "W02L2",
@@ -3293,7 +3416,11 @@
       "prompt_tokens": 17740,
       "cache_hit_tokens": 0,
       "completion_tokens": 1234,
-      "estimated_cost": 0.0454
+      "estimated_cost": 0.0454,
+      "cost_by_currency": {
+       "CNY": 0.0454
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -3323,7 +3450,11 @@
       "prompt_tokens": 128100,
       "cache_hit_tokens": 97356,
       "completion_tokens": 17690,
-      "estimated_cost": 0.2517
+      "estimated_cost": 0.2517,
+      "cost_by_currency": {
+       "CNY": 0.2517
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -3361,6 +3492,10 @@
       "cache_hit_tokens": 435174,
       "completion_tokens": 31110,
       "estimated_cost": 0.5965,
+      "cost_by_currency": {
+       "CNY": 0.5965
+      },
+      "currency": "CNY",
       "pending_sentences": 2
      },
      "display_status": "done",
@@ -3439,7 +3574,10 @@
     "prompt_tokens": 646040,
     "cache_hit_tokens": 532530,
     "completion_tokens": 50034,
-    "estimated_cost": 0.8936
+    "estimated_cost": 0.8936,
+    "cost_by_currency": {
+     "CNY": 0.8936
+    }
    },
    "seq": 5,
    "label": "W02L2",
@@ -3566,7 +3704,11 @@
       "prompt_tokens": 14620,
       "cache_hit_tokens": 0,
       "completion_tokens": 1052,
-      "estimated_cost": 0.0377
+      "estimated_cost": 0.0377,
+      "cost_by_currency": {
+       "CNY": 0.0377
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -3596,7 +3738,11 @@
       "prompt_tokens": 100800,
       "cache_hit_tokens": 76608,
       "completion_tokens": 13920,
-      "estimated_cost": 0.198
+      "estimated_cost": 0.198,
+      "cost_by_currency": {
+       "CNY": 0.198
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -3627,6 +3773,10 @@
       "cache_hit_tokens": 342432,
       "completion_tokens": 24480,
       "estimated_cost": 0.4694,
+      "cost_by_currency": {
+       "CNY": 0.4694
+      },
+      "currency": "CNY",
       "mixed_models": [
        "DeepSeek / deepseek-chat",
        "Anthropic / claude-sonnet-4-5"
@@ -3708,7 +3858,10 @@
     "prompt_tokens": 509020,
     "cache_hit_tokens": 419040,
     "completion_tokens": 39452,
-    "estimated_cost": 0.7051
+    "estimated_cost": 0.7051,
+    "cost_by_currency": {
+     "CNY": 0.7051000000000001
+    }
    },
    "seq": 3,
    "label": "W01L2",
@@ -3835,7 +3988,11 @@
       "prompt_tokens": 15580,
       "cache_hit_tokens": 0,
       "completion_tokens": 1108,
-      "estimated_cost": 0.04
+      "estimated_cost": 0.04,
+      "cost_by_currency": {
+       "CNY": 0.04
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -3865,7 +4022,11 @@
       "prompt_tokens": 109200,
       "cache_hit_tokens": 82992,
       "completion_tokens": 15080,
-      "estimated_cost": 0.2146
+      "estimated_cost": 0.2146,
+      "cost_by_currency": {
+       "CNY": 0.2146
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -3895,7 +4056,11 @@
       "prompt_tokens": 426400,
       "cache_hit_tokens": 370968,
       "completion_tokens": 26520,
-      "estimated_cost": 0.5085
+      "estimated_cost": 0.5085,
+      "cost_by_currency": {
+       "CNY": 0.5085
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -3973,7 +4138,10 @@
     "prompt_tokens": 551180,
     "cache_hit_tokens": 453960,
     "completion_tokens": 42708,
-    "estimated_cost": 0.7631
+    "estimated_cost": 0.7631,
+    "cost_by_currency": {
+     "CNY": 0.7630999999999999
+    }
    },
    "seq": 2,
    "label": "W01L1",
@@ -4094,7 +4262,11 @@
       "prompt_tokens": 21100,
       "cache_hit_tokens": 0,
       "completion_tokens": 1430,
-      "estimated_cost": 0.0536
+      "estimated_cost": 0.0536,
+      "cost_by_currency": {
+       "CNY": 0.0536
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -4124,7 +4296,11 @@
       "prompt_tokens": 157500,
       "cache_hit_tokens": 119700,
       "completion_tokens": 21750,
-      "estimated_cost": 0.3095
+      "estimated_cost": 0.3095,
+      "cost_by_currency": {
+       "CNY": 0.3095
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -4154,7 +4330,11 @@
       "prompt_tokens": 615000,
       "cache_hit_tokens": 535050,
       "completion_tokens": 38250,
-      "estimated_cost": 0.7334
+      "estimated_cost": 0.7334,
+      "cost_by_currency": {
+       "CNY": 0.7334
+      },
+      "currency": "CNY"
      },
      "display_status": "done",
      "stale_reason": null,
@@ -4232,7 +4412,10 @@
     "prompt_tokens": 793600,
     "cache_hit_tokens": 654750,
     "completion_tokens": 61430,
-    "estimated_cost": 1.0965
+    "estimated_cost": 1.0965,
+    "cost_by_currency": {
+     "CNY": 1.0965
+    }
    },
    "seq": 2,
    "label": "W02L1",

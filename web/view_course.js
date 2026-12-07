@@ -15,6 +15,7 @@
 // binding (material_bind.js).
 
 import { api } from './api.js';
+import { mountImportPause } from './import_pause.js';
 import { h, append, clear, toast, confirmDialog, preserveFocus, dropzone, makeDropTarget, filePicker, btn, iconBtn, skeleton, errorBlock } from './dom.js';
 import { icon } from './icons.js';
 import { pipelineBar } from './pipeline.js';
@@ -87,9 +88,11 @@ export function mountCourse(root, route, ctx) {
   // ---- skeleton (inputs and drop zones are built once and never re-rendered) ----
   const el = h('div', { class: 'page page-course' });
   const headEl = h('header', { class: 'page-head' });
+  const importSlot = h('div', { class: 'import-pause-slot' });
   const bodyEl = h('div', { class: 'page-body' });
-  el.append(headEl, bodyEl);
+  el.append(headEl, importSlot, bodyEl);
   root.append(el);
+  const refreshImportPause = mountImportPause(importSlot, () => alive);
 
   const list = createLectureList({
     ctx,
@@ -887,7 +890,7 @@ export function mountCourse(root, route, ctx) {
       }
       return true;
     },
-    refresh: load,
+    refresh: () => Promise.all([load(), refreshImportPause()]),
     onJob(ev) {
       if (!course) return;
       if (ev.scope === 'lecture') {

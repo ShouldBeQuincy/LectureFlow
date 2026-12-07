@@ -231,6 +231,37 @@ test('ipc.js: the dialog\'s files are granted before the page gets their paths',
   assert.equal(kinds[3], 'file');
 });
 
+test('executable picker: only the selected file is registered before it is returned', async () => {
+  const picked = ['C:/fixture/tools/claude.exe'];
+  const { handlers, granted, kinds, events, dialogs } = loadIpc({ canceled: false, filePaths: picked });
+  assert.deepEqual(await handlers['lf:pick-files'](appEvent, { multiple: false, purpose: 'executable' }), picked);
+  assert.deepEqual(dialogs[0].properties, ['openFile']);
+  assert.deepEqual(granted, [picked]);
+  assert.deepEqual(kinds, ['executable']);
+  assert.deepEqual(events, ['dialog', 'granted']);
+  for (const result of [{ canceled: true, filePaths: picked }, { canceled: false, filePaths: [...picked, ...picked] }]) {
+    const ui = loadIpc(result);
+    assert.deepEqual(await ui.handlers['lf:pick-files'](appEvent, { multiple: false, purpose: 'executable' }), []);
+    assert.deepEqual(ui.granted, []);
+  }
+});
+
+test('executable grant: the request body carries its purpose', async () => {
+  const { createApiClient } = require('../../src/main/apiclient');
+  const { createPathGranter } = require('../../src/main/lib/pathgrant');
+  const bodies = [];
+  const api = createApiClient({
+    getServer: () => ({ origin: 'http://127.0.0.1:4000', token: TOKEN }),
+    fetchImpl: async (_url, init) => {
+      bodies.push(JSON.parse(init.body));
+      return { ok: true, status: 204, text: async () => '' };
+    },
+  });
+  const paths = ['C:/fixture/tools/claude.exe'];
+  assert.equal(await createPathGranter({ api })(paths, 'executable'), true);
+  assert.deepEqual(bodies, [{ paths, kind: 'executable' }]);
+});
+
 test('ipc.js: a cancelled dialog grants nothing; a foreign sender gets no dialog and no grant', async () => {
   const { handlers, granted, dialogs } = loadIpc({ canceled: true, filePaths: [] });
   assert.deepEqual(await handlers['lf:pick-files'](appEvent, {}), []);

@@ -98,17 +98,17 @@ LectureFlow 係一個喺你自己部電腦度行嘅講課工具。將堂課嘅�
 **可以同其他工具一齊用**
 
 - 匯出中英對照講稿、雙語字幕（VTT），同埋帶時間戳引用嘅 JSON，可以交畀其他 AI 整理筆記。
-- 瀏覽器擴充功能「傳送去 LectureFlow」，支援 Chrome 同 Firefox（Edge 喺 Chrome 線上應用程式商店安裝；睇 [docs/install.md](docs/install.md#browser-extension)）：喺 Panopto 呢類錄播平台睇緊堂嘅時候，撳一下、確認一次，就將嗰堂錄播送入 LectureFlow。喺 Panopto 仲可以直接喺頁面度傳送，一堂，或者課程列表成一頁。佢淨係讀媒體軌道，從來唔讀你嘅課程資料。
+- 瀏覽器擴充功能「傳送去 LectureFlow」，支援 Chrome 同 Firefox（Edge 喺 Chrome 線上應用程式商店安裝；睇 [docs/install.md](docs/install.md#browser-extension)）：喺 Panopto 呢類錄播平台睇緊堂嘅時候，撳一下、確認一次，就將嗰堂錄播送入 LectureFlow。喺 Panopto 仲可以直接喺頁面度傳送，一堂，或者課程列表成一頁。
 
 ## 私隱
 
-- **錄音同轉寫全部喺你自己部電腦度完成**，乜都唔會上載。
+- **用本機轉寫嗰陣，錄音留喺你部電腦度，轉寫亦都喺呢部電腦度做。** 如果揀 Google Colab 或者自己設定嘅遠端伺服器做轉寫，錄音就會上載去 Google 嘅伺服器或者你設定嗰部伺服器。
 - 只有喺你設定咗模型服務之後，轉寫出嚟嘅文字先會傳去**你自己揀**嘅服務商，用嚟修正、做摘要同翻譯；整理講座標題嗰陣，仲會連同摘要傳埋講座嘅原始檔名（由瀏覽器擴充功能送過嚟嘅講座，就係頁面或者平台上面嘅標題）。你亦可以揀「淨係轉寫」，完全唔用任何網上服務。
 - 用 Google Colab 後端嘅時候，錄音會上載去 Google 嘅伺服器，揀嘅時候會清楚提你。LectureFlow 亦會用你自己嘅授權，向 Google 查你 Colab 帳戶仲有幾多運算單元、可以借邊啲 GPU；淨係喺用緊執行階段嘅時候，先會讀佢嘅記憶體同 GPU 讀數，顯示喺資源欄。
 - 儲低咗嘅 API key 同 Colab 授權，會用系統帳戶嘅憑證保護（Windows 嘅 DPAPI、macOS 嘅鑰匙圈）加密存放。將資料目錄搬去另一部電腦或者另一個系統帳戶之後，要重新輸入。
 - LectureFlow 唔會收集任何使用數據，冇遙測，唔使開帳戶。
 - 網頁模式（唔經桌面版，直接執行伺服器程式再用瀏覽器打開）冇存取碼，呢部電腦上面嘅其他帳戶或者程式都可以存取佢（佢只會監聽本機地址，區域網絡入面嘅其他電腦存取唔到）；幾個人共用嘅電腦，請用桌面版。
-- 瀏覽器擴充功能淨係同你部電腦入面嘅 LectureFlow 溝通，只會喺你送堂入去嘅時候先讀錄播網站嘅 Cookie，詳情睇[擴充功能私隱聲明](docs/extension/privacy.md)。
+- 瀏覽器擴充功能會用工作階段 ID 向本機嘅 LectureFlow 查邊啲錄播已經匯入。你傳送講座嗰陣，佢會將呢堂講座嘅資料交畀本機嘅 LectureFlow，包括揀咗嘅媒體軌道網址、頁面網址，同埋頁面或者平台上面嘅標題等。淨係嗰陣先會讀取錄播網站嘅 Cookie，將擷取需要用到嘅 Cookie 一齊交畀 LectureFlow。偵測媒體嗰陣，佢會向錄播平台或者佢嘅 CDN 索取播放清單或者查檔案大小。詳情睇[擴充功能私隱聲明](docs/extension/privacy.md)。
 
 ## 轉寫後端
 
@@ -135,6 +135,12 @@ LectureFlow 係一個喺你自己部電腦度行嘅講課工具。將堂課嘅�
 | DeepL / 混元 | 路線圖，淨係翻譯 | 逐句翻譯、睇唔到上下文，口誤同指代會處理得差好多。 |
 | 其他 OpenAI / Anthropic 相容介面 | 未測試 | 理論上都駁得上，駁到之後用唔用得，睇緣份。 |
 
+**用訂閱代替 API key（自選）**
+
+用 ChatGPT 訂閱計劃嘅話，可以經 OpenAI 官方嘅「Sign in with ChatGPT」登入。「Codex 相容」係實驗模式，預設唔開。要啟用，就要先睇完應用程式入面嘅風險說明，再親自確認。用 Claude 訂閱嘅話，要自己安裝官方 Claude Code CLI 同登入。LectureFlow 淨係啟動 CLI，安裝包唔會附送 CLI，亦唔會讀取或者儲低你嘅 Claude 憑證。
+
+呢三種方式各自獨立，LectureFlow 喺任何情況下都唔會自行轉服務商或者計費方式。用量限制同可能要畀嘅費用，視乎你同服務商之間嘅計劃條款。呢度每堂課嘅估價只適用於按用量收費嘅 API。LectureFlow 同 OpenAI、Anthropic 都冇關聯，亦冇得到任何一方批准或者認可。
+
 ## 要使幾多錢
 
 - **轉寫永遠免費**：喺你部電腦度行（借 Colab 就用你自己嘅額度計）。
@@ -145,7 +151,7 @@ LectureFlow 係一個喺你自己部電腦度行嘅講課工具。將堂課嘅�
 
 ## 點樣開始
 
-1. 喺 [Releases](https://github.com/ShouldBeQuincy/LectureFlow/releases) 下載啱你系統嘅安裝檔：Windows 用 `LectureFlow-Setup-3.3.1-x64.exe`（或者免安裝版），Apple Silicon Mac 用 `LectureFlow-3.3.1-arm64.dmg`。新版有咩唔同，睇[發佈說明](docs/release-notes/3.3.1.md)。
+1. 喺 [Releases](https://github.com/ShouldBeQuincy/LectureFlow/releases) 下載啱你系統嘅安裝檔：Windows 用 `LectureFlow-Setup-3.4.0-x64.exe`（或者免安裝版），Apple Silicon Mac 用 `LectureFlow-3.4.0-arm64.dmg`。新版有咩唔同，睇[發佈說明](docs/release-notes/3.4.0.md)。
 2. 安裝檔暫時未有程式碼簽署，系統會彈出安全提示，點樣放行可以睇 [docs/install.md](docs/install.md)。
 3. 打開 LectureFlow，跟住導引行幾步：揀語言、檢查電腦、揀收費方案、下載組件。每一步都可以跳過，遲啲再返嚟。
 4. 加一科：填返科目名稱同開課日期，可以順手貼埋課程大綱、上載簡報（唔係必須，但會明顯令專業術語準啲）。
@@ -202,7 +208,7 @@ English · 简体中文 · 繁體中文（台灣） · 粵語（香港） · Р�
 ## 未來計劃
 
 - 更多講課語言：日文、韓文、德文、法文
-- 遙距主機（SSH）後端、AMD ROCm 支援
+- AMD ROCm 支援
 - 按靜音位置切塊嘅轉寫檢查點
 - 喺播放器度就成科課程發問，答案附帶準確到時間點嘅引用
 - 為大學無障礙服務提供人手校對同字幕編輯介面：AI 打草稿，人嚟把關

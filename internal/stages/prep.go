@@ -136,6 +136,18 @@ func (s *prepStage) Run(ctx context.Context, lectureID string, progress func(flo
 		media = resolvePath(l.MediaPath, dir)
 	}
 	if fi, err := os.Stat(media); media == "" || err != nil || fi.IsDir() {
+		// A previous attempt may have published audio.wav and removed its
+		// upload just before the scheduler could commit done.
+		if media != "" && errors.Is(err, os.ErrNotExist) && within(media, dir) && !d.keepOriginalMedia() {
+			ok, err := recoverPrepAudio(ctx, lectureID, filepath.Join(dir, model.AudioFile))
+			if err != nil {
+				return err
+			}
+			if ok {
+				progress(1)
+				return nil
+			}
+		}
 		return sched.Permanent(model.Errorf(CodePrepMediaMissing, map[string]any{"file": mediaDisplayName(l)},
 			fmt.Errorf("找不到讲座的原始媒体文件（%s）。请重新上传录音或录像", l.MediaPath)))
 	}
@@ -222,9 +234,6 @@ func (s *prepStage) Run(ctx context.Context, lectureID string, progress func(flo
 		}
 		d.setStreamState(ctx, lectureID, st)
 		progress(1)
-		if !d.keepOriginalMedia() {
-			removeOriginal(ctx, d, lectureID, media, dir, st.Status)
-		}
 	}
 
 	// P13.3.4 / lead ruling 3: the media's creation_time is a "metadata"
@@ -244,8 +253,46 @@ func (s *prepStage) Run(ctx context.Context, lectureID string, progress func(flo
 			return ctx.Err()
 		}
 		queueStream(ctx, d, lectureID)
+	} else if !d.keepOriginalMedia() {
+		// Finish the metadata work before deleting the only source of it.
+		removeOriginal(ctx, d, lectureID, media, dir, st.Status)
 	}
 	return nil
+}
+
+// recoverPrepAudio accepts only the published PCM product. A temporary
+// read failure can be retried, while missing or incomplete audio cannot
+// replace the missing upload.
+func recoverPrepAudio(ctx context.Context, lectureID, path string) (bool, error) {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() <= 44 {
+		return false, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	var head [8]byte
+	_, err = io.ReadFull(f, head[:])
+	f.Close()
+	if err != nil {
+		return false, err
+	}
+	size := binary.LittleEndian.Uint32(head[4:])
+	if size != 0xffffffff && int64(size)+8 > fi.Size() {
+		return false, nil
+	}
+	err = noteLowVolume(ctx, lectureID, path) // also checks the PCM header and samples
+	if errors.Is(err, lfwav.ErrNotPCM) || errors.Is(err, lfwav.ErrNoSamples) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // queueStream asks for a run of the stream task after prep
@@ -376,16 +423,16 @@ func lowVolume(level float64) bool { return level < lowVolumeDBFS }
 // both are kept: the earlier one stays the main part and this one is
 // joined after it (params.extra, like repair's two warnings), the text
 // after a "；".
-func noteLowVolume(ctx context.Context, lectureID, path string) {
+func noteLowVolume(ctx context.Context, lectureID, path string) error {
 	level, err := lfwav.Level(ctx, path)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("prep: audio.wav level unknown, volume not checked", "lecture", lectureID, "err", err)
 		}
-		return
+		return err
 	}
 	if !lowVolume(level) {
-		return
+		return nil
 	}
 	slog.Warn("prep: recording very quiet, transcription may be inaccurate", "lecture", lectureID, "speech_dbfs", level, "threshold_dbfs", lowVolumeDBFS)
 	sched.UpdateStats(ctx, func(st *model.JobStats) {
@@ -401,6 +448,7 @@ func noteLowVolume(ctx context.Context, lectureID, path string) {
 			st.Warning += "；" + LowVolumeWarning
 		}
 	})
+	return nil
 }
 
 // clock renders seconds as m:ss, or h:mm:ss from an hour on (rounded down

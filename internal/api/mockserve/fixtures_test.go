@@ -85,6 +85,20 @@ func TestV11Fixtures(t *testing.T) {
 	}
 }
 
+func TestMockMixedCurrencyLecture(t *testing.T) {
+	_, lectures := buildCoursesAndLectures(t)
+	for _, lecture := range lectures {
+		if len(lecture.Usage.CostByCurrency) != 2 {
+			continue
+		}
+		if lecture.Usage.CostByCurrency["CNY"] <= 0 || lecture.Usage.CostByCurrency["USD"] <= 0 {
+			t.Fatalf("mixed lecture lost a currency: %+v", lecture.Usage)
+		}
+		return
+	}
+	t.Fatal("no mixed-currency lecture fixture")
+}
+
 // ---------- helpers ----------
 
 func mustTime(s string) time.Time {
@@ -119,6 +133,12 @@ func (p *price) usage(prompt, hit, out int64) api.UsageStats {
 	if p != nil {
 		c := round4((float64(prompt-hit)*p.in + float64(hit)*p.hit + float64(out)*p.out) / 1e6)
 		u.EstimatedCost = &c
+		currency := "CNY"
+		if p == priceAN {
+			currency = "USD"
+		}
+		u.Currency = currency
+		u.CostByCurrency = map[string]float64{currency: c}
 	}
 	return u
 }
@@ -985,7 +1005,7 @@ func buildSettings() api.Settings {
 			DeviceMode: model.ASRDeviceModeAuto, MultiDevice: true, BatteryAware: true, MemReserveMB: 2048},
 		// v3.2.x: llm_idle_timeout_s set by the user; auto_chapters absent
 		// (never set: on)
-		General:         model.GeneralSettings{KeepOriginalMedia: true, Notifications: true, DailyBudget: 20, LLMIdleTimeoutS: ip(300)},
+		General:         model.GeneralSettings{KeepOriginalMedia: true, Notifications: true, DailyBudget: 20, DailyBudgets: map[string]float64{"CNY": 20}, LLMIdleTimeoutS: ip(300)},
 		DefaultBaseURLs: map[string]string{model.ProviderOpenAI: "https://api.openai.com/v1", model.ProviderAnthropic: "https://api.anthropic.com"},
 		GPUTotalMB:      12227,
 	}

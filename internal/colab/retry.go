@@ -47,6 +47,7 @@ package colab
 import (
 	"context"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"lectureflow/internal/remote"
@@ -187,12 +188,17 @@ func (b *Backend) retryOp(ctx context.Context, s *liveSession, jp *jobProgress, 
 		notify = jp.reconnectNotify()
 	}
 	rc := b.newReconnector(notify)
+	// probeErr: the last probe's failure since the step last failed (the
+	// give-up's log line says what the runtime answered, v3.3.x gap 3)
+	var probeErr error
 	for {
+		start := b.now()
 		rt, err := b.runtime(ctx, s)
 		refresh := err != nil // fetching the token failed, not the step
 		if err == nil {
 			err = op(rt)
 		}
+		took := b.now().Sub(start)
 		if err == nil {
 			if rc.active() {
 				b.log.Info("colab: the runtime answers again; the lecture goes on", "step", what, "attempts", rc.attempt)
@@ -206,20 +212,29 @@ func (b *Backend) retryOp(ctx context.Context, s *liveSession, jp *jobProgress, 
 			return err
 		}
 		b.noteReach(s, false)
+		// the step's failed attempt: its code, how long it took (ms) and
+		// what the request got (faillog.go)
+		failed := slices.Clip(append([]any{"step", what, "token_refresh", refresh, "code", Code(codedHTTP("runtime", err)),
+			"ms", took.Milliseconds()}, failFields(err)...)) // every append below copies it
 		for {
 			tried := rc.attempt
 			if !rc.next(ctx) {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				b.log.Warn("colab: the runtime did not come back within the probe window; the lecture is handed back",
-					"step", what, "token_refresh", refresh, "attempts", tried, "code", Code(codedHTTP("runtime", err)))
+				line := append(failed, "attempts", tried)
+				if probeErr != nil {
+					line = append(line, prefixed("probe_", failFields(probeErr))...)
+				}
+				b.log.Warn("colab: the runtime did not come back within the probe window; the lecture is handed back", line...)
 				return err
 			}
-			b.log.Warn("colab: a request to the runtime failed; it was probed after a wait", "step", what,
-				"token_refresh", refresh, "attempt", tried+1, "of", len(rc.o.Waits), "code", Code(codedHTTP("runtime", err)))
+			b.log.Warn("colab: a request to the runtime failed; it was probed after a wait",
+				append(failed, "attempt", tried+1, "of", len(rc.o.Waits))...)
+			pstart := b.now()
 			prefresh, perr := b.probe(ctx, s)
 			if perr == nil {
+				probeErr = nil
 				rc.hide()
 				break // it answers: the step again
 			}
@@ -227,6 +242,9 @@ func (b *Backend) retryOp(ctx context.Context, s *liveSession, jp *jobProgress, 
 				rc.reset()
 				return ctx.Err()
 			}
+			probeErr = perr
+			b.log.Info("colab: the runtime did not answer the probe", append([]any{"step", what, "token_refresh", prefresh,
+				"code", Code(codedHTTP("api/kernels", perr)), "ms", b.now().Sub(pstart).Milliseconds()}, failFields(perr)...)...)
 			if !retryable(perr, prefresh) {
 				rc.reset()
 				return perr
@@ -378,7 +396,7 @@ func (b *Backend) handBack(s *liveSession, jobDir, reason string) <-chan struct{
 		close(done)
 		return done
 	}
-	s.rec.State = StateStopping
+	b.stopLocked(s, reason)
 	s.handBackReason = reason
 	b.mu.Unlock()
 	b.persist(context.Background(), s)

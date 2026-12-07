@@ -67,7 +67,8 @@ func ResolveEndpoint(flagValue string, getenv func(string) string) (string, erro
 // DefaultEndpoint is the per-user endpoint: on Windows the named pipe
 // \\.\pipe\org.lectureflow.nm.<user SID>, elsewhere the Unix socket
 // ~/Library/Application Support/LectureFlow/run/nm.sock (macOS;
-// {UserConfigDir}/LectureFlow/run/nm.sock on other systems).
+// a private /tmp directory when that path exceeds the macOS socket limit),
+// or {UserConfigDir}/LectureFlow/run/nm.sock on other systems.
 func DefaultEndpoint() (string, error) {
 	if isWindows {
 		sid, err := currentUserSID()
@@ -80,7 +81,35 @@ func DefaultEndpoint() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(base, "LectureFlow", "run", "nm.sock"), nil
+	return unixEndpointFor(base, os.Getuid(), runtime.GOOS == "darwin"), nil
+}
+
+// A Darwin sockaddr_un has 104 bytes for sun_path, including its NUL byte.
+func unixEndpointFor(configDir string, uid int, darwin bool) string {
+	path := filepath.Join(configDir, "LectureFlow", "run", "nm.sock")
+	if darwin && len(path) > 103 {
+		return filepath.Join("/tmp", fmt.Sprintf("lectureflow-nm-%d", uid), "nm.sock")
+	}
+	return path
+}
+
+func isShortDefaultEndpoint(path string) bool {
+	if runtime.GOOS != "darwin" {
+		return false
+	}
+	def, err := DefaultEndpoint()
+	return err == nil && path == def && filepath.Dir(path) == filepath.Join("/tmp", fmt.Sprintf("lectureflow-nm-%d", os.Getuid()))
+}
+
+func checkShortEndpointDir(dir string) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() || !ownedByCurrentUser(fi) {
+		return fmt.Errorf("nmhost: short socket directory is not owned by the current user: %s", dir)
+	}
+	return nil
 }
 
 // IsPipe reports whether the endpoint is a Windows named pipe path.
@@ -116,6 +145,11 @@ func listenUnix(path string) (net.Listener, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	if isShortDefaultEndpoint(path) {
+		if err := checkShortEndpointDir(dir); err != nil {
+			return nil, err
+		}
+	}
 	if def, err := DefaultEndpoint(); err == nil && !isWindows && filepath.Dir(def) == dir {
 		// Our own run directory: nobody else may reach the socket.
 		if err := os.Chmod(dir, 0o700); err != nil {
@@ -149,6 +183,18 @@ func listenUnix(path string) (net.Listener, error) {
 }
 
 func dialUnix(ctx context.Context, path string) (net.Conn, error) {
+	if isShortDefaultEndpoint(path) {
+		if err := checkShortEndpointDir(filepath.Dir(path)); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, ErrNotListening
+			}
+			return nil, ErrForeign
+		}
+		fi, err := os.Lstat(filepath.Dir(path))
+		if err != nil || fi.Mode().Perm() != 0o700 {
+			return nil, ErrForeign
+		}
+	}
 	fi, err := os.Lstat(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

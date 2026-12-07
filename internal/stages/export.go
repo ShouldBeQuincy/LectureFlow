@@ -494,7 +494,7 @@ func commitExport(dir string, files []*exportFile) error {
 	for _, e := range entries {
 		name := e.Name()
 		// .tmp: this run's files, or what an earlier run left behind
-		// (startup recovery removes those)
+		// (startup recovers missing interrupted exports and cleans obsolete backups)
 		if keep[name] || strings.HasSuffix(name, ".tmp") || !e.Type().IsRegular() {
 			continue
 		}

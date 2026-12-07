@@ -76,7 +76,8 @@ export const obApi = {
   sources: (o) => get('/api/components/sources', o), // Sources
   saveSources: (s, o) => put('/api/components/sources', { pypi: s.pypi, models: s.models }, o), // Sources
   presets: (o) => get('/api/components/presets', o), // Presets
-  startImport: (path, o) => post('/api/app/import', { path }, o), // 202 import status
+  importPreview: (path, o) => post('/api/app/import-preview', { path }, o),
+  startImport: (path, review, o) => post('/api/app/import', { path, review }, o), // 202 import status
   // The import status: GET /api/app/import, or GET /api/app/data-dir where
   // the server has no such route (404). Resolves to {state, copied_bytes, total_bytes, error?}.
   async importStatus(o = {}) {

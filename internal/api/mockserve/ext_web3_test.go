@@ -24,12 +24,12 @@ import (
 // removing one; the diagnostics rows aria2c and browser_ext and the Native
 // Messaging status.
 
-const lectureNoChapters = "01JD3631000000000000000003" // CSC3631 L03: video, no chapters
+const lectureNoChapters = "01JD3631000000000000000003" // CSC1003 L03: video, no chapters
 
 func fastAngles(t *testing.T) {
-	old := angleCopyDelay
-	angleCopyDelay = 10 * time.Millisecond
-	t.Cleanup(func() { angleCopyDelay = old })
+	old := angleCopyDelay.Load()
+	angleCopyDelay.Store(10 * time.Millisecond)
+	t.Cleanup(func() { angleCopyDelay.Store(old) })
 }
 
 func TestMockLectureAngles(t *testing.T) {
@@ -81,9 +81,9 @@ func TestMockAngleFile(t *testing.T) {
 	if err := os.WriteFile(f, []byte("0123456789abcdef"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	old := *angle2Flag
-	*angle2Flag = f
-	t.Cleanup(func() { *angle2Flag = old })
+	old := angle2TestOverride.Load()
+	angle2TestOverride.Store(f)
+	t.Cleanup(func() { angle2TestOverride.Store(old) })
 	if st, body := get(u, "bytes=4-7"); st != http.StatusPartialContent || body != "4567" {
 		t.Errorf("Range: %d %q", st, body)
 	}

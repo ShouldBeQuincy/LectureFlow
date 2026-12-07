@@ -180,8 +180,10 @@ type Provider struct {
 	BalanceErrorInfo *model.ErrorInfo `json:"balance_error_info,omitempty"`
 	BalanceAt        string           `json:"balance_at,omitempty"` // when the balance was fetched (UTC RFC3339)
 
-	Today Tokens `json:"today"`
-	Total Tokens `json:"total"`
+	// UsageTodayAvailable covers both local ledger aggregates, independently of PlanUsage.
+	UsageTodayAvailable *bool  `json:"usage_today_available,omitempty"`
+	Today               Tokens `json:"today"`
+	Total               Tokens `json:"total"`
 	// CacheHitRate* = cache_hit_tokens / prompt_tokens, null without prompt tokens.
 	CacheHitRateToday *float64 `json:"cache_hit_rate_today"`
 	CacheHitRateTotal *float64 `json:"cache_hit_rate_total"`
@@ -189,8 +191,10 @@ type Provider struct {
 	// v2 P12.5: the sum of today's per-request estimates (usage_daily.
 	// estimated_cost), each priced in the period its request started in.
 	// D3: also null when every request of today was unpriced (tokens only).
-	CostToday *float64 `json:"cost_today"`
-	Currency  *string  `json:"currency"`
+	CostToday      *float64           `json:"cost_today"`
+	CostByCurrency map[string]float64 `json:"cost_by_currency,omitempty"`
+	UnknownCosts   []float64          `json:"unknown_costs,omitempty"`
+	Currency       *string            `json:"currency"`
 	// CostUnpricedRequests is the number of today's requests that had no
 	// price (D3: neither the model's tariff price nor a provider-level
 	// price), not included in CostToday: with CostToday set, "部分请求未计价".
@@ -203,6 +207,26 @@ type Provider struct {
 	// TariffState is the provider's peak state (v2 P12.4); omitted for a
 	// provider without a tariff with peak windows.
 	TariffState *TariffState `json:"tariff_state,omitempty"`
+
+	// Subscription providers (oai-step5, subscription.go), only for a
+	// provider whose capabilities.equiv_cost is true; such a provider is
+	// outside the daily budget, so cost_today and currency are null and
+	// cost_unpriced_requests is omitted.
+	//
+	// EquivCostToday is today's API-equivalent cost (public API prices
+	// times the recorded tokens; not what the user pays), null while no
+	// request of today had one; EquivCurrency its currency. EquivPartial:
+	// some of today's requests with usage are not in it (the model is not
+	// in the public price list), so it is a partial sum, not a total.
+	// UsageMissingRequests: today's requests whose answer carried no usage
+	// (in Today.Requests, not in the token counts). PlanUsage: the plan's
+	// usage as the service reports it ({available: false, manage_url} for
+	// the official ChatGPT sign-in, which offers none).
+	EquivCostToday       *float64   `json:"equiv_cost_today,omitempty"`
+	EquivCurrency        string     `json:"equiv_currency,omitempty"`
+	EquivPartial         *bool      `json:"equiv_partial,omitempty"`
+	UsageMissingRequests *int64     `json:"usage_missing_requests,omitempty"`
+	PlanUsage            *PlanUsage `json:"plan_usage,omitempty"`
 }
 
 // TariffState is the current peak state of a provider with a tariff (v2

@@ -22,6 +22,7 @@ const (
 	CodeRPMInvalid            = "settings.rpm_invalid"             // min, max
 	CodeBalanceAPIInvalid     = "settings.balance_api_invalid"     //
 	CodePriceInvalid          = "settings.price_invalid"           //
+	CodeCurrencyRequired      = "settings.currency_required"       //
 	CodeTariffInvalid         = "settings.tariff_invalid"          // (not a tariff.Error; those keep tariff.*)
 	CodeOffpeakNeedsPeak      = "settings.offpeak_needs_peak"      //
 	// CodeProviderNotFound is the API's code for a missing provider.
@@ -89,6 +90,49 @@ const (
 	// with "enc:", the prefix of a stored sealed value, is refused, so a
 	// ciphertext copied from one row cannot be stored in another.
 	CodeAPIKeyLooksSealed = "settings.api_key_looks_sealed" //
+
+	// Subscription providers (oai-step5, caps.go; validated by what
+	// model.CapsFor(type) allows, never by the type's name).
+	//
+	// CodeProviderFieldUnsupported: a provider was given a field its type does
+	// not support; field is the API's JSON name of the
+	// first one ("base_url", "api_key", "balance_api", "price_input",
+	// "price_cache_hit", "price_output", "currency", "tariff",
+	// "allow_paid_overage").
+	CodeProviderFieldUnsupported = "settings.provider_field_unsupported" // field
+	// CodeAllowOverageUnsupported is retained in the error catalog for older
+	// clients. New provider validation uses CodeProviderFieldUnsupported.
+	CodeAllowOverageUnsupported = "settings.allow_overage_unsupported" //
+	// CodeExperimentalNotAcked: a provider of an Experimental type created,
+	// changed, chosen for a role or named for a retry while its current risk
+	// notice (ExperimentalTextVersion) is not confirmed here; also the
+	// reason SnapshotUsableInfo gives for such a provider.
+	CodeExperimentalNotAcked = "settings.experimental_not_acked" //
+	// CodeProviderTypeLocked: an existing provider moved to a type that
+	// signs in another way (another ProviderCaps.Auth); its credential and
+	// role params belong to the old way, so a new provider is added instead.
+	CodeProviderTypeLocked = "settings.provider_type_locked" //
+	// CodeExperimentalTypeInvalid: AckExperimental / RevokeExperimental of a
+	// type that is not Experimental (an unknown type is
+	// CodeProviderTypeInvalid).
+	CodeExperimentalTypeInvalid = "settings.experimental_type_invalid" //
+	// CodeAckVersionInvalid: AckExperimental with a notice text version that
+	// is not the current one; version is ExperimentalTextVersion.
+	CodeAckVersionInvalid = "settings.ack_version_invalid" // version
+	// CodeEffortInvalid: a reasoning effort the model does not declare
+	// (model.ValidEffort); value as sent, model the role's model name.
+	CodeEffortInvalid = "settings.effort_invalid" // value, model
+	// CodeEffortUnsupported: an effort for a provider whose Effort
+	// capability is not per_model (the model's default is the only choice).
+	CodeEffortUnsupported       = "settings.effort_unsupported"        // provider
+	CodeFastResponseUnsupported = "settings.fast_response_unsupported" // model
+	// CodeRoleParamUnsupported: a role param the provider's type does not
+	// send (MaxOutputTokens, Temperature, Batch false); field is the
+	// param's JSON name ("max_tokens", "temperature", "batch").
+	CodeRoleParamUnsupported = "settings.role_param_unsupported" // provider, field
+	// CodeSnapshotNotSignedIn: a provider that signs in (Auth other than
+	// api_key) has no usable sign-in now (CredentialReady false).
+	CodeSnapshotNotSignedIn = "snapshot.unusable.not_signed_in" // provider
 )
 
 // ErrorCodes lists the codes this package defines (CodeProviderNotFound and
@@ -96,7 +140,7 @@ const (
 var ErrorCodes = []string{
 	CodeProviderInUse, CodeProviderNameTaken, CodeProviderNameEmpty, CodeProviderNameTooLong,
 	CodeProviderTypeInvalid, CodeProviderFieldsMissing, CodeBaseURLInvalid, CodeConcurrencyInvalid,
-	CodeRPMInvalid, CodeBalanceAPIInvalid, CodePriceInvalid, CodeTariffInvalid, CodeOffpeakNeedsPeak,
+	CodeRPMInvalid, CodeBalanceAPIInvalid, CodePriceInvalid, CodeCurrencyRequired, CodeTariffInvalid, CodeOffpeakNeedsPeak,
 	CodeRoleNotConfigured, CodeRoleProviderDeleted, CodeRoleUnknown, CodeRoleProviderMissing,
 	CodeRoleModelMissing, CodeTemperatureInvalid, CodeWindowInvalid, CodeThinkingInvalid, CodeThinkingUnsupported,
 	CodeMaxTokensInvalid, CodeBatchInvalid,
@@ -108,4 +152,7 @@ var ErrorCodes = []string{
 	CodeSnapshotNotRecorded, CodeSnapshotInvalid, CodeSnapshotProviderDeleted, CodeSnapshotNoAPIKey,
 	CodeSnapshotKeyUnreadable, CodeProviderKeyUnreadable,
 	CodeCredentialsUnavailable, CodeProviderKeyUnprotected, CodeAPIKeyLooksSealed,
+	CodeProviderFieldUnsupported, CodeAllowOverageUnsupported, CodeExperimentalNotAcked, CodeProviderTypeLocked,
+	CodeExperimentalTypeInvalid, CodeAckVersionInvalid, CodeEffortInvalid, CodeEffortUnsupported, CodeFastResponseUnsupported,
+	CodeRoleParamUnsupported, CodeSnapshotNotSignedIn,
 }

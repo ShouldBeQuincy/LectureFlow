@@ -19,9 +19,9 @@ import (
 // codes and answers).
 
 func fastRestrict(t *testing.T) {
-	old := restrictDelay
-	restrictDelay = 5 * time.Millisecond
-	t.Cleanup(func() { restrictDelay = old })
+	old := restrictDelay.Load()
+	restrictDelay.Store(5 * time.Millisecond)
+	t.Cleanup(func() { restrictDelay.Store(old) })
 }
 
 type restrictAnswer struct {

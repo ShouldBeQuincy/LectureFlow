@@ -1470,6 +1470,16 @@ async function confirmDialogs() {
   const snapModel = { provider_id: 'ds', provider_name: 'DeepSeek', model: 'deepseek-chat' };
   const role = { role: 'translate', configured: true, provider_id: 'an', model: 'claude-x', temperature: 0.3, thinking: 'off' };
   const radios = (d) => Object.fromEntries(d.querySelectorAll('input').filter((i) => i.getAttribute('type') === 'radio').map((i) => [i.value, i]));
+  for (const translation of ['pending', 'done']) {
+    const stages = [stage('repair', 'failed'), stage('translate', translation), stage('export', 'pending')];
+    const run = A.retryModelDialog({ lec: lecture('R', { stages }), stage: 'repair', st: stages[0], diff: null, settings: { providers: [], roles: [] } });
+    const d = dialogs.filter((x) => x.open).at(-1);
+    const next = translation === 'pending' ? ['translate', 'export'] : ['export'];
+    assert.ok(d.textContent.includes(I.t('common.model_choice.downstream', { stages: U.listJoin(next.map(U.stageName)) })));
+    assert.equal(d.textContent.includes(I.t('common.model_choice.current_clears')), translation === 'pending');
+    d.querySelectorAll('button').find((b) => b.className === 'btn').click();
+    assert.equal(await run, null);
+  }
   for (const [keyHint, wantUsable] of [['', false], ['sk-…abcd', true]]) {
     const providers = [
       { id: 'ds', name: 'DeepSeek', base_url: 'https://api.deepseek.com', key_hint: keyHint },
@@ -1613,6 +1623,18 @@ async function confirmDialogs() {
     maxIn.value = '1000000';
     maxIn.dispatchEvent(event('input'));
     assert.equal(maxIn.getAttribute('aria-invalid'), null, 'editing clears the mark');
+    typeModel('claude-opus-5-5');
+    model.dispatchEvent(event('change'));
+    typeModel('claude-MYTHOS-5-2');
+    model.dispatchEvent(event('change'));
+    await settle();
+    const warning = dialogs.filter((x) => x.open).at(-1);
+    assert.equal(warning.getAttribute('aria-label'), I.t('model_risk.mythos.title'), 'retry model selection warns for Mythos');
+    assert.ok('autofocus' in warning.querySelectorAll('button')[0].attrs, 'safe choice has initial focus');
+    warning.querySelectorAll('button')[0].click();
+    await settle();
+    assert.equal(model.value, 'claude-opus-5-5', 'retry selection cancellation restores the prior model');
+    assert.equal(sent, 0, 'cancelled risk selection sends no request');
     answer = before;
     d.querySelectorAll('button').find((b) => b.className === 'btn').click();
     assert.equal(await run, null);
@@ -1755,11 +1777,19 @@ async function confirmDialogs() {
     shown('claude-opus-5-5');
     // typed by hand
     change(fk(`set:role:${role}:model`), '__manual__');
-    const typed = fk(`set:role:${role}:model`);
+    let typed = fk(`set:role:${role}:model`);
     assert.equal(typed.tagName, 'INPUT', 'typed by hand');
     for (const [m, on] of [['claude-fable-1', true], ['claude-opus-5', false], ['claude-mythos-2', true], ['', false]]) {
       typed.value = m;
       typed.dispatchEvent(event('input'));
+      if (m === 'claude-mythos-2') {
+        typed.dispatchEvent(event('change'));
+        await settle();
+        assert.equal(dialogs.filter((x) => x.open).at(-1)?.getAttribute('aria-label'), I.t('model_risk.mythos.title'), 'Mythos warning');
+        dialogs.filter((x) => x.open).at(-1).querySelectorAll('button')[1].click();
+        await settle();
+        typed = fk(`set:role:${role}:model`);
+      }
       if (on) shown(m);
       else gone(m || '(empty)');
     }
@@ -1844,11 +1874,13 @@ async function confirmDialogs() {
     assert.equal(max.getAttribute('aria-invalid'), 'true', 'the invalid output limit is marked');
     assert.equal(alerts().length, 1, 'with its error under the row');
     assert.ok(alerts()[0].textContent.includes(errMsg), alerts()[0].textContent);
-    // T18: the error describes the field, before its explanation
+    // T18: the error describes the field; the automatic placeholder replaces
+    // the repeated explanation in every role row.
     const described = () => (max.getAttribute('aria-describedby') || '').split(' ').filter(Boolean);
     const errId = alerts()[0].getAttribute('id');
     assert.ok(errId, 'the error line has an id');
-    assert.deepEqual(described(), [errId, `rl-${role}-max_tokens-hint`], 'the field is described by its error, then its explanation');
+    assert.deepEqual(described(), [errId], 'the field is described by its error');
+    assert.equal(max.getAttribute('placeholder'), I.t('settings.roles.max_tokens_auto'));
     const row = rowOf();
     max.focus();
     // still invalid: the error stays
@@ -1863,7 +1895,7 @@ async function confirmDialogs() {
     assert.ok(rowOf() === row, 'no re-render');
     assert.equal(max.getAttribute('aria-invalid'), null, 'valid: no longer marked');
     assert.equal(alerts().length, 0, 'valid: the error is gone');
-    assert.deepEqual(described(), [`rl-${role}-max_tokens-hint`], 'valid: described by its explanation only');
+    assert.deepEqual(described(), [], 'valid: no stale error description');
     assert.ok(!row.classList.contains('is-error'), 'the row is no longer marked');
     assert.ok(doc.activeElement === max, 'the field keeps the focus');
     // T18 M4: the retry dialog's rule: "1e3" and above 1000000 are refused

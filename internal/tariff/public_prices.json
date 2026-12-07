@@ -1,0 +1,40 @@
+{
+  "openai": {
+    "source": "https://developers.openai.com/api/docs/pricing",
+    "as_of": "2026-11-23",
+    "currency": "USD",
+    "unit": "per_1m_tokens",
+    "note": "Standard tier. The prices are for prompts of up to 272K tokens; long_context gives the prices above that, listed for two models. The page shows no date of its own: as_of is the day it was read.",
+    "models": [
+      {"id": "gpt-6.2-astra", "input": 8.00, "cached_input": 0.40, "output": 40.00},
+      {"id": "gpt-6.2-sol", "input": 2.00, "cached_input": 0.10, "output": 10.00,
+       "long_context": {"threshold_tokens": 272000, "input": 4.00, "cached_input": 0.20, "output": 15.00}},
+      {"id": "gpt-6.1-sol", "input": 2.00, "cached_input": 0.10, "output": 10.00},
+      {"id": "gpt-6.1-terra", "input": 1.00, "cached_input": 0.05, "output": 5.00},
+      {"id": "gpt-6-astra", "input": 10.00, "cached_input": 1.00, "output": 50.00},
+      {"id": "gpt-6-sol", "input": 2.00, "cached_input": 0.20, "output": 10.00},
+      {"id": "gpt-6-luna", "input": 0.10, "cached_input": 0.01, "output": 0.50},
+      {"id": "gpt-5.6-sol", "input": 4.00, "cached_input": 0.40, "output": 20.00,
+       "note": "The source page notes a promotional price for this model until 2026-11-30."},
+      {"id": "gpt-5.6-terra", "input": 2.00, "cached_input": 0.20, "output": 12.00},
+      {"id": "gpt-5.6-luna", "input": 0.20, "cached_input": 0.02, "output": 1.20},
+      {"id": "gpt-5.5", "input": 5.00, "cached_input": 0.50, "output": 30.00,
+       "long_context": {"threshold_tokens": 272000, "input": 10.00, "cached_input": 1.00, "output": 45.00}},
+      {"id": "gpt-5.4", "input": 2.50, "cached_input": 0.25, "output": 15.00}
+    ]
+  },
+  "anthropic": {
+    "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "as_of": "2026-11-23",
+    "currency": "USD",
+    "unit": "per_1m_tokens",
+    "note": "Standard prices; the page lists no API model ids and shows no date of its own: as_of is the day it was read. cache_write_5m / cache_write_1h are the 5-minute / 1-hour cache writes (the Claude Code CLI writes the 1-hour cache). Claude Haiku 5.5 costs more when the whole prompt (input, cache reads and writes) is over 100,000 tokens: long_context.",
+    "models": [
+      {"id": "claude-fable-5-2", "input": 8.00, "cached_input": 0.20, "output": 40.00, "cache_write_5m": 10.00, "cache_write_1h": 16.00},
+      {"id": "claude-opus-5-5", "input": 4.00, "cached_input": 0.20, "output": 20.00, "cache_write_5m": 5.00, "cache_write_1h": 8.00},
+      {"id": "claude-sonnet-5-5", "input": 2.00, "cached_input": 0.10, "output": 10.00, "cache_write_5m": 2.50, "cache_write_1h": 4.00},
+      {"id": "claude-haiku-5-5", "input": 0.10, "cached_input": 0.01, "output": 0.50, "cache_write_5m": 0.125, "cache_write_1h": 0.20,
+       "long_context": {"threshold_tokens": 100000, "input": 0.50, "cached_input": 0.05, "output": 2.50, "cache_write_5m": 0.625, "cache_write_1h": 1.00}}
+    ]
+  }
+}

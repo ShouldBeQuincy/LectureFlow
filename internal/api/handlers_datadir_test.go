@@ -62,6 +62,7 @@ func (e *ddEnv) pick(paths ...string) {
 
 // asWeb runs fn with the server in web mode (the env helpers send no token).
 func (e *ddEnv) asWeb(fn func()) {
+	e.srv.diag.waitStartup()
 	e.srv.desktop = nil
 	defer func() { e.srv.desktop = e.d }()
 	fn()
@@ -323,6 +324,61 @@ func devDataDir(t *testing.T) string {
 	return dir
 }
 
+func reviewImport(t *testing.T, e *ddEnv, path string) string {
+	t.Helper()
+	res, b := e.req("POST", "/api/app/import-preview", map[string]string{"path": path})
+	var v struct {
+		Review string `json:"review"`
+	}
+	if res.StatusCode != http.StatusOK || json.Unmarshal(b, &v) != nil || v.Review == "" {
+		t.Fatalf("review: %d %s", res.StatusCode, b)
+	}
+	return v.Review
+}
+
+func TestImportRejectsStaleReviewToken(t *testing.T) {
+	e := newDDEnv(t)
+	src := devDataDir(t)
+	e.pick(src)
+	review := reviewImport(t, e, src)
+	d, err := db.OpenDB(filepath.Join(src, relocate.DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = d.Exec(`UPDATE lecture SET title='Changed after preview' WHERE id='L1'`)
+	d.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, body := e.req("POST", "/api/app/import", map[string]string{"path": src, "review": review})
+	if res.StatusCode != http.StatusBadRequest || errCode(t, body) != "data_import.review_required" {
+		t.Fatalf("changed after preview: %d %s", res.StatusCode, body)
+	}
+}
+
+func TestImportStartEndpoint(t *testing.T) {
+	e := newDDEnv(t)
+	ctx := context.Background()
+	if err := e.srv.st.SetKV(ctx, relocate.KVImportDispatchPaused, "1"); err != nil {
+		t.Fatal(err)
+	}
+	res, b := e.req("GET", "/api/app/import-pause", nil)
+	if res.StatusCode != http.StatusOK || !bytes.Contains(b, []byte(`"paused":true`)) {
+		t.Fatalf("pause: %d %s", res.StatusCode, b)
+	}
+	res, b = e.req("POST", "/api/app/import-start", nil)
+	if res.StatusCode != http.StatusOK || !bytes.Contains(b, []byte(`"paused":false`)) {
+		t.Fatalf("start: %d %s", res.StatusCode, b)
+	}
+	if v, _, _ := e.srv.st.GetKV(ctx, relocate.KVImportDispatchPaused); v != "0" {
+		t.Fatalf("not persisted: %q", v)
+	}
+	res, b = e.req("POST", "/api/app/import-start", nil)
+	if res.StatusCode != http.StatusConflict || errCode(t, b) != "data_import.not_paused" {
+		t.Fatalf("repeat: %d %s", res.StatusCode, b)
+	}
+}
+
 // Import: refusals, then a real staging run and the restart.
 func TestDataImportFlow(t *testing.T) {
 	e := newDDEnv(t)
@@ -334,7 +390,19 @@ func TestDataImportFlow(t *testing.T) {
 	}
 	src := devDataDir(t)
 	e.pick(src)
+	res, b = e.req("POST", "/api/app/import-preview", map[string]string{"path": src})
+	var review struct {
+		Review       string                      `json:"review"`
+		Destinations relocate.ImportDestinations `json:"destinations"`
+	}
+	if res.StatusCode != http.StatusOK || json.Unmarshal(b, &review) != nil || review.Review == "" {
+		t.Fatalf("preview: %d %s", res.StatusCode, b)
+	}
 	res, b = e.req("POST", "/api/app/import", map[string]string{"path": src})
+	if res.StatusCode != http.StatusBadRequest || errCode(t, b) != "data_import.review_required" {
+		t.Fatalf("import without review: %d %s", res.StatusCode, b)
+	}
+	res, b = e.req("POST", "/api/app/import", map[string]string{"path": src, "review": review.Review})
 	if res.StatusCode != http.StatusAccepted {
 		t.Fatalf("%d %s", res.StatusCode, b)
 	}

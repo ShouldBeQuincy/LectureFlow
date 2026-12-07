@@ -139,6 +139,7 @@ type GPUStatus struct {
 
 // run is one running job.
 type run struct {
+	workerUse  WorkerUse // immutable once registered in running
 	job        model.Job
 	stage      Stage
 	res        ResourceKind
@@ -205,7 +206,7 @@ type run struct {
 	smu        sync.Mutex
 	stats      model.JobStats
 	statsDirty bool
-	cfgCost    func(model.JobStats) (float64, bool)
+	cfgCost    func(model.JobStats) model.RequestEstimate
 
 	// v3.2.x P1-c (llmstats.go), guarded by smu: the LLM calls that are not
 	// over, by call id, and when the run last showed life. now is the
@@ -214,6 +215,12 @@ type run struct {
 	callSeq  uint64
 	activity time.Time
 	now      func() time.Time
+
+	// oai-step4 (provider_hold.go), set by start before the run's goroutine,
+	// then read only: the LLM provider the job uses ("" for none), and the
+	// API pool's view of the run's request events (a provider's trial).
+	provider  string
+	onRequest func(RequestEvent)
 }
 
 // Scheduler moves jobs pending → queued → running → done|failed|cancelled
@@ -241,14 +248,22 @@ type Scheduler struct {
 	removeRetry    []time.Duration
 	fnDebounce     time.Duration
 
+	// Publication state exists only while a job has readers or notifications.
+	// Store reads and event receivers run outside this lock.
+	publicationMu sync.Mutex
+	publications  map[string]*jobPublisher
+
 	// scanMu is held by every scan, by Rerun until the rerun's transaction
 	// and file cleanup are complete, and by DeleteLecture until the rows and
 	// directories are gone, so no job of that lecture can start in between.
-	scanMu sync.Mutex
+	scanMu scanLock
 	// resumePending: Start left the incremental-translate resume to the
 	// first scan (control.go resumeIncremental). Set before the loop
 	// starts, then guarded by scanMu.
-	resumePending bool
+	resumePending  bool
+	resumeImported bool        // startup work postponed by the persisted import pause
+	nextReconcile  time.Time   // scanMu; back off if the database is still unavailable
+	reconcileRuns  atomic.Bool // a final write may have left an orphan running
 
 	mu       sync.Mutex
 	stages   map[string]Stage
@@ -321,8 +336,10 @@ type Scheduler struct {
 	// running pipeline asr jobs and self-tests; awakeHeld is the request's
 	// state; awakePending: the count returned to 0 and the release waits for
 	// the end of the first scan numbered above awakeDropScan (awakeScans
-	// numbers the scans). Guarded by mu: notices (the last PowerNoticeMax),
-	// and the last scan's power_* waits.
+	// numbers the scans); awakeRemote: the last scan's end found the remote
+	// backend needing the machine awake (RemoteAwaker, v3.3.x). Guarded by
+	// mu: notices (the last PowerNoticeMax), and the last scan's power_*
+	// waits.
 	keepAwake     func(on bool)
 	awakeMu       sync.Mutex
 	awakeN        int
@@ -330,6 +347,7 @@ type Scheduler struct {
 	awakePending  bool
 	awakeScans    uint64
 	awakeDropScan uint64
+	awakeRemote   bool
 	notices       []PowerNotice
 	powerWaitAC   int
 	powerNoDev    int
@@ -391,6 +409,14 @@ func New(o Options) (*Scheduler, error) {
 			s.pool = NewPool(o.Config, o.Store, PoolOptions{Now: s.now})
 		}
 	}
+	// oai-step4: a provider's wait began or ended: the pages are told (the
+	// resource bar reads ProviderWaits) and a scan decides at once.
+	s.pool.hmu.Lock()
+	s.pool.onWait = func() {
+		s.ev.Changed("system", "")
+		s.Kick()
+	}
+	s.pool.hmu.Unlock()
 	if s.gpuQ == nil {
 		s.gpuQ = NvidiaSMIQuery(o.Config.NvidiaSMI)
 		if o.GPUComputeCap == nil {
@@ -481,11 +507,18 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	s.baseCtx, s.baseCancel = context.WithCancel(ctx)
 	s.loopDone = make(chan struct{})
 	s.mu.Unlock()
-	if err := s.resumeIncremental(s.baseCtx); err != nil {
-		slog.Error("resume incremental translate", "err", err)
+	if err := state.ResumeGlossaryChecks(s.baseCtx, s.st, s.InvalidateCourseWith); err != nil {
+		slog.Warn("resume glossary invalidation", "err", err)
 	}
-	if err := s.resumeReviewFlags(s.baseCtx); err != nil {
-		slog.Error("resume glossary review flags", "err", err)
+	if s.importDispatchPaused(s.baseCtx) {
+		s.resumePending, s.resumeImported = true, true
+	} else {
+		if err := s.resumeIncremental(s.baseCtx); err != nil {
+			slog.Error("resume incremental translate", "err", err)
+		}
+		if err := s.resumeReviewFlags(s.baseCtx); err != nil {
+			slog.Error("resume glossary review flags", "err", err)
+		}
 	}
 	s.wg.Add(1)
 	go s.flusher()
@@ -620,7 +653,21 @@ func (s *Scheduler) scan() {
 	if ctx.Err() != nil || s.dispatchHeld() {
 		return
 	}
+	// An imported library can contain queued work. Keep every job in its
+	// existing state until the user starts dispatch from the workbench.
+	if s.importDispatchPaused(ctx) {
+		return
+	}
 	s.resumeDeferred(ctx) // the first scan: what Start left to it, before anything else
+	if !time.Now().Before(s.nextReconcile) && s.reconcileRuns.Swap(false) {
+		if err := s.recoverUntrackedRuns(ctx); err != nil {
+			s.nextReconcile = time.Now().Add(time.Second)
+			s.reconcileRuns.Store(true)
+			if ctx.Err() == nil {
+				slog.Warn("reconcile untracked runs", "err", err)
+			}
+		}
+	}
 	s.readPower()
 	s.syncVRAMBumps() // another model or precision on cuda:0 drops the raises after out of memory
 	s.processIncremental(ctx)
@@ -742,6 +789,12 @@ func (s *Scheduler) scan() {
 // ("" when started, or when no stage implementation is registered).
 func (s *Scheduler) tryStart(ctx context.Context, j model.Job, depsOK bool, sc *scanState) string {
 	s.mu.Lock()
+	// A retry can already be queued while the old attempt is finishing.
+	// Keep its ID reserved until it has returned all ID-keyed resources.
+	if s.running[j.ID] != nil {
+		s.mu.Unlock()
+		return ""
+	}
 	stg := s.stages[j.Stage]
 	nb, inBackoff := s.backoff[j.ID]
 	s.mu.Unlock()
@@ -803,16 +856,32 @@ func (s *Scheduler) tryStart(ctx context.Context, j model.Job, depsOK bool, sc *
 			return reason
 		}
 	case ResourceAPI:
-		p := s.providerOf(stg, j)
+		p, modelName := s.targetOf(stg, j)
 		// v2 P12.6: an offpeak_only provider starts no job in its peak period.
 		if w, until := s.pool.OffpeakWait(p, s.now()); w {
 			return OffpeakReason(until)
 		}
+		// oai-step4: a provider that waits (plan_limit, provider_auth) or is
+		// not verified yet starts no job, but its trial (provider_hold.go).
+		hold, trial, held := s.pool.providerGate(p, s.now())
+		if held && failsOnProviderWait[j.Stage] {
+			// It starts, gets the hold back from Acquire (nothing is sent)
+			// and fails (failsOnProviderWait); never the provider's probe.
+			hold, trial = "", false
+		}
+		if hold != "" && !trial {
+			return hold
+		}
 		if s.pool.Full(p) {
 			return model.WaitAPISlot
 		}
-		if s.pool.BudgetExceeded(ctx) {
+		// A provider outside the daily budget (a subscription) is not held
+		// by it.
+		if s.pool.countsTowardBudget(p) && s.pool.BudgetExceededForModel(ctx, p, modelName) {
 			return model.WaitBudget
+		}
+		if trial && !s.pool.takeTrial(p, j.ID, s.now()) {
+			return hold
 		}
 	}
 	s.start(ctx, r)
@@ -830,19 +899,24 @@ func backoffReason(left time.Duration) string {
 // (ProviderStage) is the fallback, e.g. for a lecture job without a valid
 // LLM snapshot, which the stage then fails with a readable error.
 func (s *Scheduler) providerOf(stg Stage, j model.Job) string {
+	p, _ := s.targetOf(stg, j)
+	return p
+}
+
+func (s *Scheduler) targetOf(stg Stage, j model.Job) (string, string) {
 	if j.Scope == model.ScopeLecture && !model.IsAuxStage(j.Stage) {
 		if snap, ok := model.ParseLLMSnapshot(j.ConfigSnapshot); ok {
-			return snap.ProviderID
+			return snap.ProviderID, snap.Model
 		}
 	} else if role := model.RoleOfStage(j.Stage); role != "" {
 		if t, err := s.set.RoleTarget(role); err == nil {
-			return t.ProviderID
+			return t.ProviderID, t.Model
 		}
 	}
 	if ps, ok := stg.(ProviderStage); ok {
-		return ps.Provider()
+		return ps.Provider(), ""
 	}
-	return ""
+	return "", ""
 }
 
 // cpuAuxLast moves the auxiliary tasks of the CPU pool (the stream task's
@@ -911,6 +985,7 @@ func (s *Scheduler) start(ctx context.Context, r *run) {
 	runCtx, cancelCause := context.WithCancelCause(s.baseCtx)
 	cancel := func() { cancelCause(nil) }
 	r.cancel, r.cancelCause, r.done = cancel, cancelCause, make(chan struct{})
+	r.workerUse = admittedWorkerUse(r)
 	r.startedAt, r.scopeID = time.Now(), r.job.ScopeID
 	s.mu.Lock()
 	s.running[r.job.ID] = r
@@ -931,10 +1006,13 @@ func (s *Scheduler) start(ctx context.Context, r *run) {
 		return nil
 	}); err != nil {
 		s.mu.Lock()
-		delete(s.running, r.job.ID)
+		if s.running[r.job.ID] == r {
+			delete(s.running, r.job.ID)
+		}
 		s.mu.Unlock()
 		cancel()
 		close(r.done)
+		s.pool.trialEnded(r.job.ID, false) // a provider's trial it was given (tryStart) is free again
 		if !errors.Is(err, state.ErrConflict) && ctx.Err() == nil {
 			slog.Error("scheduler queued→running", "job", r.job.ID, "err", err)
 		}
@@ -963,6 +1041,9 @@ func (s *Scheduler) start(ctx context.Context, r *run) {
 	r.accounted = r.job.Stats
 	r.smu.Lock()
 	r.stats = r.job.Stats
+	if r.stats.RestoreRecordedCost() {
+		r.statsDirty = true
+	}
 	if r.stats.Warning != "" || r.stats.WarningInfo != nil {
 		// A new attempt starts without the previous attempt's warning
 		// (Gate B ruling 4) and its coded form; persisted on the next flush.
@@ -997,15 +1078,21 @@ func (s *Scheduler) start(ctx context.Context, r *run) {
 	r.smu.Unlock()
 	// estimated_cost with the prices of the provider the job runs with (its
 	// snapshot's provider for lecture jobs, A5.1 prices live on the provider).
-	stage, provider := r.job.Stage, s.providerOf(r.stage, r.job)
-	r.cfgCost = func(d model.JobStats) (float64, bool) {
+	provider, modelName := s.targetOf(r.stage, r.job)
+	r.cfgCost = func(d model.JobStats) model.RequestEstimate {
 		if provider == "" {
-			return EstimateCost(s.cfg, stage, d)
+			cost, ok := EstimateCost(s.cfg, r.job.Stage, d)
+			return model.RequestEstimate{Amount: cost, Currency: "CNY", Priced: ok}
 		}
-		return s.pool.ProviderCost(provider, d.PromptTokens, d.CacheHitTokens, d.CompletionTokens)
+		return s.pool.estimate(provider, modelName, s.now(), d.PromptTokens, d.CacheHitTokens, d.CompletionTokens)
 	}
 	r.live = true
 	r.wmu.Unlock()
+	// oai-step4: the provider a wait signal without an id holds, and the
+	// request events a provider's trial is decided on (provider_hold.go).
+	jobID := r.job.ID
+	r.provider = provider
+	r.onRequest = func(ev RequestEvent) { s.pool.trialEvent(jobID, ev) }
 	// FIFO key for the API pool (any stage may call the LLM), looked up once
 	// here so Acquire never queries the database for it.
 	s.pool.setPriority(r.job, s.scopeCreated(ctx, r.job))
@@ -1200,8 +1287,23 @@ func (s *Scheduler) flusher() {
 }
 
 func (s *Scheduler) flushRun(r *run) {
+	var progress *model.Job
 	r.wmu.Lock()
-	defer r.wmu.Unlock()
+	defer func() {
+		if progress == nil {
+			r.wmu.Unlock()
+			return
+		}
+		// Reserve the progress snapshot before finish can take wmu. Release
+		// the writer before this or any other publisher can deliver it.
+		s.publicationMu.Lock()
+		drain := s.queueJobLocked(progress.ID, func() { s.ev.Job(*progress) })
+		r.wmu.Unlock()
+		s.publicationMu.Unlock()
+		if drain != nil {
+			drain()
+		}
+	}()
 	if !r.live || r.finished {
 		return
 	}
@@ -1229,7 +1331,7 @@ func (s *Scheduler) flushRun(r *run) {
 	if announce || changed {
 		j := r.job
 		j.Status, j.Progress, j.Stats = model.StatusRunning, r.lastFlush, st
-		s.ev.Job(j)
+		progress = &j
 	}
 }
 
@@ -1257,9 +1359,84 @@ func (s *Scheduler) sampleVRAM(ctx context.Context, r *run) {
 	}
 }
 
+// retryFinalWrite retries only the database write, independently of worker
+// cancellation. A CAS conflict means the row is no longer ours to finish.
+func retryFinalWrite(write func(context.Context) error) error {
+	// The first attempt has no deadline, as before the retries existed: a
+	// write that waits for the one database connection is slow, not failed,
+	// and giving it up would run a finished stage again. Only the retries
+	// after a failure share a deadline.
+	err := write(context.Background())
+	if err == nil || errors.Is(err, state.ErrConflict) || errors.Is(err, db.ErrNotFound) {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for _, delay := range [...]time.Duration{150 * time.Millisecond, 450 * time.Millisecond, 1350 * time.Millisecond} {
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(delay):
+		}
+		err = write(ctx)
+		if err == nil || errors.Is(err, state.ErrConflict) || errors.Is(err, db.ErrNotFound) {
+			break
+		}
+	}
+	return err
+}
+
+// recoverUntrackedRuns is called with scanMu held: no new attempt can start
+// between the ownership check and the running CAS. A live run can finish
+// concurrently, in which case the CAS simply loses.
+func (s *Scheduler) recoverUntrackedRuns(ctx context.Context) error {
+	jobs, err := s.st.ListCurrentJobsByStatus(ctx, model.StatusRunning)
+	if err != nil {
+		return err
+	}
+	for _, j := range jobs {
+		s.mu.Lock()
+		tracked := s.running[j.ID] != nil
+		s.mu.Unlock()
+		if tracked {
+			continue
+		}
+		var review model.Job
+		if j.Stage == model.StageGlossaryReview {
+			// If reading the resulting end fails, leave the running row eligible
+			// for the next scan. Consuming dirty first could replace the only
+			// review whose failed end still needs its fallback.
+			err = s.st.Tx(ctx, func(tx db.Store) error {
+				if err := state.RecoverInterruptedJob(ctx, tx, j); err != nil {
+					return err
+				}
+				var readErr error
+				review, readErr = tx.GetJob(ctx, j.ID)
+				return readErr
+			})
+		} else {
+			err = state.RecoverInterruptedJob(ctx, s.st, j)
+		}
+		if err != nil {
+			if errors.Is(err, state.ErrConflict) {
+				continue
+			}
+			return err
+		}
+		if j.Stage == model.StageGlossaryReview {
+			if ran, changed := s.fallbackAfterReview(ctx, review); ran {
+				s.announceFallback(ctx, j.ScopeID, changed)
+			}
+			s.reviewEnded(ctx, j.ScopeID)
+		}
+		s.emit(ctx, j.ID)
+	}
+	return nil
+}
+
 // finish records the outcome of a run and returns the status it left the
 // job in.
-func (s *Scheduler) finish(r *run, runErr error, took time.Duration) string {
+func (s *Scheduler) finish(r *run, runErr error, took time.Duration) (outcome string) {
 	ctx := context.Background()
 	id := r.job.ID
 	s.mu.Lock()
@@ -1293,41 +1470,48 @@ func (s *Scheduler) finish(r *run, runErr error, took time.Duration) string {
 	// any status change (also on failure, cancel and shutdown), and make sure
 	// no flush lands after the final transition.
 	r.wmu.Lock()
-	final := s.persistStatsLocked(ctx, r, func(st *model.JobStats) {
-		st.DurationMS = took.Milliseconds()
-		st.Status = ""              // transient worker status (e.g. downloading_model)
-		st.LLM = settledLLM(st.LLM) // v3.2.x P1-c: nothing in flight any more; the attempts stay
-		if peak > 0 {
-			st.VRAMPeakMB = int64(peak)
+	final, _ := r.statsSnapshot()
+	final.DurationMS = took.Milliseconds()
+	final.Status = ""                 // transient worker status (e.g. downloading_model)
+	final.LLM = settledLLM(final.LLM) // v3.2.x P1-c: nothing in flight any more; the attempts stay
+	if peak > 0 {
+		final.VRAMPeakMB = int64(peak)
+	}
+	if remoteRun {
+		final.Remote = nil // the hover card's sub-steps belong to the running remote run
+	}
+	switch {
+	case runErr == nil:
+		final.ASRResume = nil // done: no checkpoint to continue from (power_event stays)
+	case handBack && remoteBusy(runErr):
+		// colabfix: the runtime was being released or started — not
+		// a hand-back: the pin stays and Colab may take it again.
+		final.RemoteRequeues++
+	case handBack:
+		final.RemoteRequeues++
+		final.RemotePin = false
+		final.RemoteFallback = remoteErrorInfo(runErr)
+	case power:
+		final.PowerInterrupts++
+		final.ASRResume = &model.ASRResume{DeviceID: r.device, Backend: model.DeviceBackend(r.device), At: at}
+		if !quiet {
+			final.PowerEvent = &model.PowerEvent{Code: powerCode, At: at, FromDevice: r.device, ToDevice: powerTo}
 		}
-		if remoteRun {
-			st.Remote = nil // the hover card's sub-steps belong to the running remote run
-		}
-		switch {
-		case runErr == nil:
-			st.ASRResume = nil // done: no checkpoint to continue from (power_event stays)
-		case handBack && remoteBusy(runErr):
-			// colabfix: the runtime was being released or started — not
-			// a hand-back: the pin stays and Colab may take it again.
-			st.RemoteRequeues++
-		case handBack:
-			st.RemoteRequeues++
-			st.RemotePin = false
-			st.RemoteFallback = remoteErrorInfo(runErr)
-		case power:
-			st.PowerInterrupts++
-			st.ASRResume = &model.ASRResume{DeviceID: r.device, Backend: model.DeviceBackend(r.device), At: at}
-			if !quiet {
-				st.PowerEvent = &model.PowerEvent{Code: powerCode, At: at, FromDevice: r.device, ToDevice: powerTo}
-			}
-		}
-	})
+	}
+	err := retryFinalWrite(func(ctx context.Context) error { return s.st.SetJobStats(ctx, id, final) })
+	statsWriteResult(r, err, true)
 	r.finished = true
 	endProgressWriteLog(r) // no flush comes after this
 	r.wmu.Unlock()
 	defer func() {
 		s.mu.Lock()
-		delete(s.running, id)
+		if s.running[id] == r {
+			s.pool.clearPriority(id)
+			delete(s.running, id)
+			if outcome == "" {
+				s.reconcileRuns.Store(true)
+			}
+		}
 		s.mu.Unlock()
 		if r.awake {
 			s.awake(-1)
@@ -1337,7 +1521,6 @@ func (s *Scheduler) finish(r *run, runErr error, took time.Duration) string {
 			s.rem.runEnded = true
 			s.mu.Unlock()
 		}
-		s.pool.clearPriority(id)
 		s.emit(ctx, id)
 	}()
 
@@ -1349,6 +1532,21 @@ func (s *Scheduler) finish(r *run, runErr error, took time.Duration) string {
 	if runErr != nil && !userCancel && isCUDAOOM(runErr) {
 		s.raiseVRAMAfterOOM(r) // before the retry is queued (R37 S5)
 	}
+	// oai-step4 (provider_hold.go): a wait signal from the service holds its
+	// provider before the job goes back to the queue, so no scan starts it
+	// (or another job of that provider) in between; one the API pool handed
+	// back for a provider already held renews nothing. A stage of
+	// failsOnProviderWait is not requeued: it fails below (default), as any
+	// permanent error. A provider's trial ends with the run.
+	wait, waiting := providerWaitOf(r, runErr)
+	waiting = waiting && !userCancel && !handBack && !power
+	if waiting && !fromHold(runErr) {
+		s.pool.holdProvider(wait)
+	}
+	// A login change with a current sign-in re-admits every stage through
+	// the queue. An ended hold alone does not imply a login change.
+	requeueWait := waiting && (!failsOnProviderWait[r.job.Stage] || IsLoginChangedRequeue(runErr))
+	s.pool.trialEnded(id, runErr == nil)
 	empty := ""
 	switch {
 	case runErr == nil:
@@ -1357,7 +1555,9 @@ func (s *Scheduler) finish(r *run, runErr error, took time.Duration) string {
 		// A stage that finished with a partial problem (stats.warning, e.g.
 		// repair chunks without patches, SPEC §6.4) is done with job.error set.
 		doneErr := final.Warning
-		if err := state.TransitionJob(ctx, s.st, id, model.StatusRunning, model.StatusDone, db.JobFinish{Error: &doneErr, Progress: &one}); err != nil {
+		if err := retryFinalWrite(func(ctx context.Context) error {
+			return state.TransitionJob(ctx, s.st, id, model.StatusRunning, model.StatusDone, db.JobFinish{Error: &doneErr, Progress: &one})
+		}); err != nil {
 			slog.Error("job running→done", "job", id, "err", err)
 			return ""
 		}
@@ -1368,19 +1568,35 @@ func (s *Scheduler) finish(r *run, runErr error, took time.Duration) string {
 		}
 		return model.StatusDone
 	case userCancel:
-		if err := state.TransitionJob(ctx, s.st, id, model.StatusRunning, model.StatusCancelled, db.JobFinish{Error: &empty}); err != nil {
+		if err := retryFinalWrite(func(ctx context.Context) error {
+			return state.TransitionJob(ctx, s.st, id, model.StatusRunning, model.StatusCancelled, db.JobFinish{Error: &empty})
+		}); err != nil {
 			slog.Error("job running→cancelled", "job", id, "err", err)
 			return ""
 		}
 		slog.Info("job cancelled", "job", id, "stage", r.job.Stage)
 		return model.StatusCancelled
 	case handBack:
-		s.remoteRequeue(ctx, r, runErr)
+		if err := retryFinalWrite(func(ctx context.Context) error {
+			j, err := s.st.GetJob(ctx, id)
+			if err != nil || !j.IsCurrent || j.Attempt != r.job.Attempt || j.Status != model.StatusRunning {
+				return err
+			}
+			s.remoteRequeue(ctx, r, runErr)
+			j, err = s.st.GetJob(ctx, id)
+			if err == nil && j.IsCurrent && j.Status == model.StatusRunning {
+				return errors.New("remote hand-back did not requeue job")
+			}
+			return err
+		}); err != nil {
+			slog.Error("job remote requeue", "job", id, "err", err)
+			return ""
+		}
 		return model.StatusQueued
 	case power:
 		// running → failed → queued in one transaction (§4.7 pattern; no
 		// retry limit, job.error cleared, no failure notification).
-		if err := state.PowerRequeue(ctx, s.st, id); err != nil {
+		if err := retryFinalWrite(func(ctx context.Context) error { return state.PowerRequeue(ctx, s.st, id) }); err != nil {
 			slog.Error("job power requeue", "job", id, "err", err)
 			return ""
 		}
@@ -1393,6 +1609,28 @@ func (s *Scheduler) finish(r *run, runErr error, took time.Duration) string {
 		if !quiet {
 			s.addPowerNotice(powerCode, id, r.scopeID, dev)
 		}
+		return model.StatusQueued
+	case requeueWait:
+		// Not a failure and not retried: back to the queue (no backoff, no
+		// try used up), the signal's coded error kept for the stage card.
+		// The hold as the pool keeps it (a reset time it did not take is
+		// not shown); "" when it already ended: the next scan decides.
+		reason := s.pool.holdReason(wait.ProviderID)
+		jobError := state.EncodeJobError(wait.Err)
+		if IsLoginChangedRequeue(runErr) {
+			jobError = ""
+		}
+		if err := retryFinalWrite(func(ctx context.Context) error { return s.providerWaitRequeue(ctx, id, jobError) }); err != nil {
+			slog.Error("job requeue for a provider that waits", "job", id, "err", err)
+			return ""
+		}
+		if reason != "" {
+			s.mu.Lock()
+			s.reasons[id] = reason // until the next scan says it again
+			s.mu.Unlock()
+		}
+		slog.Info("job waits for its LLM provider; back in the queue", "job", id, "stage", r.job.Stage,
+			"provider", wait.ProviderID, "waiting_for", reason, "code", codeOf(wait.Err))
 		return model.StatusQueued
 	default:
 		// v2 P14.3 (ruling 6): a coded error is stored as its ErrorInfo JSON.
@@ -1417,7 +1655,12 @@ func (s *Scheduler) finish(r *run, runErr error, took time.Duration) string {
 		}
 		// running → failed (→ queued) in one transaction: no intermediate
 		// "failed" is ever committed or emitted for a job that will retry.
-		requeued, err := state.FailJob(ctx, s.st, id, msg, retry)
+		var requeued bool
+		err := retryFinalWrite(func(ctx context.Context) error {
+			var err error
+			requeued, err = state.FailJob(ctx, s.st, id, msg, retry)
+			return err
+		})
 		if err != nil || !requeued {
 			s.mu.Lock()
 			delete(s.backoff, id)
@@ -1458,15 +1701,114 @@ func (s *Scheduler) postRunStaleCheck(r *run) {
 
 // ---------- events ----------
 
-func (s *Scheduler) emit(ctx context.Context, jobID string) {
-	j, err := s.st.GetJob(context.WithoutCancel(ctx), jobID)
-	if err != nil {
-		return
-	}
-	s.emitJob(ctx, j)
+type jobPublisher struct {
+	readers int
+	version uint64 // increments when a snapshot is queued, including during a read
+	pending []func()
 }
 
+func (s *Scheduler) publisherLocked(id string) *jobPublisher {
+	if s.publications == nil {
+		s.publications = make(map[string]*jobPublisher)
+	}
+	p := s.publications[id]
+	if p == nil {
+		p = &jobPublisher{}
+		s.publications[id] = p
+	}
+	return p
+}
+
+// The first caller drains the queue. A receiver can enqueue another event
+// for this job without waiting for its own callback to return.
+func (s *Scheduler) queueJobLocked(id string, deliver func()) func() {
+	p := s.publisherLocked(id)
+	p.version++
+	p.pending = append(p.pending, deliver)
+	if len(p.pending) != 1 {
+		return nil
+	}
+	return func() { s.drainJob(id, p, deliver) }
+}
+
+func (s *Scheduler) drainJob(id string, p *jobPublisher, deliver func()) {
+	var firstPanic any
+	for {
+		func() {
+			// Release the queue and deliver any later completion even if a receiver panics.
+			defer func() {
+				if v := recover(); v != nil && firstPanic == nil {
+					firstPanic = v
+				}
+			}()
+			deliver()
+		}()
+		s.publicationMu.Lock()
+		p.pending[0] = nil
+		p.pending = p.pending[1:]
+		if len(p.pending) == 0 {
+			if p.readers == 0 {
+				delete(s.publications, id)
+			}
+			s.publicationMu.Unlock()
+			break
+		}
+		deliver = p.pending[0]
+		s.publicationMu.Unlock()
+	}
+	if firstPanic != nil {
+		panic(firstPanic)
+	}
+}
+
+func (s *Scheduler) emit(ctx context.Context, id string) {
+	ctx = context.WithoutCancel(ctx)
+	s.publicationMu.Lock()
+	p := s.publisherLocked(id)
+	p.readers++
+	observed := p.version
+	s.publicationMu.Unlock()
+	defer func() {
+		s.publicationMu.Lock()
+		p.readers--
+		if p.readers == 0 && len(p.pending) == 0 {
+			delete(s.publications, id)
+		}
+		s.publicationMu.Unlock()
+	}()
+	for {
+		j, err := s.st.GetJob(ctx, id)
+		if err != nil {
+			return
+		}
+		s.publicationMu.Lock()
+		// A notification during GetJob can be newer than this row. Read again
+		// before enqueueing, so a completed job never receives that old status.
+		if p.version != observed {
+			observed = p.version
+			s.publicationMu.Unlock()
+			continue
+		}
+		drain := s.queueJobLocked(id, func() { s.publishJob(ctx, j) })
+		s.publicationMu.Unlock()
+		if drain != nil {
+			drain()
+		}
+		return
+	}
+}
+
+// Keep the committed snapshot, including a short-lived running transition.
 func (s *Scheduler) emitJob(ctx context.Context, j model.Job) {
+	s.publicationMu.Lock()
+	drain := s.queueJobLocked(j.ID, func() { s.publishJob(ctx, j) })
+	s.publicationMu.Unlock()
+	if drain != nil {
+		drain()
+	}
+}
+
+func (s *Scheduler) publishJob(ctx context.Context, j model.Job) {
 	s.ev.Job(j)
 	switch j.Scope {
 	case model.ScopeLecture:
@@ -1485,7 +1827,9 @@ func (s *Scheduler) emitScope(ctx context.Context, scope, scopeID string) {
 	if err != nil {
 		return
 	}
+	// Use the list for membership. A concurrent transition can make its
+	// captured status stale before this notification reaches a subscriber.
 	for _, j := range jobs {
-		s.emitJob(ctx, j)
+		s.emit(ctx, j.ID)
 	}
 }

@@ -15,37 +15,31 @@
 
 ## 1. GitHub CI
 
-**你需要准备什么**：对 GitHub 仓库有写权限的账号；把本地 `master` 推送到仓库（由负责人或你完成）。
+公开仓库只有 `main` 分支。维护者用发布脚本从本地开发历史生成公开提交，核对提交内容后推送 `main`。验收时，在 **Actions** 里按提交 SHA 找到这次推送的运行。
 
-### 推送后（每次推送都会运行）
+### 推送 main 后
 
-1. 打开仓库的 **Actions** 页面，找到这次推送触发的运行。
-   应该看到两个工作流：**CI** 与 **License audit**（**CLA** 只在 Pull Request 上运行，推送时不出现是正常的）。
-2. 打开 **CI**，应该看到 3 个作业，全部为绿色：
+| 工作流 | 要检查的作业 |
+|---|---|
+| **CI** | `ffmpeg-windows`、`aria2c-macos`、`ffmpeg-macos` 分别构建对应平台的工具。`go`、`python`、`desktop` 各有 `windows-latest` 和 `macos-15` 两个矩阵作业，两边都要检查。 |
+| **CI** | `go-race` 在 Linux 上检查数据竞态，仅供参考（`continue-on-error`）。即使工作流是绿色，也要打开这个作业查看测试步骤。 |
+| **License audit** | `audit` 检查依赖许可证和 SPDX 文件头。 |
+| **Extension** | `extension` 检查平台对策文件、单元测试、打包和 Firefox 扩展规范。`e2e` 运行 Chromium 端到端测试。 |
 
-   | 作业 | 内容 | 大约用时 |
-   |---|---|---|
-   | `ffmpeg-windows` | 在 Linux 上交叉编译 Windows 用的 LGPL ffmpeg（第一次较慢，之后命中缓存） | 首次 20–40 分钟 |
-   | `test (windows-latest)` | Go vet、Go 测试、Python worker 测试、桌面外壳单元测试、许可证审计 | 10–20 分钟 |
-   | `test (macos-15)` | Go vet、Go 测试、`GOOS=darwin` 构建、Python 测试、桌面外壳单元测试 | 10–20 分钟 |
+**CLA** 的 `cla` 由拉取请求相关事件或新评论触发，推送分支时无需检查。除仅供参考的 `go-race` 外，上表所有作业都应通过。回报任何失败，包括竞态检测失败。写下作业名、矩阵系统和失败步骤，并附上该步骤日志中第一处报错前后约 30 行。
 
-3. 打开 **License audit**，作业 `audit` 应为绿色（依赖许可证审计 + SPDX 文件头两步）。
+### 打发布标签后（生成草稿 Release）
 
-**哪些失败要回报**：任何一个红色作业都要回报。在回报里写作业名、失败的步骤名（例如 `Go tests`、`Python worker tests`、`Desktop unit tests`），并附上该步骤日志里**第一处**报错前后约 30 行（复制文本即可，不要整份日志）。`test (macos-15)` 的结果最重要：macOS 版的 ffmpeg 构建在 3.1.0 加入了 dav1d。
-
-### 打 tag 后（生成草稿 Release）
-
-1. tag 必须与应用版本一致：当前是 **`v3.2.0`**（见 `desktop/package.json` 的 `version`）。只推送这一个 tag：`git push origin v3.2.0`。
-   **不要用 `git push --tags`**：仓库里已有 `v2`、`v3` 等旧 tag，它们也会触发发布流程，并在 “Tag matches the app version” 一步失败（这种失败可以忽略，但会造成干扰）。
+1. 下文的 `X.Y.Z` 代表待发提交中 `desktop/package.json` 的完整 `version` 值，文件名和签名示例也用这个值。验收通过后，维护者在已核对的公开 `main` 提交上打发布标签 `vX.Y.Z`，核对标签指向的提交，只推送这个标签（`git push origin vX.Y.Z`）。不要用 `git push --tags`：本地的其他标签不属于公开仓库。
 2. Actions 中应该出现工作流 **Release**，作业：`ffmpeg-windows` → `build (windows-latest)`、`build (macos-15)`，与之并行的 `sources`（收集对应源码），最后 `draft-release`，全部为绿色。
    `build` 作业里有一步 “Smoke test the packaged app”，它启动打包好的应用做冒烟测试，失败要回报。
-3. 打开仓库的 **Releases** 页面，应该看到一个标为 **Draft** 的 `LectureFlow 3.2.0`（草稿只有有写权限的人能看到，不会自动发布）。附件应包括：
-   - `LectureFlow-Setup-3.2.0-x64.exe`、`LectureFlow-3.2.0-x64-portable.exe`
-   - `LectureFlow-3.2.0-arm64.dmg` 与 `LectureFlow-3.2.0-arm64-mac.zip`
+3. 打开仓库的 **Releases** 页面，应该看到一个标为 **Draft** 的 `LectureFlow X.Y.Z`（草稿只有有写权限的人能看到，不会自动发布）。附件应包括：
+   - `LectureFlow-Setup-X.Y.Z-x64.exe`、`LectureFlow-X.Y.Z-x64-portable.exe`
+   - `LectureFlow-X.Y.Z-arm64.dmg` 与 `LectureFlow-X.Y.Z-arm64-mac.zip`
    - 若干 `.blockmap`
    - `size-report-Windows.md/.json`、`size-report-macOS.md/.json`
    - `update.json`：CI 生成的应用内更新清单，**未签名**。维护者签名后再上传 `update.json.minisig`（见下面“应用内更新”），所以刚生成的草稿里还没有它
-   - 四个对应源码包（GPL / LGPL）：`LectureFlow-3.2.0-source-ffmpeg-windows-x64.tar`、`LectureFlow-3.2.0-source-ffmpeg-darwin-arm64.tar`、`LectureFlow-3.2.0-source-aria2c-windows-x64.tar`、`LectureFlow-3.2.0-source-aria2c-darwin-arm64.tar`
+   - 四个对应源码包（GPL / LGPL）：`LectureFlow-X.Y.Z-source-ffmpeg-windows-x64.tar`、`LectureFlow-X.Y.Z-source-ffmpeg-darwin-arm64.tar`、`LectureFlow-X.Y.Z-source-aria2c-windows-x64.tar`、`LectureFlow-X.Y.Z-source-aria2c-darwin-arm64.tar`
    Release 正文是两份大小报告，后面附一节源码附件说明。安装包应**不超过 250 MB**；超过时报告里会列出最大的几项，把这部分抄进回报。
 4. 不要点 “Publish release”，由负责人决定。
 
@@ -57,12 +51,12 @@
 2. 维护者在自己的电脑上签名（私钥文件和密码只在维护者的电脑上，不交给任何人，CI 也拿不到）：
 
    ```
-   gh release download v3.2.0 --repo ShouldBeQuincy/LectureFlow --pattern update.json --dir release-v3.2.0
-   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release\sign-update.ps1 -SecretKey <私钥文件> -Manifest release-v3.2.0\update.json -PublicKey <公钥文件>
-   gh release upload v3.2.0 release-v3.2.0\update.json.minisig --repo ShouldBeQuincy/LectureFlow
+   gh release download vX.Y.Z --repo ShouldBeQuincy/LectureFlow --pattern update.json --dir release-vX.Y.Z
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release\sign-update.ps1 -SecretKey <私钥文件> -Manifest release-vX.Y.Z\update.json -PublicKey <公钥文件>
+   gh release upload vX.Y.Z release-vX.Y.Z\update.json.minisig --repo ShouldBeQuincy/LectureFlow
    ```
 
-   脚本用可信注释 `lectureflow update version:3.2.0` 签名，minisign 自己问密码，带 `-PublicKey` 时签完立即验证。签名之后不要再改 `update.json`：改一个字节，所有安装都会拒绝它。macOS / Linux 用 `scripts/release/sign-update.sh`，细节见 `scripts/release/README.md`。
+   脚本用可信注释 `lectureflow update version:X.Y.Z` 签名，minisign 自己问密码，带 `-PublicKey` 时签完立即验证。签名之后不要再改 `update.json`：改一个字节，所有安装都会拒绝它。macOS / Linux 用 `scripts/release/sign-update.sh`，细节见 `scripts/release/README.md`。
 3. 把 Release **发布为正式版**，不要勾“预发布”：稳定渠道读的 `releases/latest/download/update.json` 不会指向草稿或预发布（预发布只有测试渠道能看到）。
 4. 检查：装着上一个版本（3.2.0 或更新）的电脑，在 **设置 → 应用 → 立即检查** 应显示“有新版本”；刚装好的这个版本应显示“已是最新版本”。没有上传 `.minisig` 或签错时，显示“检查更新失败”，详情里是签名问题。
 
@@ -70,24 +64,24 @@
 
 ### English: GitHub CI
 
-**What you need**: a GitHub account with write access to the repository; the local `master` branch pushed to it.
+The public repository has one branch, `main`. The maintainer uses the release script to generate the public commit from local development history, reviews its contents and pushes `main`. In **Actions**, use the commit SHA to find the runs for that push.
 
-**After a push** (runs on every push)
+**After a push to main**
 
-1. Open the repository's **Actions** tab. You should see two workflows for the push: **CI** and **License audit** (**CLA** runs only on pull requests; its absence is expected).
-2. **CI** has three jobs, all green:
-   - `ffmpeg-windows`: cross-builds the LGPL ffmpeg for Windows on Linux (slow the first time, 20–40 min; cached afterwards);
-   - `test (windows-latest)`: Go vet, Go tests, Python worker tests, desktop unit tests, licence audit;
-   - `test (macos-15)`: Go vet, Go tests, a `GOOS=darwin` build, Python tests, desktop unit tests.
-3. **License audit**: job `audit` is green (dependency licences and SPDX headers).
+| Workflow | Jobs to check |
+|---|---|
+| **CI** | `ffmpeg-windows`, `aria2c-macos` and `ffmpeg-macos` build the tools for their respective platforms. Check both matrix runs (`windows-latest` and `macos-15`) for each of `go`, `python` and `desktop`. |
+| **CI** | `go-race` checks for data races on Linux. It is advisory (`continue-on-error`). Inspect its test step even if the workflow is green. |
+| **License audit** | `audit` checks dependency licences and SPDX headers. |
+| **Extension** | `extension` checks platform profiles, runs unit tests, builds the packages and lints the Firefox extension. `e2e` runs end-to-end tests in Chromium. |
 
-**Report any red job**: the job name, the failing step name, and about 30 lines around the **first** error in that step's log (text, not the whole log). `test (macos-15)` matters most: the macOS parts have never run on a Mac or in CI before.
+The **CLA** job `cla` runs on pull request events or new comments. A branch push does not trigger it. All jobs in the table except the advisory `go-race` should pass. Report every failure, including race detector failures. Include the job name, matrix OS, failing step and about 30 lines around the first error in that step's log.
 
-**After a tag** (draft release)
+**After a release tag (draft release)**
 
-1. The tag must match the app version: **`v3.2.0`** (`version` in `desktop/package.json`). Push only that tag: `git push origin v3.2.0`. **Do not use `git push --tags`**: older tags such as `v2` and `v3` would also start the release workflow and fail at "Tag matches the app version" (harmless, but noisy).
+1. Throughout this guide, replace `X.Y.Z` with the full `version` value in the release commit's `desktop/package.json`, including in filenames and signing examples. After acceptance, the maintainer tags the reviewed public `main` commit as `vX.Y.Z`, checks which commit the tag points to and pushes only that release tag (`git push origin vX.Y.Z`). Do not use `git push --tags`: other local tags do not belong in the public repository.
 2. Workflow **Release** runs `ffmpeg-windows` → `build (windows-latest)` and `build (macos-15)`, with `sources` (collects the corresponding source) beside them, then `draft-release`, all green. Report a failure of the step "Smoke test the packaged app".
-3. **Releases** shows a **Draft** `LectureFlow 3.2.0` (visible only to people with write access; nothing is published automatically) with the Windows installer and portable `.exe`, `LectureFlow-3.2.0-arm64.dmg` plus `LectureFlow-3.2.0-arm64-mac.zip`, `.blockmap` files, `size-report-Windows.*` / `size-report-macOS.*`, the **unsigned** in-app update manifest `update.json` (the maintainer uploads `update.json.minisig` after signing it, see "In-app update" below, so a fresh draft does not have it yet), and the four corresponding-source archives (GPL / LGPL) `LectureFlow-3.2.0-source-ffmpeg-windows-x64.tar`, `…-source-ffmpeg-darwin-arm64.tar`, `…-source-aria2c-windows-x64.tar` and `…-source-aria2c-darwin-arm64.tar`. The release text is the two size reports followed by a section on the source archives. Installers should be **250 MB or less**; if not, copy the "largest items" part of the size report into your report.
+3. **Releases** shows a **Draft** `LectureFlow X.Y.Z` (visible only to people with write access; nothing is published automatically) with `LectureFlow-Setup-X.Y.Z-x64.exe` and `LectureFlow-X.Y.Z-x64-portable.exe`, `LectureFlow-X.Y.Z-arm64.dmg` plus `LectureFlow-X.Y.Z-arm64-mac.zip`, `.blockmap` files, `size-report-Windows.*` / `size-report-macOS.*`, the **unsigned** in-app update manifest `update.json` (the maintainer uploads `update.json.minisig` after signing it, see "In-app update" below, so a fresh draft does not have it yet), and the four corresponding-source archives (GPL / LGPL) `LectureFlow-X.Y.Z-source-ffmpeg-windows-x64.tar`, `…-source-ffmpeg-darwin-arm64.tar`, `…-source-aria2c-windows-x64.tar` and `…-source-aria2c-darwin-arm64.tar`. The release text is the two size reports followed by a section on the source archives. Installers should be **250 MB or less**; if not, copy the "largest items" part of the size report into your report.
 4. Do not click "Publish release"; the maintainer decides.
 
 **In-app update (from 3.2.0 on).** The installers carry the update signing key (minisign, key id `0FAC4F1B6C17636D`): the desktop app checks, downloads and, at its next start, installs updates itself and no longer loads electron-updater. At most once a day it requests `https://github.com/<repo>/releases/latest/download/update.json` (stable channel) and accepts only an `update.json` signed with that key. So for every release:
@@ -96,12 +90,12 @@
 2. The maintainer signs it on their own computer (the secret key file and its password stay there; nobody else, CI included, gets them):
 
    ```
-   gh release download v3.2.0 --repo ShouldBeQuincy/LectureFlow --pattern update.json --dir release-v3.2.0
-   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release\sign-update.ps1 -SecretKey <secret key file> -Manifest release-v3.2.0\update.json -PublicKey <public key file>
-   gh release upload v3.2.0 release-v3.2.0\update.json.minisig --repo ShouldBeQuincy/LectureFlow
+   gh release download vX.Y.Z --repo ShouldBeQuincy/LectureFlow --pattern update.json --dir release-vX.Y.Z
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release\sign-update.ps1 -SecretKey <secret key file> -Manifest release-vX.Y.Z\update.json -PublicKey <public key file>
+   gh release upload vX.Y.Z release-vX.Y.Z\update.json.minisig --repo ShouldBeQuincy/LectureFlow
    ```
 
-   The script signs with the trusted comment `lectureflow update version:3.2.0`, minisign asks for the password itself, and `-PublicKey` verifies the signature right away. Do not change `update.json` after signing: one changed byte and every installation refuses it. On macOS / Linux use `scripts/release/sign-update.sh`; details in `scripts/release/README.md`.
+   The script signs with the trusted comment `lectureflow update version:X.Y.Z`, minisign asks for the password itself, and `-PublicKey` verifies the signature right away. Do not change `update.json` after signing: one changed byte and every installation refuses it. On macOS / Linux use `scripts/release/sign-update.sh`; details in `scripts/release/README.md`.
 3. Publish the release as a **full release**, not a pre-release: `releases/latest/download/update.json`, which the stable channel reads, never points at a draft or a pre-release (pre-releases are seen only by the beta channel).
 4. Check: a computer with the previous version (3.2.0 or later) shows "Version … is available" under **Settings → App → Check now**; the version just installed shows "LectureFlow is up to date (…)". Without the `.minisig`, or with a wrong signature, it shows "Checking for updates failed", with a signature problem in the details.
 
@@ -111,12 +105,12 @@
 
 ## 2. macOS 真机验收（Apple Silicon）
 
-**你需要准备什么**：一台 Apple 芯片（M1 或更新）的 Mac，macOS 13 以上，可用磁盘至少 10 GB，能接电源也能用电池（笔记本）；第 1 部分生成的 `LectureFlow-3.2.0-arm64.dmg`；一段约 10 分钟的英文讲座录音或视频（自己的、或公开授权的，**不要**用含他人隐私的素材）；可选：一个修复与翻译用的模型服务 API key（例如 DeepSeek）。没有 key 也能验收，选“只转写”档位即可。准备一个计时器，记下每步开始和结束的时间。
+**你需要准备什么**：一台 Apple 芯片（M1 或更新）的 Mac，macOS 13 以上，可用磁盘至少 10 GB，能接电源也能用电池（笔记本）；第 1 部分生成的 `LectureFlow-X.Y.Z-arm64.dmg`；一段约 10 分钟的英文讲座录音或视频（自己的、或公开授权的，**不要**用含他人隐私的素材）；可选：一个修复与翻译用的模型服务 API key（例如 DeepSeek）。没有 key 也能验收，选“只转写”档位即可。准备一个计时器，记下每步开始和结束的时间。
 
 ### 安装与启动
 
 1. **下载 dmg**：从草稿 Release 下载；或在 Release 工作流那次运行的页面底部 **Artifacts** 里下载 `installers-macOS`（zip，解压后得到 dmg）。
-   应该看到：文件 `LectureFlow-3.2.0-arm64.dmg`，约 150–250 MB。
+   应该看到：文件 `LectureFlow-X.Y.Z-arm64.dmg`，约 150–250 MB。
 2. **安装**：打开 dmg，把 LectureFlow 拖进“应用程序”。
 3. **第一次打开**：双击 LectureFlow。安装包未签名，系统会提示无法验证开发者：点 **完成**（不要点“移到废纸篓”），然后按 [docs/install.md](install.md#macos隐私与安全性) 在 **系统设置 → 隐私与安全性** 里点 **仍要打开**。
    应该看到：短暂的启动画面后，打开引导页（第一步“欢迎”）。截图：隐私与安全性里的“仍要打开”。
@@ -148,7 +142,7 @@
 14. **电池模式**：拔掉电源，等资源栏的电源状态变成“电池”（On battery）。再添加两段短录音（各 1–2 分钟即可）同时启动。
     应该看到：两节**不会同时**转写，第二节等第一节转写完才开始；鼠标悬停在“ASR 槽位”上，提示里“上限”为 **1**（英文：“Transcription slots: … limit 1”）。转写仍然使用 Apple 芯片，而不是停下来等电源。接回电源后上限恢复。
 15. **快捷键与菜单**：
-    - 屏幕左上角的应用菜单 **LectureFlow** 里应该有：关于 LectureFlow、设置…（`Cmd+,`）、隐藏、退出（`Cmd+Q`）。逐个点一下：关于显示版本 3.2.0；设置… 打开设置页。
+    - 屏幕左上角的应用菜单 **LectureFlow** 里应该有：关于 LectureFlow、设置…（`Cmd+,`）、隐藏、退出（`Cmd+Q`）。逐个点一下：关于显示版本 X.Y.Z；设置… 打开设置页。
     - `Cmd+C` / `Cmd+V` 能在输入框里复制粘贴；`Cmd+=` / `Cmd+-` / `Cmd+0` 缩放界面。
     - 窗口左上角绿色按钮（或“视图 → 进入全屏幕”、`Ctrl+Cmd+F`）进入**原生全屏**（独占一个桌面空间），再退出。
     - 界面里任何提示快捷键的地方应该写 `Cmd` 而不是 `Ctrl`。
@@ -161,11 +155,11 @@
 
 ### English: macOS acceptance (Apple silicon)
 
-**What you need**: an Apple silicon Mac (M1 or newer, macOS 13+), at least 10 GB free; the `LectureFlow-3.2.0-arm64.dmg` from part 1; an English lecture recording of about 10 minutes (your own or openly licensed; nothing with other people's private data); optionally an API key for a repair/translation service (e.g. DeepSeek). Without a key, choose the "Transcription only" tier. Note the start and end time of each step.
+**What you need**: an Apple silicon Mac (M1 or newer, macOS 13+), at least 10 GB free; the `LectureFlow-X.Y.Z-arm64.dmg` from part 1; an English lecture recording of about 10 minutes (your own or openly licensed; nothing with other people's private data); optionally an API key for a repair/translation service (e.g. DeepSeek). Without a key, choose the "Transcription only" tier. Note the start and end time of each step.
 
 **Install and start**
 
-1. Download the dmg from the draft release, or the `installers-macOS` artifact at the bottom of the Release workflow run. Expect `LectureFlow-3.2.0-arm64.dmg`, about 150–250 MB.
+1. Download the dmg from the draft release, or the `installers-macOS` artifact at the bottom of the Release workflow run. Expect `LectureFlow-X.Y.Z-arm64.dmg`, about 150–250 MB.
 2. Open it and drag LectureFlow to Applications.
 3. Open LectureFlow. It is unsigned: click **Done** (not "Move to Bin"), then **System Settings → Privacy & Security → Open Anyway** (see [docs/install.md](install.md#english)). Expect a short splash screen, then the setup guide ("Welcome"). Screenshot the "Open Anyway" step.
 4. Data folder: on a Mac that never ran LectureFlow, use the default `~/Library/Application Support/LectureFlow/`. Otherwise quit the app and start it from Terminal with a fresh folder: `LECTUREFLOW_DATA_DIR="$HOME/lf-acceptance" /Applications/LectureFlow.app/Contents/MacOS/LectureFlow` (delete `~/lf-acceptance` afterwards).
@@ -185,7 +179,7 @@
 12. **Player**: on the course page click the lecture title, then play. Expect working video/audio, subtitles in sync at three different positions, and the transcript highlighting the current sentence. One screenshot (no personal data in it).
 13. **Resource bar**: expect the chip model (e.g. Apple M2) and memory use; GPU utilisation shows `--` when it cannot be read, and **no administrator password prompt**. Screenshot.
 14. **Battery**: unplug the power cable and wait until the power status says "On battery". Start two short recordings (1–2 minutes each). Expect only one to transcribe at a time; hovering "Transcription slots" shows "limit 1". Transcription keeps using the Apple chip. Plug in again: the limit goes back up.
-15. **Shortcuts and menus**: the **LectureFlow** application menu has About, Settings… (`Cmd+,`), Hide and Quit (`Cmd+Q`); About shows version 3.2.0, Settings… opens settings. `Cmd+C`/`Cmd+V` work in text fields, `Cmd+=`/`Cmd+-`/`Cmd+0` zoom. The green window button (or `Ctrl+Cmd+F`) enters **native full screen** (its own Space) and leaves it. Shortcut hints in the UI say `Cmd`, not `Ctrl`.
+15. **Shortcuts and menus**: the **LectureFlow** application menu has About, Settings… (`Cmd+,`), Hide and Quit (`Cmd+Q`); About shows version X.Y.Z, Settings… opens settings. `Cmd+C`/`Cmd+V` work in text fields, `Cmd+=`/`Cmd+-`/`Cmd+0` zoom. The green window button (or `Ctrl+Cmd+F`) enters **native full screen** (its own Space) and leaves it. Shortcut hints in the UI say `Cmd`, not `Ctrl`.
 16. **Component sizes**: **Settings → Components** lists installed components, versions and sizes. Note them.
 17. **Diagnostics** (if something went wrong): **Settings → App → Logs and diagnostics → Export diagnostics** creates a zip (no lecture content, no API keys). Send it to the maintainer with your report.
 18. **Quit** from the application menu. The app should exit within a few seconds, with no LectureFlow or python processes left in Activity Monitor.
@@ -275,11 +269,22 @@ Copy, fill in, and send to the maintainer. Write "not done" for skipped steps in
 | 部分-步骤 / Part-step | 结果 / Result (通过 pass / 失败 fail / 未做 not done) | 用时 / Time | 实际看到 / What you saw (仅在不同时 / only if different) |
 |---|---|---|---|
 | 1-CI / ffmpeg-windows | | | |
-| 1-CI / test (windows-latest) | | | |
-| 1-CI / test (macos-15) | | | |
-| 1-License audit | | | |
+| 1-CI / aria2c-macos | | | |
+| 1-CI / ffmpeg-macos | | | |
+| 1-CI / go (windows-latest) | | | |
+| 1-CI / go (macos-15) | | | |
+| 1-CI / python (windows-latest) | | | |
+| 1-CI / python (macos-15) | | | |
+| 1-CI / desktop (windows-latest) | | | |
+| 1-CI / desktop (macos-15) | | | |
+| 1-CI / go-race (仅供参考 / advisory) | | | |
+| 1-License audit / audit | | | |
+| 1-Extension / extension | | | |
+| 1-Extension / e2e | | | |
+| 1-Release / ffmpeg-windows | | | |
 | 1-Release / build (windows-latest) | | | |
 | 1-Release / build (macos-15) | | | |
+| 1-Release / sources | | | |
 | 1-Release / draft-release | | | |
 | 2-1 … 2-18 | | | |
 | 3-1 … 3-13 | | | |

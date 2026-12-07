@@ -68,6 +68,9 @@ type store struct {
 	// history: per lecture, the usage of runs that are no longer current
 	// (Lecture.usage_total, r7.go).
 	history map[string]api.UsageStats
+	// oai: the subscription providers' sign-ins, accounts, waits and risk
+	// confirmations (oai.go; created on first use).
+	oai *oaiState
 }
 
 // shiftJSON parses b and moves every RFC3339 UTC timestamp by d.
@@ -359,11 +362,11 @@ func (s *store) currentModel(stage string) *api.StageModel {
 	}
 	p, _ := s.providerByID(*rv.ProviderID)
 	temp := rv.Temperature
-	params := &model.RoleParams{Temperature: &temp, Window: rv.Window, MaxTokens: rv.MaxTokens, Batch: rv.Batch}
+	params := &model.RoleParams{Temperature: &temp, Window: rv.Window, MaxTokens: rv.MaxTokens, Batch: rv.Batch, Effort: rv.Effort, FastResponse: rv.FastResponse}
 	if th := rv.Thinking; th != "" && th != model.ThinkingOff {
 		params.Thinking = &th
 	}
-	return &api.StageModel{Label: mockLLMLabel(p.Name, *rv.Model, *params), ProviderID: p.ID, ProviderName: p.Name, Model: *rv.Model, Params: params}
+	return &api.StageModel{Label: mockLLMLabel(p.Name, *rv.Model, labelParams(p, *params)), ProviderID: p.ID, ProviderName: p.Name, Model: *rv.Model, Params: params}
 }
 
 // mockLLMLabel is internal/api's llmLabel: "DeepSeek / deepseek-chat · 温度
@@ -378,6 +381,9 @@ func mockLLMLabel(provider, name string, p model.RoleParams) string {
 	}
 	if lv, ok := map[string]string{model.ThinkingLow: "低", model.ThinkingHigh: "高", model.ThinkingMax: "最高"}[model.ThinkingLevel(p)]; ok {
 		label += " · 深度思考 " + lv
+	}
+	if p.FastResponse {
+		label += " · 快速回应"
 	}
 	return label
 }

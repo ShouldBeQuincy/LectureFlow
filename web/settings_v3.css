@@ -113,6 +113,10 @@
 .rc-v { display: flex; flex-direction: column; min-width: 0; color: var(--text-1); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .rc-sub { color: var(--text-3); }
 .rc-body .insp-note { margin: 0; }
+/* C214: Colab asks for a reCAPTCHA (resources.js captchaNote): the power
+   wait's note (.insp-note.pw-wait, style.css) with "打开 Colab" under it */
+.rc-captcha { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.rc-captcha > .insp-note.pw-wait { align-self: stretch; margin: 0; }
 .rc-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .rc-actions .btn { flex: 1 1 auto; justify-content: center; }
 .insp-remote.is-line { padding: 8px 12px; }

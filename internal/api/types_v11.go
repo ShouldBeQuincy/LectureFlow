@@ -72,6 +72,11 @@ type ManualModel struct {
 	Thinking    *string  `json:"thinking,omitempty"`
 	MaxTokens   *int     `json:"max_tokens,omitempty"`
 	Temperature *float64 `json:"temperature,omitempty"`
+	// Effort (oai-step5): the reasoning effort for a provider whose
+	// capabilities.effort is per_model (one of the model's effort_levels;
+	// absent or "" = the model's default).
+	Effort       *string `json:"effort,omitempty"`
+	FastResponse bool    `json:"fast_response,omitempty"`
 }
 
 // SnapshotView describes one side of a model diff.
@@ -199,6 +204,36 @@ type ProviderView struct {
 	// since the application started (Anthropic only; absent before the
 	// first answer with them), with the suggested settings (T-PERF-03).
 	RateLimits *ProviderRateLimits `json:"rate_limits,omitempty"`
+
+	// Subscription providers (oai-step5, types_subscription.go): every
+	// field below is set only for a type whose capabilities.auth is not
+	// api_key, so the views of the API-key types (openai, anthropic) are
+	// unchanged. GET /api/provider-types has the family and the
+	// capabilities of every type, these two included.
+	//
+	// Family: "openai" or "anthropic" (model.ProviderCaps.Family).
+	Family string `json:"family,omitempty"`
+	// Capabilities: the type's row of the capability table.
+	Capabilities *ProviderCapsView `json:"capabilities,omitempty"`
+	// Auth: the account (ProviderAuthView).
+	Auth *ProviderAuthView `json:"auth,omitempty"`
+	// Login: the sign-in, while one runs and for a while after it ended
+	// (ProviderLoginView); auth_url only while it waits for the browser.
+	Login *ProviderLoginView `json:"login,omitempty"`
+	// AllowPaidOverage: provider.allow_overage, only for a type whose
+	// capabilities.detects_paid_overage is true.
+	AllowPaidOverage *bool `json:"allow_paid_overage,omitempty"`
+	// Wait: the provider is waiting in the scheduler (plan limit, sign-in).
+	Wait *ProviderWaitView `json:"wait,omitempty"`
+	// ManageUsageURL: the service's own usage page ("管理用量"), for a type
+	// that has one (chatgpt_plan: resources.ChatGPTUsageURL).
+	ManageUsageURL string `json:"manage_usage_url,omitempty"`
+	// Catalog: the service's model list of the last "探测模型" (a type
+	// whose capabilities.model_catalog is server), service order.
+	Catalog []model.CatalogModel `json:"catalog,omitempty"`
+	// ExperimentalAcked: the current risk notice of the type is confirmed
+	// here (Experimental types only; Settings.Experimental has the detail).
+	ExperimentalAcked *bool `json:"experimental_acked,omitempty"`
 }
 
 // ProviderRateLimits is what the provider's most recent answers said about
@@ -252,12 +287,26 @@ type ProviderInput struct {
 	// absent = unchanged. New DeepSeek providers get tariff.DeepSeekPreset().
 	Tariff      json.RawMessage `json:"tariff,omitempty"`
 	OffpeakOnly *bool           `json:"offpeak_only,omitempty"`
+	// AllowPaidOverage (oai-step5): ProviderView.allow_paid_overage; only a
+	// type whose capabilities.detects_paid_overage is true may turn it on
+	// (400 for an unsupported opt-in). Absent = unchanged for those types
+	// (a new provider: off). Turning it on lets a provider waiting for
+	// plan_limit:overage go on.
+	AllowPaidOverage *bool `json:"allow_paid_overage,omitempty"`
 }
 
 // ProviderDeleteResult is the 200 body of DELETE /api/providers/{id}.
 type ProviderDeleteResult struct {
 	SnapshotRefs int    `json:"snapshot_refs"`
 	Warning      string `json:"warning,omitempty"` // "使用该提供商的旧讲座将无法沿用原模型重跑" when refs > 0
+	// SignOut (oai-step5, R110): the sign-out before the deletion of a
+	// provider whose sign-in LectureFlow keeps (an OAuth track): the same
+	// object as DELETE /api/providers/{id}/auth answers. Omitted for every
+	// other type (the API-key types' answer is unchanged). had_credential
+	// without revoked: the local credential went with the provider, but
+	// OpenAI did not confirm the revocation (revoke_error says why; the
+	// user may disconnect LectureFlow in the ChatGPT settings).
+	SignOut *ProviderLogoutResult `json:"sign_out,omitempty"`
 }
 
 // RoleView is one role of the settings page (A5.3 角色分配).
@@ -288,6 +337,15 @@ type RoleView struct {
 	// translate role's only.
 	MaxTokens *int `json:"max_tokens,omitempty"`
 	Batch     *int `json:"batch,omitempty"`
+	// Effort and EffortLevels (oai-step5): the role's reasoning effort
+	// (RoleInput.params.effort; "" = the model's default, omitted) and the
+	// levels the role's model offers, lowest first (model.EffortLevels with
+	// the provider's catalog). Both only for a provider whose
+	// capabilities.effort is per_model; effort_levels is omitted when the
+	// model declares none.
+	Effort       string   `json:"effort,omitempty"`
+	FastResponse bool     `json:"fast_response,omitempty"`
+	EffortLevels []string `json:"effort_levels,omitempty"`
 }
 
 // RoleInput is the body of PUT /api/settings/roles/{role}.
@@ -322,6 +380,14 @@ type Settings struct {
 	// {error} while there is no data key: a key entered now is stored in
 	// the clear. Omitted normally.
 	CredentialsErrorInfo *model.ErrorInfo `json:"credentials_error_info,omitempty"`
+	// Subscription providers (oai-step5, types_subscription.go).
+	// Experimental: the risk confirmation of every Experimental type, by
+	// type. PublicPrices: where the built-in public API prices of the
+	// API-equivalent cost come from, by family. (Every type's capabilities
+	// are GET /api/provider-types: kept out of this view, whose keys the
+	// API-key installations' pages and tests know.)
+	Experimental map[string]ExperimentalView  `json:"experimental,omitempty"`
+	PublicPrices map[string]PublicPriceSource `json:"public_prices,omitempty"`
 }
 
 // ProviderTest is the response of POST /api/providers/{id}/test.
@@ -417,20 +483,34 @@ type CourseCount struct {
 
 // ProviderUsage is one provider's usage for "今日用量".
 type ProviderUsage struct {
-	ProviderID   string   `json:"provider_id"`
-	Name         string   `json:"name"`
-	Requests     int64    `json:"requests"`
-	PromptTokens int64    `json:"prompt_tokens"`
-	CacheHit     int64    `json:"cache_hit_tokens"`
-	Completion   int64    `json:"completion_tokens"`
-	CacheHitRate *float64 `json:"cache_hit_rate"`
-	Cost         *float64 `json:"cost"`
-	Currency     *string  `json:"currency"`
+	ProviderID      string             `json:"provider_id"`
+	Name            string             `json:"name"`
+	Requests        int64              `json:"requests"`
+	PromptTokens    int64              `json:"prompt_tokens"`
+	CacheHit        int64              `json:"cache_hit_tokens"`
+	Completion      int64              `json:"completion_tokens"`
+	CacheHitRate    *float64           `json:"cache_hit_rate"`
+	Cost            *float64           `json:"cost"`
+	CostByCurrency  map[string]float64 `json:"cost_by_currency,omitempty"`
+	UnknownCosts    []float64          `json:"unknown_costs,omitempty"`
+	Currency        *string            `json:"currency"`
+	CurrencyAssumed bool               `json:"currency_assumed,omitempty"` // existing priced provider with no configured currency uses CNY
 	// CostUnpricedRequests is the number of today's requests that had no
 	// price (SPEC-v2 D3), not included in Cost; Cost is null when all of
 	// them were unpriced. With Cost set: "部分请求未计价". Omitted at 0
 	// (added at the phase-2 gate, lead authorised).
-	CostUnpricedRequests int64 `json:"cost_unpriced_requests,omitempty"`
+	CostUnpricedRequests int64            `json:"cost_unpriced_requests,omitempty"`
+	UnpricedByCurrency   map[string]int64 `json:"cost_unpriced_by_currency,omitempty"`
+	// The API-equivalent cost and the plan usage (oai-step5), only for a
+	// provider whose capabilities.equiv_cost is true (the same fields and
+	// meaning as resources.Provider's; such a provider has no cost, no
+	// currency and no cost_unpriced_requests: it is outside the daily
+	// budget).
+	EquivCostToday       *float64             `json:"equiv_cost_today,omitempty"`
+	EquivCurrency        string               `json:"equiv_currency,omitempty"`
+	EquivPartial         *bool                `json:"equiv_partial,omitempty"`
+	UsageMissingRequests *int64               `json:"usage_missing_requests,omitempty"`
+	PlanUsage            *resources.PlanUsage `json:"plan_usage,omitempty"`
 }
 
 // CourseCard is one card of "课程概览" (also used by the course list).

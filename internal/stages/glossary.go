@@ -190,7 +190,7 @@ func MergeTerms(ctx context.Context, d Deps, courseID string, found []FoundTerm,
 		}
 		res.Version = c.GlossaryVersion
 		if res.Changed() {
-			if res.Version, err = tx.BumpGlossaryVersion(ctx, courseID); err != nil {
+			if res.Version, err = state.BumpGlossaryForCheck(ctx, tx, courseID, state.StaleGlossary); err != nil {
 				return err
 			}
 		}
@@ -213,8 +213,8 @@ func MergeTerms(ctx context.Context, d Deps, courseID string, found []FoundTerm,
 	}
 	if res.Changed() {
 		d.events().Changed("terms", courseID)
-		d.invalidate(ctx, courseID, state.StaleCause{Kind: state.StaleGlossary})
 	}
+	d.checkPendingGlossary(ctx, courseID, state.StaleGlossary)
 	return res, nil
 }
 
@@ -396,4 +396,10 @@ func (s *glossaryStage) syllabusText(ctx context.Context, courseID string, sy mo
 			fmt.Errorf("大纲文件 %s 不是 UTF-8 文本，请另存为 UTF-8 编码后重新上传", sy.Filename)))
 	}
 	return string(b), nil
+}
+
+func (d Deps) checkPendingGlossary(ctx context.Context, courseID, kind string) {
+	if err := state.CheckPendingGlossary(context.WithoutCancel(ctx), d.Store, courseID, kind, d.Invalidate); err != nil {
+		slog.Warn("pending glossary invalidation", "course", courseID, "cause", kind, "err", err)
+	}
 }

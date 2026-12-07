@@ -1,0 +1,5 @@
+# Constructed from the documentation, not a real recording (依据文档构造，非真实录制).
+# An init event with a connected MCP server (mcp_servers entries are
+# {name, status} in the Agent SDK documentation). Stopped at once.
+stdout {"type":"system","subtype":"init","cwd":"C:\\Users\\user\\cwd","session_id":"00000000-0000-4000-8000-000000000001","tools":[],"mcp_servers":[{"name":"example","status":"connected"}],"model":"claude-sonnet-5-5","permissionMode":"default","slash_commands":[],"apiKeySource":"none","claude_code_version":"2.1.330","output_style":"default"}
+hang

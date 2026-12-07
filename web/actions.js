@@ -20,7 +20,11 @@ import { confirmUpdate, confirmLaunchDrafts, launchCostMode } from './update_con
 // (lecture_english.js imports exportItems from here: the cycle only meets
 // inside functions, never at the top level of either module)
 import { lectureDownloadItems } from './lecture_english.js';
-import { stageModels, snapshotChoice, entrySnapshotChoice, manualStart, knownModels, modelAfterProviderChange, currentClearsTranslations, parseMaxTokens, manualThinkingFloors, currentChoiceFor, initialChoice, diffCurrentChoice } from './retry_model.js';
+import { stageModels, snapshotChoice, entrySnapshotChoice, manualStart, knownModels, modelAfterProviderChange, pendingAfterRetry, currentClearsTranslations, parseMaxTokens, manualThinkingFloors, currentChoiceFor, initialChoice, diffCurrentChoice, manualCaps, manualEffort } from './retry_model.js';
+import { fastResponseInfo, sortRiskModels, riskOf } from './provider_rules.js';
+import { confirmRiskModel } from './model_risk.js';
+// oai-step5: the reasoning effort of a subscription provider ("临时指定")
+import { effortLabel, effortDefaultLabel } from './provider_sub.js';
 
 let courseLookup = () => null;
 
@@ -89,7 +93,8 @@ export async function withModelChoice(run, what, key, opts = {}) {
   }
 }
 
-function diffList(diff) {
+function diffList(diff, providers = []) {
+  const label = (m) => U.modelLabel(m, providers);
   const shown = diff.slice(0, 8);
   return h(
     'ul',
@@ -104,8 +109,8 @@ function diffList(diff) {
           d.lecture_title ? h('span', { class: 'diff-item-lec' }, d.lecture_title) : null,
           h('span', { class: 'chip chip-quiet' }, U.stageName(d.stage)),
         ),
-        h('div', { class: 'diff-row' }, h('span', { class: 'diff-k' }, t('common.model_choice.old')), h('span', { class: 'diff-v' + (d.snapshot_usable ? '' : ' is-broken') }, U.modelLabel(d.snapshot)), !d.snapshot_usable && diffReason(d) ? h('span', { class: 'diff-reason' }, diffReason(d)) : null),
-        h('div', { class: 'diff-row' }, h('span', { class: 'diff-k' }, t('common.model_choice.new')), h('span', { class: 'diff-v diff-v-new' }, U.modelLabel(d.current))),
+        h('div', { class: 'diff-row' }, h('span', { class: 'diff-k' }, t('common.model_choice.old')), h('span', { class: 'diff-v' + (d.snapshot_usable ? '' : ' is-broken') }, label(d.snapshot)), !d.snapshot_usable && diffReason(d) ? h('span', { class: 'diff-reason' }, diffReason(d)) : null),
+        h('div', { class: 'diff-row' }, h('span', { class: 'diff-k' }, t('common.model_choice.new')), h('span', { class: 'diff-v diff-v-new' }, label(d.current))),
         promptChange(d),
       ),
     ),
@@ -302,6 +307,19 @@ export function retryModelDialog({ lec, stage, st, diff, settings }) {
       const listId = `rm-models-${++datalistSeq}`;
       const list = h('datalist', { id: listId });
       const model = h('input', { type: 'text', class: 'input', list: listId, value: (start && start.model) || '', spellcheck: 'false', autocomplete: 'off', 'aria-label': t('common.model_choice.f_model') });
+      let acceptedModel = model.value.trim();
+      let riskPending = null;
+      let riskPendingName = '';
+      const askRisk = (p, name) => {
+        if (!riskOf(p, name)) return Promise.resolve(true);
+        if (!riskPending || riskPendingName !== name) {
+          const pending = confirmRiskModel(p, name);
+          riskPending = pending;
+          riskPendingName = name;
+          pending.finally(() => { if (riskPending === pending) { riskPending = null; riskPendingName = ''; } });
+        }
+        return riskPending;
+      };
       const thinkingNow = (start && start.params && start.params.thinking) || 'off';
       const floorId = `${group}-think-floor`;
       const thinking = h(
@@ -327,29 +345,102 @@ export function retryModelDialog({ lec, stage, st, diff, settings }) {
       }
       model.addEventListener('input', () => syncFloor());
       model.addEventListener('change', () => syncFloor());
+      // oai-step5: the reasoning effort of a provider that takes one per
+      // model (the model's levels; "" = the model's default, left out), or
+      // only the model's default where that is not verified yet (greyed
+      // out, with why); none for the other providers. A provider without an
+      // output limit neither shows nor sends one.
+      const effortId = `${group}-effort`;
+      const effort = h('select', { class: 'select', id: effortId });
+      const effortNote = h('span', { class: 'dlg-hint', id: `${effortId}-hint`, hidden: true });
+      const effortField = h('div', { class: 'dlg-field', hidden: true }, h('label', { class: 'dlg-label', for: effortId, text: t('provider.sub.effort.field') }), effort, effortNote);
+      const fastHintId = `${group}-fast-hint`;
+      const fastCheck = h('input', { type: 'checkbox', checked: !!(start && start.params && start.params.fast_response), 'aria-describedby': fastHintId });
+      const fastHint = h('span', { class: 'dlg-hint', id: fastHintId });
+      const fastField = h('div', { class: 'dlg-field' }, h('label', { class: 'dlg-label' }, fastCheck, ' ', t('provider.sub.fast.label')), fastHint);
+      let fastBeforeIncompleteName = false;
+      function syncFast(phase) {
+        const info = fastResponseInfo(provider(), model.value.trim());
+        if (phase !== 'initial') {
+          // Keep the choice while typing a partial model ID. Committing an
+          // unsupported model clears it, including for the next model.
+          const wanted = fastCheck.checked || fastBeforeIncompleteName;
+          fastCheck.checked = info.available && wanted;
+          fastBeforeIncompleteName = phase === 'input' && !info.available && wanted;
+        }
+        fastField.hidden = !provider() || provider().capabilities?.fast_response !== true;
+        fastCheck.disabled = !info.available && !fastCheck.checked;
+        fastHint.textContent = info.available ? t(info.speed ? 'provider.sub.fast.speed' : 'provider.sub.fast.no_speed', { speed: info.speed }) : t(info.reason === 'unknown' ? 'provider.sub.fast.refresh' : 'provider.sub.fast.unsupported');
+      }
+      let effortWanted = (start && start.params && typeof start.params.effort === 'string' && start.params.effort) || '';
+      effort.addEventListener('change', () => (effortWanted = effort.value));
+      function syncEffort() {
+        const mc = manualCaps(provider(), model.value.trim());
+        effortField.hidden = mc.effort === 'none';
+        if (mc.effort === 'none') return;
+        effort.replaceChildren(h('option', { value: '' }, effortDefaultLabel(mc.def)), ...mc.levels.map((lv) => h('option', { value: lv }, effortLabel(lv))));
+        effort.value = mc.levels.includes(effortWanted) ? effortWanted : '';
+        effort.disabled = mc.effort !== 'per_model';
+        effortNote.hidden = mc.effort === 'per_model';
+        effortNote.textContent = mc.effort === 'per_model' ? '' : t('provider.sub.effort.unverified');
+        if (mc.effort === 'per_model') effort.removeAttribute('aria-describedby');
+        else effort.setAttribute('aria-describedby', effortNote.getAttribute('id'));
+      }
+      function restoreAcceptedModel() {
+        model.value = acceptedModel;
+        syncEffort();
+        syncFast('change');
+        syncFloor();
+        model.focus();
+      }
+      model.addEventListener('change', async () => {
+        const proposed = model.value.trim();
+        if (proposed !== acceptedModel && riskOf(provider(), proposed) && !(await askRisk(provider(), proposed))) {
+          restoreAcceptedModel();
+          return;
+        }
+        acceptedModel = proposed;
+        syncEffort();
+        syncFast('change');
+      });
+      model.addEventListener('input', () => { syncEffort(); syncFast('input'); });
+      const maxField = field(t('common.model_choice.f_max_tokens'), maxTokens, t('common.model_choice.f_max_tokens_hint'));
       const manualBox = h(
         'div',
         { class: 'dlg-manual' },
         providers.length
-          ? [field(t('common.model_choice.f_provider'), prov), field(t('common.model_choice.f_model'), model, t('common.model_choice.f_model_hint')), list, thinkingField, field(t('common.model_choice.f_max_tokens'), maxTokens, t('common.model_choice.f_max_tokens_hint'))]
+          ? [field(t('common.model_choice.f_provider'), prov), field(t('common.model_choice.f_model'), model, t('common.model_choice.f_model_hint')), list, thinkingField, effortField, fastField, maxField]
           : h('p', { class: 'dlg-hint' }, settings ? t('common.model_choice.no_providers') : t('common.model_choice.providers_failed')),
       );
       const provider = () => providers.find((p) => p.id === prov.value) || null;
       function providerChanged(first = false) {
         const p = provider();
-        const names = knownModels(p, snap, current);
-        list.replaceChildren(...names.map((m) => h('option', { value: m })));
+        const names = sortRiskModels(knownModels(p, snap, current), p);
+        // (a catalog's display name with its id, where the provider has one)
+        const label = (m) => {
+          const c = p && Array.isArray(p.catalog) ? p.catalog.find((x) => x && x.id === m) : null;
+          return c && c.display_name && c.display_name !== m ? `${c.display_name} · ${m}` : undefined;
+        };
+        list.replaceChildren(...names.map((m) => h('option', { value: m, label: label(m) })));
         // R3: a name the new provider is not known to offer is not kept
-        if (!first) model.value = modelAfterProviderChange(model.value, names);
+        if (!first) { model.value = riskOf(p, model.value) ? '' : modelAfterProviderChange(model.value, names); acceptedModel = model.value.trim(); }
         thinkingField.hidden = !(p && p.supports_thinking);
+        // oai-step5: the output limit only where the provider takes one (a
+        // hidden field holds nothing, so nothing is checked or sent)
+        const takesMax = manualCaps(p, model.value.trim()).maxTokens;
+        maxField.hidden = !takesMax;
+        if (!takesMax) maxTokens.value = '';
+        syncEffort();
+        syncFast(first ? 'initial' : 'change');
         syncFloor();
       }
       if (providers.length) providerChanged(true);
 
+      const downstream = pendingAfterRetry(stage, stagesNow);
       const clearNote = stage === 'translate' ? h('p', { class: 'dlg-warn' }, t('common.model_choice.translate_clears')) : null;
       // "使用当前设置" on a repair or summary retry also moves the later
       // translate stage to the current settings, which clears translations
-      const currentNote = currentClearsTranslations(stage, asked ? diff : null) ? h('p', { class: 'dlg-warn' }, t('common.model_choice.current_clears')) : null;
+      const currentNote = currentClearsTranslations(stage, diff, downstream) ? h('p', { class: 'dlg-warn' }, t('common.model_choice.current_clears')) : null;
       const err = h('p', { class: 'dlg-field-error', role: 'alert' });
       const ok = h('button', { type: 'submit', class: 'btn btn-primary' }, t('common.retry'));
       const chosen = () => {
@@ -379,6 +470,10 @@ export function retryModelDialog({ lec, stage, st, diff, settings }) {
         const mt = parseMaxTokens(maxTokens.value, !!(maxTokens.validity && maxTokens.validity.badInput));
         if (Number.isNaN(mt)) return t('common.model_choice.max_tokens_bad');
         if (mt != null) out.max_tokens = mt;
+        // oai-step5: the effort chosen (left out: the model's default)
+        const eff = manualEffort(p, out.model, effort.value);
+        if (eff) out.effort = eff;
+        if (fastCheck.checked) out.fast_response = true;
         return out;
       };
       // the field an error is about is marked (aria-invalid) until edited
@@ -401,6 +496,8 @@ export function retryModelDialog({ lec, stage, st, diff, settings }) {
             field.focus();
             return;
           }
+          if (target.model !== acceptedModel && !(await askRisk(provider(), target.model))) { restoreAcceptedModel(); return; }
+          acceptedModel = target.model;
         }
         sending = true;
         ok.disabled = true;
@@ -424,10 +521,11 @@ export function retryModelDialog({ lec, stage, st, diff, settings }) {
         'form',
         { onsubmit: submit, novalidate: true },
         h('p', { class: 'dlg-msg', id: `${group}-q`, text: message }),
-        rows.length ? diffList(rows) : null,
+        rows.length ? diffList(rows, providers) : null,
         // the choices are named by the question above them (T6 #10)
         h('div', { class: 'dlg-choices', role: 'radiogroup', 'aria-labelledby': `${group}-q` }, radios),
         manualBox,
+        downstream.length ? h('p', { class: 'dlg-hint' }, t('common.model_choice.downstream', { stages: U.listJoin(downstream.map(U.stageName)) })) : null,
         clearNote,
         currentNote,
         err,

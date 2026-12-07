@@ -18,9 +18,10 @@ import (
 
 func fastP2(t *testing.T) {
 	t.Helper()
-	oldFn, oldTitle := fnTiming, titleTiming
-	fnTiming.queued, fnTiming.run, titleTiming = 20*time.Millisecond, 60*time.Millisecond, 40*time.Millisecond
-	t.Cleanup(func() { fnTiming, titleTiming = oldFn, oldTitle })
+	oldFn, oldTitle := fnTiming.Load(), titleTiming.Load()
+	fnTiming.Store(struct{ queued, run time.Duration }{20 * time.Millisecond, 60 * time.Millisecond})
+	titleTiming.Store(40 * time.Millisecond)
+	t.Cleanup(func() { fnTiming.Store(oldFn); titleTiming.Store(oldTitle) })
 }
 
 func lecturesOf(t *testing.T, base, course string) map[string]api.Lecture {

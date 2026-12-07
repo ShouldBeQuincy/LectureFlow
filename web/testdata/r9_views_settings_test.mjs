@@ -875,6 +875,11 @@ const settingsRoutes = () => ({
   const m = await mountSettings();
   const sec = m.page.querySelector('section[id="set-colab"]');
   await until(() => sec.querySelector('div.cu-task'), 'the install view in the Colab section', 400);
+  const fold = sec.querySelector('details.set-colab-fold');
+  assert.equal(fold.open, false, 'signed out and disabled: Colab starts compact');
+  assert.ok(fold.querySelector('summary').textContent.includes(t('settings.colab.status_none')), 'the compact summary includes the current state');
+  fold.open = true;
+  fold.dispatchEvent(event('toggle', { bubbles: false }));
   const el = sec.querySelector('div.cu-task');
   const parent = el.parentNode;
   assert.ok(parent && parent.className.includes('colab-login'), 'in the sign-in block');
@@ -887,6 +892,10 @@ const settingsRoutes = () => ({
   };
   // the page and the section drawn again (the settings changed: Colab read again)
   await redrawPage(m, sec, 'div.colab-privacy', 'Colab');
+  assert.ok(fold.open && sec.querySelector('details.set-colab-fold') === fold, 'a Colab fold opened by the user stays open for the page session');
+  fold.open = false;
+  fold.dispatchEvent(event('toggle', { bubbles: false }));
+  assert.equal(fold.open, true, 'a session-open Colab fold does not close on a background redraw');
   same('the page drawn again');
   // paused (the sign-in follows the task: the section drawn again)
   serve('paused');

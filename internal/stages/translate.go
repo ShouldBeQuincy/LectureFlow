@@ -250,9 +250,9 @@ func (s *translateStage) Run(ctx context.Context, lectureID string, progress fun
 			deepSeek: d.deepSeek(target.ProviderID)}
 		err = b.run(ctx, todo, n, d.concurrency(config.RoleTranslate, target.ProviderID))
 	} else {
-		// The first sentence goes out alone to warm the provider's prompt cache
-		// (perf-llm, warmup.go); the order of sending is all that changes.
-		err = parallelWarm(ctx, len(todo), d.concurrency(config.RoleTranslate, target.ProviderID), translateWarmup, func(ctx context.Context, k int) (bool, error) {
+		// Two sentences go out in sequence to establish the shared prompt
+		// cache prefix before the remaining requests start together.
+		err = parallelWarm(ctx, len(todo), d.concurrency(config.RoleTranslate, target.ProviderID), translateSingleWarmup, func(ctx context.Context, k int) (bool, error) {
 			idx := todo[k]
 			tr, err := s.translateOne(ctx, ld.snap, idx, x)
 			if err != nil {

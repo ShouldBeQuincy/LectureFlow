@@ -423,12 +423,12 @@ func (s *Server) checkBrowserExt() SystemCheck {
 }
 
 // insertBeforeProviders returns rows with row inserted before the first
-// provider row (api_key:…, api:…, role_model:…) or disk, the end of the
-// local rows.
+// provider row (api_key:…, auth:… of a provider that signs in, api:…,
+// role_model:…) or disk, the end of the local rows.
 func insertBeforeProviders(rows []SystemCheck, row SystemCheck) []SystemCheck {
 	at := len(rows)
 	for i, r := range rows {
-		if strings.HasPrefix(r.Name, "api_key:") || strings.HasPrefix(r.Name, "api:") ||
+		if strings.HasPrefix(r.Name, "api_key:") || strings.HasPrefix(r.Name, checkAuthPrefix) || strings.HasPrefix(r.Name, "api:") ||
 			strings.HasPrefix(r.Name, "role_model:") || r.Name == "disk" {
 			at = i
 			break

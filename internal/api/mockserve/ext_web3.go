@@ -26,7 +26,7 @@ package main
 //	                                          angle.no_video, "fail" angle.remux_failed
 //	DELETE /api/lectures/{id}/angles/{name}   → 200 the lecture; 404 angle.not_found
 //
-// Scenario "angles": CSC3631 L01 (video, chapters) has angle2. Angles added
+// Scenario "angles": CSC1003 L01 (video, chapters) has angle2. Angles added
 // or removed belong to the store, so every scenario sharing it (1, angles,
 // ext_*) sees them until the server restarts. Only GET /api/lectures/{id}
 // and these routes carry Lecture.angles (the real lists do as well).
@@ -71,11 +71,12 @@ import (
 )
 
 var angle2Flag = flag.String("angle2", "", "MP4 served as every second angle's video (GET /api/lectures/{id}/angles/{name}; default: the -media file) (ext_web3.go)")
+var angle2TestOverride = newRaceConfig("")
 
 // angleCopyDelay is how long POST /angles takes (tests shorten it).
-var angleCopyDelay = 1200 * time.Millisecond
+var angleCopyDelay = newRaceConfig(1200 * time.Millisecond)
 
-// The lecture with a second angle in scenario "angles" (CSC3631 L01).
+// The lecture with a second angle in scenario "angles" (CSC1003 L01).
 const angleLecture = mockLectureChapters
 
 const angleName = "angle2"
@@ -167,7 +168,10 @@ func (m *mock) serveAngle(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, angleNotFound(name))
 		return
 	}
-	file := *angle2Flag
+	file := angle2TestOverride.Load()
+	if file == "" {
+		file = *angle2Flag
+	}
 	if file == "" {
 		file = m.mediaFile
 	}
@@ -260,7 +264,7 @@ func (m *mock) addAngle(w http.ResponseWriter, r *http.Request, s *store) {
 		return
 	}
 	select { // ffmpeg remuxes the video stream
-	case <-time.After(angleCopyDelay):
+	case <-time.After(angleCopyDelay.Load()):
 	case <-r.Context().Done():
 		return
 	}
@@ -426,7 +430,7 @@ func (m *mock) registerNMHost(w http.ResponseWriter, r *http.Request, s *store) 
 		return
 	}
 	select { // writing the manifests and the registry keys
-	case <-time.After(angleCopyDelay / 2):
+	case <-time.After(angleCopyDelay.Load() / 2):
 	case <-r.Context().Done():
 		return
 	}

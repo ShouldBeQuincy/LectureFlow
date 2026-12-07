@@ -69,8 +69,8 @@ func ScrubKV(ctx context.Context, d *sql.DB, keys ...string) error {
 }
 
 // ScrubSecrets removes every credential from the opened database d the same
-// way: the kv rows kvKeys and every kv row holding a sealed value are
-// deleted, and provider.api_key is emptied
+// way: the kv rows kvKeys, every kv row holding a sealed value and every
+// oauth_credential row are deleted, and provider.api_key is emptied
 // (cred-enc, sec2-app L5: the database an import replaced, kept in
 // backups/, and the one a move left in the old data directory). Missing
 // tables are skipped.
