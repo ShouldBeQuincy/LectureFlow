@@ -32,8 +32,13 @@ const LIMIT_MS = 12000;
 const RENDER_MS = { 'blank-lines-after-deep-list': 1000 };
 // Probes whose page would be blocked too long at once while the whole
 // rendering stays under LIMIT_MS: a bound on the longest slice (the
-// renderMarkdown call itself, or one of the later tasks it sets).
-const SLICE_MAX_MS = { 'long-line-after-deep-list-and-blank': 100, 'wide-blank-lines-after-deep-list': 100 };
+// renderMarkdown call itself, or one of the later tasks it sets). 100 ms on
+// a developer's computer, where the probes' longest slice is about 35 ms. A
+// shared CI runner is three to five times slower (the same probe: 105 and
+// 165 ms on a Windows runner), so where CI is set the bound is 400 ms: still
+// well under the 0.9 s slice this guards against (user decision, 2026-12-08).
+const SLICE_MS = process.env.CI ? 400 : 100;
+const SLICE_MAX_MS = { 'long-line-after-deep-list-and-blank': SLICE_MS, 'wide-blank-lines-after-deep-list': SLICE_MS };
 
 class Node0 {
   constructor() {

@@ -3,7 +3,13 @@
 
 package sched
 
-// Check budget admission for both orderings of slot release and request accounting.
+// Budget admission on a single slot. The cost of a request is recorded before
+// its slot is released, the order of llm.(*HTTPClient).attempt, so the request
+// admitted next finds it in today's spending. The other order (release, then
+// record) is not the client's any more, and the pool cannot hold the limit
+// for it: the request admitted at the release reads the ledger before the
+// write (public CI, 2026-12-08). The client's side is tested in internal/llm
+// (TestBudgetCountsAnAnswerBeforeItsSlotIsFree).
 
 import (
 	"context"
@@ -15,7 +21,7 @@ import (
 	"lectureflow/internal/model"
 )
 
-func sentUnderBudget(t *testing.T, recordBeforeRelease bool) int64 {
+func sentUnderBudget(t *testing.T) int64 {
 	t.Helper()
 	st, set := poolSettings(t)
 	ctx := context.Background()
@@ -39,13 +45,8 @@ func sentUnderBudget(t *testing.T, recordBeforeRelease bool) int64 {
 			}
 			sent.Add(1)
 			time.Sleep(20 * time.Millisecond) // the request itself
-			if recordBeforeRelease {
-				pool.RecordRequestCost(ctx, p.ID, "m", time.Now(), 1_000_000, 0, 0)
-				release()
-				return
-			}
-			release() // llm.(*HTTPClient).attempt: defer release()
 			pool.RecordRequestCost(ctx, p.ID, "m", time.Now(), 1_000_000, 0, 0)
+			release()
 		}()
 	}
 	wg.Wait()
@@ -53,14 +54,9 @@ func sentUnderBudget(t *testing.T, recordBeforeRelease bool) int64 {
 }
 
 func TestBudgetWithOneSlotStopsAtTheLimit(t *testing.T) {
-	t.Run("the client's order: release, then record", func(t *testing.T) {
-		if sent := sentUnderBudget(t, false); sent > 2 {
-			t.Errorf("%d requests were sent with a budget of 2 USD at 1 USD each on a single slot; want 2", sent)
-		}
-	})
 	t.Run("record, then release", func(t *testing.T) {
-		if sent := sentUnderBudget(t, true); sent != 2 {
-			t.Errorf("%d requests were sent; want 2", sent)
+		if sent := sentUnderBudget(t); sent != 2 {
+			t.Errorf("%d requests were sent with a budget of 2 USD at 1 USD each on a single slot; want 2", sent)
 		}
 	})
 }

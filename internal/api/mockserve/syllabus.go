@@ -671,41 +671,51 @@ func (s *store) startMaterial(c *api.Course, sc *sylCourse, mid, from string) {
 		m.Stages = setStage(m.Stages, model.StageMaterialTerms, model.StatusDone, 1, now)
 		s.mergeTerms(c, sc, materialTerms(*c, m.Filename), model.SourceMaterial)
 	}
-	q := sylTiming.Load().matQueued
+	// Each step is scheduled by the one before it, when that one has run.
+	// Scheduled all at once, two steps due close together ran in either
+	// order (each timer has its own goroutine), and a step that ran before
+	// the one it follows found the stage not ready and did nothing: the
+	// slide then stayed running for good (seen with two steps due at the
+	// same instant; the likely cause of a timeout on public CI, 2026-12-08).
+	// The times are the same as before, counted from the start.
+	t := sylTiming.Load()
 	if from == model.StageMaterialTerms {
-		step(q, func(c *api.Course, m *api.Material, now time.Time) {
-			if stageOf(m.Stages, model.StageMaterialTerms) == model.StatusQueued {
-				m.Stages = setStage(m.Stages, model.StageMaterialTerms, model.StatusRunning, 0.2, now)
+		step(t.matQueued, func(c *api.Course, m *api.Material, now time.Time) {
+			if stageOf(m.Stages, model.StageMaterialTerms) != model.StatusQueued {
+				return
 			}
+			m.Stages = setStage(m.Stages, model.StageMaterialTerms, model.StatusRunning, 0.2, now)
+			step(t.term, termsDone)
 		})
-		step(q+sylTiming.Load().term, termsDone)
 		return
 	}
-	step(q, func(c *api.Course, m *api.Material, now time.Time) {
-		if stageOf(m.Stages, model.StageMaterialExtract) == model.StatusQueued {
-			m.Stages = setStage(m.Stages, model.StageMaterialExtract, model.StatusRunning, 0.3, now)
-		}
-	})
-	step(q+sylTiming.Load().extract, func(c *api.Course, m *api.Material, now time.Time) {
-		if stageOf(m.Stages, model.StageMaterialExtract) != model.StatusRunning {
+	step(t.matQueued, func(c *api.Course, m *api.Material, now time.Time) {
+		if stageOf(m.Stages, model.StageMaterialExtract) != model.StatusQueued {
 			return
 		}
-		if strings.Contains(strings.ToLower(m.Filename), "corrupt") && !sc.failed[mid] {
-			if sc.failed == nil {
-				sc.failed = map[string]bool{}
+		m.Stages = setStage(m.Stages, model.StageMaterialExtract, model.StatusRunning, 0.3, now)
+		step(t.extract, func(c *api.Course, m *api.Material, now time.Time) {
+			if stageOf(m.Stages, model.StageMaterialExtract) != model.StatusRunning {
+				return
 			}
-			sc.failed[mid] = true
-			m.Stages = setStage(m.Stages, model.StageMaterialExtract, model.StatusFailed, 0.3, now)
-			msg := "exit status 1: pdfminer.pdfparser.PDFSyntaxError: No /Root object! - Is this really a PDF? (mock: the file name contains corrupt; a retry succeeds)"
-			m.Stages[0].Error = &msg
-			m.Stages[0].ErrorInfo = &model.ErrorInfo{Code: "pdf.worker_failed", Params: map[string]any{"exit_code": 1}, Detail: msg}
-			return
-		}
-		m.Pages = 12 + int(hashOf(m.Filename)%29)
-		m.Stages = setStage(m.Stages, model.StageMaterialExtract, model.StatusDone, 1, now)
-		m.Stages = setStage(m.Stages, model.StageMaterialTerms, model.StatusRunning, 0.2, now)
+			if strings.Contains(strings.ToLower(m.Filename), "corrupt") && !sc.failed[mid] {
+				if sc.failed == nil {
+					sc.failed = map[string]bool{}
+				}
+				sc.failed[mid] = true
+				m.Stages = setStage(m.Stages, model.StageMaterialExtract, model.StatusFailed, 0.3, now)
+				msg := "exit status 1: pdfminer.pdfparser.PDFSyntaxError: No /Root object! - Is this really a PDF? (mock: the file name contains corrupt; a retry succeeds)"
+				m.Stages[0].Error = &msg
+				m.Stages[0].ErrorInfo = &model.ErrorInfo{Code: "pdf.worker_failed", Params: map[string]any{"exit_code": 1}, Detail: msg}
+				return
+			}
+			m.Pages = 12 + int(hashOf(m.Filename)%29)
+			m.Stages = setStage(m.Stages, model.StageMaterialExtract, model.StatusDone, 1, now)
+			m.Stages = setStage(m.Stages, model.StageMaterialTerms, model.StatusRunning, 0.2, now)
+			// material_terms ends 400 ms + extract + term after the start.
+			step(400*time.Millisecond+t.term-t.matQueued, termsDone)
+		})
 	})
-	step(400*time.Millisecond+sylTiming.Load().extract+sylTiming.Load().term, termsDone)
 }
 
 func materialRunning(m api.Material) bool {

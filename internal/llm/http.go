@@ -835,7 +835,7 @@ func (c *HTTPClient) Complete(ctx context.Context, role, system, user string, js
 			c.calls.failed(ctx, call, attempt, err)
 			return Result{}, err
 		}
-		res, start, aerr := c.attempt(ctx, call, body, attempt, reason)
+		res, start, aerr := c.attempt(ctx, tg, call, body, attempt, reason)
 		if withoutFormat {
 			switch {
 			case aerr == nil || aerr.kind == failTruncated || aerr.kind == failRefusal:
@@ -862,14 +862,7 @@ func (c *HTTPClient) Complete(ctx context.Context, role, system, user string, js
 			}
 		}
 		if aerr == nil {
-			c.reportUsage(ctx, tg, res.Result, start, res.usageComplete)
-			return res.Result, nil
-		}
-		if aerr.billed() {
-			// The truncated or declined answer was billed: it counts like any
-			// other; so does the input (and any output reported) of a stream
-			// that failed after message_start, cancelled ones included (SEC4 M1).
-			c.reportUsage(ctx, tg, aerr.res, start, !aerr.usageMissing)
+			return res.Result, nil // its usage was reported by attempt (settle)
 		}
 		if ctx.Err() != nil {
 			return Result{}, ctx.Err()
@@ -1076,6 +1069,24 @@ func timeoutScaled(tg target) bool {
 	return tg.maxTokens > 0 || tg.ptype == model.ProviderAnthropic && anthropicAdaptive(tg.model)
 }
 
+// settle reports the usage of an attempt that was billed: an answer, and a
+// truncated or declined one, which counts like any other; so does the input
+// (and any output reported) of a stream that failed after message_start,
+// cancelled ones included (SEC4 M1). attempt calls it while the request
+// still holds its pool slot: the request the pool admits next reads today's
+// spending when it gets the slot, and must find this answer in it. Reported
+// after the slot was free, a request went out over the daily budget whenever
+// the ledger's write came a moment late (budget_slot_order_test.go; found
+// when sched's test of that order failed on public CI, 2026-12-08).
+func (c *HTTPClient) settle(ctx context.Context, tg target, res meteredAnswer, start time.Time, aerr *attemptErr) {
+	switch {
+	case aerr == nil:
+		c.reportUsage(ctx, tg, res.Result, start, res.usageComplete)
+	case aerr.billed():
+		c.reportUsage(ctx, tg, aerr.res, start, !aerr.usageMissing)
+	}
+}
+
 // reportUsage reports the usage of one response, sent at start, to
 // usage_daily (priced by the period start falls in, v2 P12.5, when the
 // recorder is a CostRecorder), the job's stats sink (with that cost) and the
@@ -1218,8 +1229,9 @@ func setAuth(h http.Header, api, key string) {
 
 // attempt performs one HTTP request holding an API pool slot. start is when
 // the request was sent (after the pool granted it): the moment that decides
-// its peak or off-peak price (v2 P12.5).
-func (c *HTTPClient) attempt(ctx context.Context, call callInfo, body []byte, n int, reason string) (_ meteredAnswer, start time.Time, _ *attemptErr) {
+// its peak or off-peak price (v2 P12.5). The usage of a billed attempt is
+// reported before the slot is given back (settle).
+func (c *HTTPClient) attempt(ctx context.Context, tg target, call callInfo, body []byte, n int, reason string) (_ meteredAnswer, start time.Time, _ *attemptErr) {
 	queued := time.Now()
 	if c.pool != nil {
 		release, err := c.acquire(ctx, call)
@@ -1354,6 +1366,7 @@ func (c *HTTPClient) attempt(ctx context.Context, call callInfo, body []byte, n 
 	rec := c.calls.end(ctx, call, n, out, aerr)
 	ended = true
 	reportEnd(ctx, call, n, start.Add(out.duration), rec, res.Result, aerr)
+	c.settle(ctx, tg, res, start, aerr)
 	return res, start, aerr
 }
 
