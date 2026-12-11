@@ -352,8 +352,17 @@ type Provider struct {
 	AllowOverage bool
 }
 
-// Caps returns the capabilities of the provider's type.
-func (p Provider) Caps() ProviderCaps { return CapsFor(p.Type) }
+// Caps returns the capabilities of the provider: its type's row
+// (CapsFor), and for an API-key provider of OpenAI's own API
+// (OpenAIOfficial) the priority service tier as well (FastResponse;
+// openai_official.go).
+func (p Provider) Caps() ProviderCaps {
+	c := CapsFor(p.Type)
+	if p.OpenAIOfficial() {
+		c.FastResponse = true
+	}
+	return c
+}
 
 // HasPrices reports whether all three prices are configured.
 func (p Provider) HasPrices() bool {

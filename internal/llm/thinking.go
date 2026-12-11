@@ -50,6 +50,14 @@ import (
 //	     "thinking": {"type": "enabled", "budget_tokens": ThinkingBudget}
 //	Thinking blocks of the answer are skipped (parseAnthropic).
 //
+// OpenAI's own API (model.IsOpenAIOfficial; v3.4.1, openai_compat.go):
+//
+//	off: no reasoning_effort (unchanged: the model's default)
+//	on:  "reasoning_effort": low | high | xhigh (max), no temperature,
+//	     max_completion_tokens as DeepSeek's max_tokens above. A model that
+//	     refuses xhigh is sent high, one that refuses the field or the value
+//	     is sent none (its default), learned until the app restarts.
+//
 // Other OpenAI-compatible providers do not support it (settings.SupportsThinking);
 // a level stored for one anyway is sent as off and logged once.
 //
@@ -340,23 +348,24 @@ func anthropicThinkingFields(modelName, level string) (*anthropicThinking, *anth
 	return &anthropicThinking{Type: "enabled", BudgetTokens: budget}, nil
 }
 
-// supportsThinking is settings.SupportsThinking for a resolved target.
-func supportsThinking(ptype string, deepseek bool) bool {
-	return ptype == model.ProviderAnthropic || (ptype == model.ProviderOpenAI && deepseek)
+// supportsThinking is settings.SupportsThinking for a resolved target
+// (official: OpenAI's own API, model.IsOpenAIOfficial).
+func supportsThinking(ptype string, deepseek, official bool) bool {
+	return ptype == model.ProviderAnthropic || (ptype == model.ProviderOpenAI && (deepseek || official))
 }
 
 // thinkingFor returns the level a request of role to the target sends:
 // the params' level when it is valid and the provider supports thinking,
 // otherwise off. A level that cannot be sent (should not occur: SetRole
 // refuses it) is logged once per client, provider, role and value.
-func (c *HTTPClient) thinkingFor(role, providerName, ptype string, deepseek bool, p model.RoleParams) string {
+func (c *HTTPClient) thinkingFor(role, providerName, ptype string, deepseek, official bool, p model.RoleParams) string {
 	raw := model.ThinkingOf(p)
 	lvl := model.ThinkingLevel(p)
 	why := ""
 	switch {
 	case raw != lvl:
 		why = "not a thinking level"
-	case lvl != model.ThinkingOff && !supportsThinking(ptype, deepseek):
+	case lvl != model.ThinkingOff && !supportsThinking(ptype, deepseek, official):
 		why = "the provider does not support thinking"
 		lvl = model.ThinkingOff
 	}

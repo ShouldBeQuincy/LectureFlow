@@ -4590,6 +4590,7 @@
   "provider.sub.fast.label": "Быстрый ответ",
   "provider.sub.fast.speed": "Скорость {speed}× · Лимит расходуется быстрее",
   "provider.sub.fast.no_speed": "Ответ быстрее · Лимит расходуется быстрее",
+  "provider.api.fast_hint": "Ответ быстрее · Оплата по тарифам приоритетной обработки OpenAI; LectureFlow по-прежнему учитывает расходы по ценам из настроек",
   "provider.sub.fast.refresh": "Обновите список моделей, чтобы включить быстрый ответ",
   "provider.sub.fast.unsupported": "Эта модель не поддерживает быстрый ответ",
   "common.model.fast_response": "Быстрый ответ",

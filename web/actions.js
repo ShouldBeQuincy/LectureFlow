@@ -370,7 +370,7 @@ export function retryModelDialog({ lec, stage, st, diff, settings }) {
         }
         fastField.hidden = !provider() || provider().capabilities?.fast_response !== true;
         fastCheck.disabled = !info.available && !fastCheck.checked;
-        fastHint.textContent = info.available ? t(info.speed ? 'provider.sub.fast.speed' : 'provider.sub.fast.no_speed', { speed: info.speed }) : t(info.reason === 'unknown' ? 'provider.sub.fast.refresh' : 'provider.sub.fast.unsupported');
+        fastHint.textContent = info.available ? t(info.api ? 'provider.api.fast_hint' : info.speed ? 'provider.sub.fast.speed' : 'provider.sub.fast.no_speed', { speed: info.speed }) : t(info.reason === 'unknown' ? 'provider.sub.fast.refresh' : 'provider.sub.fast.unsupported');
       }
       let effortWanted = (start && start.params && typeof start.params.effort === 'string' && start.params.effort) || '';
       effort.addEventListener('change', () => (effortWanted = effort.value));
@@ -473,7 +473,8 @@ export function retryModelDialog({ lec, stage, st, diff, settings }) {
         // oai-step5: the effort chosen (left out: the model's default)
         const eff = manualEffort(p, out.model, effort.value);
         if (eff) out.effort = eff;
-        if (fastCheck.checked) out.fast_response = true;
+        // only where the field is shown (v3.4.1: a provider moved off OpenAI's own API)
+        if (fastCheck.checked && p && p.capabilities?.fast_response === true) out.fast_response = true;
         return out;
       };
       // the field an error is about is marked (aria-invalid) until edited

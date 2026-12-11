@@ -272,7 +272,8 @@ func ResolveParams(role string, p model.RoleParams) model.RoleParams {
 
 // SupportsThinking reports whether the role setting "深度思考" can be
 // turned on for provider p (.claude/thinking-brief.md): DeepSeek's
-// OpenAI-compatible API (IsDeepSeek: thinking and reasoning_effort) and
+// OpenAI-compatible API (IsDeepSeek: thinking and reasoning_effort),
+// OpenAI's own API (model.Provider.OpenAIOfficial: reasoning_effort) and
 // every Anthropic-type provider (thinking in the Messages API). Other
 // OpenAI-compatible providers have no common switch, so their roles stay
 // off (SetRole refuses anything else; internal/llm sends a stray level
@@ -282,7 +283,8 @@ func SupportsThinking(p model.Provider) bool {
 	case model.ProviderAnthropic:
 		return true
 	case model.ProviderOpenAI:
-		return IsDeepSeek(p.BaseURL, p.BalanceAPI)
+		// OpenAI's own API: reasoning_effort (v3.4.1, model/openai_official.go)
+		return IsDeepSeek(p.BaseURL, p.BalanceAPI) || p.OpenAIOfficial()
 	}
 	return false
 }

@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "serial": 6,
-  "published": "2026-12-07",
-  "app_version": "3.4.0",
+  "serial": 7,
+  "published": "2026-12-11",
+  "app_version": "3.4.1",
   "compat": ">=3.0.0 <4.0.0",
   "sources": {
     "files": {
@@ -75,7 +75,7 @@
   "components": [
     {
       "id": "core",
-      "version": "3.4.0",
+      "version": "3.4.1",
       "upstream": "LectureFlow: Electron shell, Go service, web UI, ffmpeg (LGPL build), uv 0.13.1, aria2 1.37.0",
       "kind": "binary",
       "bundled": true,

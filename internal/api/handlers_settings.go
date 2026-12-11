@@ -74,7 +74,7 @@ func (s *Server) providerView(ctx context.Context, p model.Provider, refs map[st
 		UsedByRoles:  s.set.UsedByRoles(p.ID),
 		SnapshotRefs: refs[p.ID],
 		Models:       []string{},
-		// thinking per role: DeepSeek and Anthropic only (settings.SupportsThinking)
+		// thinking per role: DeepSeek, OpenAI's own API and Anthropic (settings.SupportsThinking)
 		SupportsThinking:   settings.SupportsThinking(p),
 		DefaultBatchClaude: settings.ClaudeBatch(p), // translate batch for a Claude model when the role leaves it empty
 		// cred-enc: "需要重新输入 key" (settings/keys.go)
@@ -112,6 +112,11 @@ func (s *Server) providerView(ctx context.Context, p model.Provider, refs map[st
 	// (subscription.go); the API-key types' views are unchanged
 	if p.Caps().Auth != model.AuthAPIKey {
 		s.fillSubscription(ctx, &v, p, catalog)
+	} else if c := p.Caps(); c != model.CapsFor(p.Type) {
+		// v3.4.1: an API-key provider whose capabilities are not its type's
+		// row (OpenAI's own API: fast response, model/openai_official.go)
+		cv := CapsView(c)
+		v.Capabilities = &cv
 	}
 	// T-PERF-03: the account limits the provider's answers reported (the
 	// llm client keeps them; a test's or legacy client may not)

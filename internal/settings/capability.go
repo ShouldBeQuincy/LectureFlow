@@ -100,7 +100,7 @@ func (s *Service) checkRoleCaps(ctx context.Context, prov model.Provider, modelN
 		if err != nil {
 			return err
 		}
-		if !model.SupportsFastResponse(prov.Type, modelName, catalog) {
+		if !prov.FastResponseFor(modelName, catalog) {
 			return userErr(ErrInvalid, CodeFastResponseUnsupported, map[string]any{"model": modelName}, "模型「%s」未声明快速回应，请更新模型列表或关闭开关", modelName)
 		}
 	}

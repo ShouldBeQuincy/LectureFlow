@@ -3057,7 +3057,7 @@ export function mountSettings(root, ctx, route) {
       const fast = fastResponseInfo(prov, v.model);
       const label = t('provider.sub.fast.label');
       const hint = fast.available
-        ? t(fast.speed ? 'provider.sub.fast.speed' : 'provider.sub.fast.no_speed', { speed: fast.speed })
+        ? t(fast.api ? 'provider.api.fast_hint' : fast.speed ? 'provider.sub.fast.speed' : 'provider.sub.fast.no_speed', { speed: fast.speed })
         : t(fast.reason === 'unknown' ? 'provider.sub.fast.refresh' : 'provider.sub.fast.unsupported');
       const sw = switchBtn(!!v.fast_response, label, () => {
         if (fast.available || roleVal(r).fast_response) setRoleDraft(r, { fast_response: !roleVal(r).fast_response }, true);
@@ -3314,7 +3314,9 @@ export function mountSettings(root, ctx, route) {
       if (caps.batch === false) delete params.batch;
       const effort = effortToSend(caps, d.effort, settingsEfforts(providerOf(d.provider_id), d.model, r.effort_levels, r.model).levels);
       if (effort) params.effort = effort;
-      params.fast_response = !!d.fast_response;
+      // v3.4.1: only where the switch is shown; a value left from before the
+      // provider moved off OpenAI's own API is dropped, not sent (and refused)
+      params.fast_response = caps.fast_response === true && !!d.fast_response;
       try {
         const s = await api.setRole(r.role, d.provider_id, d.model.trim(), params);
         delete drafts.roles[r.role];

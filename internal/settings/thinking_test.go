@@ -21,7 +21,11 @@ func TestSupportsThinking(t *testing.T) {
 		{model.Provider{Type: model.ProviderOpenAI, BaseURL: "https://api.deepseek.com"}, true},
 		{model.Provider{Type: model.ProviderOpenAI, BaseURL: "https://api.deepseek.com/v1"}, true},
 		{model.Provider{Type: model.ProviderOpenAI, BaseURL: "https://proxy.example.com/v1", BalanceAPI: model.BalanceDeepSeek}, true},
-		{model.Provider{Type: model.ProviderOpenAI, BaseURL: "https://api.openai.com/v1"}, false},
+		// v3.4.1 (user 2026-12-11): OpenAI's own API takes reasoning_effort
+		{model.Provider{Type: model.ProviderOpenAI, BaseURL: "https://api.openai.com/v1"}, true},
+		{model.Provider{Type: model.ProviderOpenAI, BaseURL: "https://eu.api.openai.com/v1"}, true},
+		{model.Provider{Type: model.ProviderOpenAI, BaseURL: "https://api.openai.com.example.net/v1"}, false},
+		{model.Provider{Type: model.ProviderOpenAI, BaseURL: "https://openai.com/v1"}, false},
 		{model.Provider{Type: model.ProviderOpenAI, BaseURL: "https://openrouter.ai/api/v1"}, false},
 		{model.Provider{Type: model.ProviderOpenAI, BaseURL: "http://127.0.0.1:11434/v1"}, false},
 		{model.Provider{Type: model.ProviderAnthropic, BaseURL: "https://api.anthropic.com"}, true},

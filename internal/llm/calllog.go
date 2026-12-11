@@ -792,11 +792,17 @@ func answerMeta(api string, body []byte) respMeta {
 			} `json:"message"`
 		} `json:"choices"`
 		Usage json.RawMessage `json:"usage"`
+		// ServiceTier: the tier OpenAI's own API served the request at
+		// (v3.4.1); untrusted, cleaned like the Responses wire's.
+		ServiceTier json.RawMessage `json:"service_tier"`
 	}
 	if json.Unmarshal(body, &v) != nil {
 		return m
 	}
 	m.parsed, m.id = true, v.ID
+	if tier, ok := stringField(v.ServiceTier); ok && tier != "" {
+		m.serviceTier = cleanID(tier)
+	}
 	m.usage = usageOf(v.Usage)
 	if len(v.Choices) > 0 {
 		c := v.Choices[0]

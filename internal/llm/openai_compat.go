@@ -6,9 +6,8 @@ package llm
 import (
 	"encoding/json"
 	"log/slog"
-	"net/url"
-	"strings"
 
+	"lectureflow/internal/model"
 	"lectureflow/internal/settings"
 )
 
@@ -34,7 +33,8 @@ import (
 //
 // DeepSeek's request fields (the thinking switch, reasoning_effort and the
 // janitor's output limit; appendix D2) never go to OpenAI's own API, even
-// for a provider whose balance query says DeepSeek (deepSeekRequests).
+// for a provider whose balance query says DeepSeek (deepSeekRequests). OpenAI's
+// own reasoning_effort and service_tier are below (v3.4.1).
 
 const (
 	fieldMaxTokens           = "max_tokens"
@@ -57,12 +57,116 @@ const (
 // api.openai.com, or one of its regional hosts (eu.api.openai.com, ...).
 // Proxies and relays, whatever models they serve, are not.
 func isOpenAIOfficial(baseURL string) bool {
-	u, err := url.Parse(strings.TrimSpace(baseURL))
-	if err != nil {
-		return false
+	return model.IsOpenAIOfficial(baseURL)
+}
+
+// openAIOfficialTarget reports whether requests to tg go to OpenAI's own API
+// as an OpenAI-type provider: they may carry reasoning_effort and
+// service_tier (v3.4.1, model/openai_official.go).
+func openAIOfficialTarget(tg target) bool {
+	return tg.ptype == model.ProviderOpenAI && isOpenAIOfficial(tg.baseURL)
+}
+
+// The reasoning_effort and service_tier of OpenAI's own API (v3.4.1).
+//
+// The thinking levels map to reasoning_effort: low -> "low", high -> "high",
+// max -> "xhigh"; off sends nothing (the model's default, the body as it
+// was). An HTTP 400 that names reasoning_effort as unsupported (a model
+// without reasoning) or its value as unsupported (a model without xhigh) is
+// answered at once by the same request with the next value down — xhigh ->
+// high, anything else -> none — at most twice per call; what was learned
+// holds for that provider, base URL and model until the app restarts, as a
+// refused temperature does. The role's fast response sends service_tier
+// "priority" (OpenAI's priority processing; billed at its own prices). A
+// refusal of it is the call's error: the tier is never dropped or changed
+// on the user's behalf (as on the subscription tracks).
+const (
+	fieldReasoningEffort = "reasoning_effort"
+	serviceTierPriority  = "priority"
+	effortXHigh          = "xhigh"
+	effortHigh           = "high"
+)
+
+// openAIReasoningEffort is the reasoning_effort of thinking level ("" = not
+// sent).
+func openAIReasoningEffort(level string) string {
+	switch level {
+	case model.ThinkingLow:
+		return "low"
+	case model.ThinkingHigh:
+		return effortHigh
+	case model.ThinkingMax:
+		return effortXHigh
 	}
-	h := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-	return h == "api.openai.com" || strings.HasSuffix(h, ".api.openai.com")
+	return ""
+}
+
+// openAIEffort is the reasoning_effort a request to tg sends: its level's,
+// lowered by what tg's provider and model refused before.
+func (c *HTTPClient) openAIEffort(tg target) string {
+	return c.openAIEffortAt(tg, tg.thinking)
+}
+
+// openAIEffortAt is openAIEffort with thinking level instead of tg's.
+func (c *HTTPClient) openAIEffortAt(tg target, level string) string {
+	e := openAIReasoningEffort(level)
+	if e == "" {
+		return ""
+	}
+	if v, ok := c.effortCaps.Load(compatKey(tg)); ok {
+		switch v.(string) {
+		case "":
+			return "" // the model takes none
+		case effortHigh:
+			if e == effortXHigh {
+				return effortHigh
+			}
+		}
+	}
+	return e
+}
+
+// learnEffortRefused remembers that tg's provider and model refused the
+// reasoning_effort refused: xhigh is sent as high from now on, any other
+// value not at all. What was learned only ever goes down (a late refusal of
+// xhigh from a concurrent call does not undo "none"). Logged when it
+// changes what is sent.
+func (c *HTTPClient) learnEffortRefused(tg target, role, refused string) {
+	next := ""
+	if refused == effortXHigh {
+		next = effortHigh
+	}
+	key := compatKey(tg)
+	for {
+		prev, known := c.effortCaps.LoadOrStore(key, next)
+		if known {
+			// "" (none) is the lowest: nothing to do at or below it.
+			if p := prev.(string); p == "" || p == next {
+				return
+			}
+			if !c.effortCaps.CompareAndSwap(key, prev, next) {
+				continue
+			}
+		}
+		slog.Warn("llm: the model refused the reasoning effort; requests to it send a lower one (or none) until the app restarts",
+			"provider", tg.providerName, "model", tg.model, "role", role, "refused", refused, "now", effortOrNone(next))
+		return
+	}
+}
+
+// effortOrNone names an effort for a log line ("none" for the empty one).
+func effortOrNone(e string) string {
+	if e == "" {
+		return "none"
+	}
+	return e
+}
+
+// refusesEffort reports an error that names reasoning_effort as not taken
+// at all, or not with the value sent.
+func refusesEffort(param, code string) bool {
+	return (param == fieldReasoningEffort || param == "reasoning.effort") &&
+		(code == codeUnsupportedParameter || code == codeUnsupportedValue)
 }
 
 // deepSeekRequests reports whether requests to a provider are shaped for

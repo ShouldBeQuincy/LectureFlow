@@ -4588,6 +4588,7 @@
   "provider.sub.fast.label": "Fast response",
   "provider.sub.fast.speed": "{speed}× response speed · Uses your plan allowance or credits faster",
   "provider.sub.fast.no_speed": "Faster responses · Uses your plan allowance or credits faster",
+  "provider.api.fast_hint": "Faster responses · Billed at OpenAI's Priority processing prices; LectureFlow still records costs at the prices in Settings",
   "provider.sub.fast.refresh": "Refresh the model list to use Fast response",
   "provider.sub.fast.unsupported": "This model does not support Fast response",
   "common.model.fast_response": "Fast response",

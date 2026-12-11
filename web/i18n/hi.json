@@ -4588,6 +4588,7 @@
   "provider.sub.fast.label": "तेज़ जवाब",
   "provider.sub.fast.speed": "जवाब की रफ़्तार {speed} गुना · उपलब्ध कोटा ज़्यादा तेज़ी से ख़र्च होता है",
   "provider.sub.fast.no_speed": "ज़्यादा तेज़ जवाब · उपलब्ध कोटा ज़्यादा तेज़ी से ख़र्च होता है",
+  "provider.api.fast_hint": "ज़्यादा तेज़ जवाब · OpenAI की प्राथमिकता प्रोसेसिंग की दरों पर बिल बनता है; LectureFlow लागत का रिकॉर्ड अब भी सेटिंग्स में दी गई दरों से रखता है",
   "provider.sub.fast.refresh": "तेज़ जवाब के लिए मॉडल सूची अपडेट करें",
   "provider.sub.fast.unsupported": "यह मॉडल तेज़ जवाब का समर्थन नहीं करता",
   "common.model.fast_response": "तेज़ जवाब",

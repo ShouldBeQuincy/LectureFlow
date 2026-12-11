@@ -420,9 +420,13 @@ export function formatCreditsBalance(value) {
 }
 
 // A missing service_tiers field is an old, unknown cache; [] is known unsupported.
+// An API-key provider whose view allows it (v3.4.1: OpenAI's own API,
+// model.Provider.FastResponseFor) offers it for every model: api is true and
+// the hint names the priority prices instead of plan usage.
 export function fastResponseInfo(p, model) {
   const c = catalogEntry(p, model);
   if (!p || capsOf(p).fast_response !== true) return { available: false, reason: 'provider', speed: '' };
+  if (capsOf(p).auth === 'api_key') return { available: true, reason: '', speed: '', api: true };
   if (!c || !Array.isArray(c.service_tiers)) return { available: false, reason: 'unknown', speed: '' };
   const tier = c.service_tiers.find((x) => x && x.id === 'priority');
   if (!tier) return { available: false, reason: 'model', speed: '' };

@@ -4586,6 +4586,7 @@
   "provider.sub.fast.label": "快速回应",
   "provider.sub.fast.speed": "{speed}倍速度 · 更快消耗额度",
   "provider.sub.fast.no_speed": "回应更快 · 更快消耗额度",
+  "provider.api.fast_hint": "回应更快 · 按 OpenAI 的优先处理价格计费；本应用的费用记录仍按设置里的价格",
   "provider.sub.fast.refresh": "请更新模型列表后再使用快速回应",
   "provider.sub.fast.unsupported": "当前模型不支持快速回应",
   "common.model.fast_response": "快速回应",

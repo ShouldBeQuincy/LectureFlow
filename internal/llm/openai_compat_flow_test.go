@@ -470,23 +470,30 @@ func TestOpenAIOfficialGetsNoDeepSeekFields(t *testing.T) {
 	}
 	official := create("Edited DeepSeek", officialBase)
 	relay := create("DeepSeek relay", "https://relay.example.net/v1")
-	high := model.ThinkingHigh
+	high, maxLevel := model.ThinkingHigh, model.ThinkingMax
+	// v3.4.1 (user 2026-12-11): OpenAI's own API takes its own
+	// reasoning_effort when thinking is on (low/high/xhigh, never DeepSeek's
+	// "max"), still never DeepSeek's thinking switch.
 	for _, tc := range []struct {
-		role      string
-		params    model.RoleParams
-		jsonMode  bool
-		relayHas  []string // in the relay's request, as before
-		officialN []string // never in the request to OpenAI's own API
+		role        string
+		params      model.RoleParams
+		jsonMode    bool
+		relayHas    []string // in the relay's request, as before
+		officialN   []string // never in the request to OpenAI's own API
+		officialHas []string // exactly these OpenAI fields in it
 	}{
 		{model.RoleGlossaryJanitor, model.RoleParams{}, true,
 			[]string{`"max_tokens":16000`, `"thinking":{"type":"disabled"}`},
-			[]string{`"thinking"`, `"reasoning_effort"`, `"max_tokens"`, `"max_completion_tokens"`}},
+			[]string{`"thinking"`, `"reasoning_effort"`, `"max_tokens"`, `"max_completion_tokens"`}, nil},
 		{model.RoleSummary, model.RoleParams{}, false,
 			[]string{`"thinking":{"type":"disabled"}`},
-			[]string{`"thinking"`, `"reasoning_effort"`}},
+			[]string{`"thinking"`, `"reasoning_effort"`}, nil},
 		{model.RoleRepair, model.RoleParams{Thinking: &high}, true,
 			[]string{`"thinking":{"type":"enabled"}`, `"reasoning_effort":"high"`},
-			[]string{`"thinking"`, `"reasoning_effort"`}},
+			[]string{`"thinking"`}, []string{`"reasoning_effort":"high"`}},
+		{model.RoleRepair, model.RoleParams{Thinking: &maxLevel}, true,
+			[]string{`"thinking":{"type":"enabled"}`, `"reasoning_effort":"max"`},
+			[]string{`"thinking"`, `"reasoning_effort":"max"`}, []string{`"reasoning_effort":"xhigh"`}},
 	} {
 		if _, err := e.complete(official, "gpt-5-mini", tc.role, tc.params, tc.jsonMode); err != nil {
 			t.Fatalf("%s official: %v", tc.role, err)
@@ -498,6 +505,14 @@ func TestOpenAIOfficialGetsNoDeepSeekFields(t *testing.T) {
 		for _, f := range tc.officialN {
 			if strings.Contains(got[0], f) {
 				t.Errorf("%s: OpenAI's own API was sent %s: %s", tc.role, f, got[0])
+			}
+		}
+		if n := strings.Count(got[0], `"reasoning_effort"`); n != len(tc.officialHas) {
+			t.Errorf("%s: OpenAI's own API was sent reasoning_effort %d times, want %d: %s", tc.role, n, len(tc.officialHas), got[0])
+		}
+		for _, f := range tc.officialHas {
+			if strings.Count(got[0], f) != 1 {
+				t.Errorf("%s: OpenAI's own API was not sent %s once: %s", tc.role, f, got[0])
 			}
 		}
 		if _, err := e.complete(relay, "deepseek-chat", tc.role, tc.params, tc.jsonMode); err != nil {

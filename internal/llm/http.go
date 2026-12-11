@@ -116,6 +116,9 @@ type HTTPClient struct {
 	// v3.3.1). Not persisted: a new process asks again.
 	tokenFields   sync.Map
 	noTemperature sync.Map
+	// effortCaps: the reasoning_effort OpenAI's own API refused for a
+	// provider, base URL and model (openai_compat.go, openAIEffort).
+	effortCaps sync.Map
 	// limits: the account limits Anthropic answers reported, per provider
 	// and model (ratelimits.go, T-PERF-03). Not persisted.
 	limits rateLimitStore
@@ -485,6 +488,10 @@ type chatRequest struct {
 	// MaxTokens, never both. Last, so a request with max_tokens is byte for
 	// byte what it was.
 	MaxCompletionTokens int `json:"max_completion_tokens,omitempty"`
+	// ServiceTier is "priority" for a role with fast response on OpenAI's
+	// own API (openai_compat.go); "" = not sent. Last, so every other
+	// request is byte for byte what it was.
+	ServiceTier string `json:"service_tier,omitempty"`
 }
 
 // meteredAnswer keeps wire-level usage presence until the request is recorded.
@@ -676,7 +683,7 @@ func (c *HTTPClient) resolveSettings(ctx context.Context, role string) (target, 
 	return target{
 		providerID: p.ID, providerName: p.Name, ptype: p.Type, baseURL: p.BaseURL, key: p.APIKey,
 		model: t.Model, temperature: temperatureOf(role, t.Params),
-		deepseek: deepseek, thinking: c.thinkingFor(role, p.Name, p.Type, deepseek, t.Params),
+		deepseek: deepseek, thinking: c.thinkingFor(role, p.Name, p.Type, deepseek, p.OpenAIOfficial(), t.Params),
 		maxTokens: mt, batch: batch, effort: t.Params.Effort, fastResponse: t.Params.FastResponse,
 	}, nil
 }
@@ -719,7 +726,7 @@ func (c *HTTPClient) resolveLegacy(ctx context.Context, role string) (target, er
 	return target{
 		providerID: name, providerName: name, ptype: model.ProviderOpenAI, baseURL: p.BaseURL, key: key,
 		model: mod, temperature: temp, deepseek: deepseek,
-		thinking:  c.thinkingFor(role, name, model.ProviderOpenAI, deepseek, params),
+		thinking:  c.thinkingFor(role, name, model.ProviderOpenAI, deepseek, model.IsOpenAIOfficial(p.BaseURL), params),
 		maxTokens: mt, batch: batch,
 	}, nil
 }
@@ -766,11 +773,21 @@ func (c *HTTPClient) Complete(ctx context.Context, role, system, user string, js
 	// triedTemp: each refusal is answered once per call.
 	field, sendTemp, tempInBody := c.tokenField(tg), !c.temperatureRefused(tg), false
 	triedField, triedTemp := false, false
+	// official: OpenAI's own API (openai_compat.go): reasoning_effort from
+	// the thinking level, service_tier from fast response. effortInBody:
+	// the reasoning_effort of the body built last; effortRefusals: the
+	// refusals of it answered in this call (xhigh -> high -> none).
+	official := openAIOfficialTarget(tg)
+	effortInBody, effortRefusals := "", 0
 	build := func() ([]byte, error) {
 		if tg.ptype == model.ProviderAnthropic {
 			return anthropicBody(tg, maxTokens, system, user, jsonMode, schema)
 		}
 		thinking, effort := deepSeekThinking(tg.deepseek, tg.thinking)
+		if official {
+			effort = c.openAIEffort(tg)
+		}
+		effortInBody = effort
 		req := chatRequest{
 			Model: tg.model,
 			Messages: []chatMessage{
@@ -792,6 +809,9 @@ func (c *HTTPClient) Complete(ctx context.Context, role, system, user string, js
 		tempInBody = req.Temperature != nil
 		if jsonMode {
 			req.ResponseFormat = map[string]string{"type": "json_object"}
+		}
+		if official && tg.fastResponse {
+			req.ServiceTier = serviceTierPriority
 		}
 		return json.Marshal(req)
 	}
@@ -815,6 +835,12 @@ func (c *HTTPClient) Complete(ctx context.Context, role, system, user string, js
 		call.idle = c.idleTimeout()
 	}
 	call.thinkingType, call.effortSent = sentThinkingFields(tg)
+	if official {
+		call.effortSent = effortInBody
+		if tg.fastResponse {
+			call.serviceTier = serviceTierPriority
+		}
+	}
 	call.try = traceFrom(ctx).begin(c.calls, call)
 
 	// retries counts the §12 transport retries (they use Backoff);
@@ -882,7 +908,15 @@ func (c *HTTPClient) Complete(ctx context.Context, role, system, user string, js
 			if maxTokens <= 0 || truncations >= TruncationRetries || noTruncationRetry(ctx) {
 				return giveUp(sched.Permanent(truncatedError(call, firstMaxTokens, maxTokens, truncations, attempt, steps)))
 			}
-			if lower, ok := lowerThinking(tg.thinking); ok && strings.TrimSpace(aerr.res.Text) == "" {
+			lower, ok := lowerThinking(tg.thinking)
+			// On OpenAI's own API a lower level whose reasoning_effort is the
+			// one just sent (a refusal already lowered it) would send the same
+			// request again: the next level that sends less, else max_tokens
+			// doubled.
+			for official && ok && c.openAIEffortAt(tg, lower) == effortInBody {
+				lower, ok = lowerThinking(lower)
+			}
+			if ok && strings.TrimSpace(aerr.res.Text) == "" {
 				// No text: the limit went to thinking. One level down, the
 				// same max_tokens (Q5a).
 				reason = fmt.Sprintf("truncated without text: thinking %s -> %s, max_tokens %d", tg.thinking, lower, maxTokens)
@@ -906,6 +940,9 @@ func (c *HTTPClient) Complete(ctx context.Context, role, system, user string, js
 			}
 			call.maxTokens, call.effort, call.budget = maxTokens, tg.thinking, budget
 			call.thinkingType, call.effortSent = sentThinkingFields(tg)
+			if official {
+				call.effortSent = effortInBody
+			}
 			// The retry gets the time all of max_tokens needs (review fix of
 			// D1), within MaxAttemptTimeout; a lower level is recomputed too.
 			// A translate batch keeps at least its batchTimeout (review R14).
@@ -945,10 +982,18 @@ func (c *HTTPClient) Complete(ctx context.Context, role, system, user string, js
 				sendTemp, triedTemp = false, true
 				c.learnNoTemperature(tg, role)
 				again = "http 400: temperature not supported, sent again without it"
+			case official && effortInBody != "" && effortRefusals < 2 && refusesEffort(aerr.errParam, aerr.errCode):
+				refused := effortInBody
+				effortRefusals++
+				c.learnEffortRefused(tg, role, refused)
+				again = "http 400: reasoning_effort " + refused + " not supported, sent again with " + effortOrNone(c.openAIEffort(tg))
 			}
 			if again != "" {
 				if body, err = build(); err != nil {
 					return giveUp(sched.Permanent(err))
+				}
+				if official {
+					call.effortSent = effortInBody
 				}
 				reason = again
 				continue
